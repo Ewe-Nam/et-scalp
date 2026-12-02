@@ -1,0 +1,233 @@
+"use client";
+
+import { useState } from "react";
+import { useDesk } from "@/lib/store/useDesk";
+import { useNow } from "@/lib/store/clock";
+import {
+  useAccountAlerts,
+  useAccountMetrics,
+  useCompliance,
+  useActivity,
+  useEffectiveRules,
+  useReadiness,
+  useSelectedAccount,
+} from "@/lib/store/selectors";
+import { money, num, pct, signedMoney, timeAgo } from "@/lib/format";
+import { Card, CardBody, CardHeader } from "@/components/ui/Card";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Stat } from "@/components/ui/Stat";
+import { InlineNote } from "@/components/ui/Misc";
+import { BotControls } from "@/components/bot/BotControls";
+import { LiveStatusPanel } from "@/components/bot/LiveStatusPanel";
+import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
+import { ChartPanel } from "@/components/chart/ChartPanel";
+import { ComplianceStatusCard } from "@/components/compliance/ComplianceStatusCard";
+
+export function LiveOverviewWorkspace() {
+  const now = useNow();
+  const account = useSelectedAccount();
+  const metrics = useAccountMetrics(now);
+  const { rules } = useEffectiveRules();
+  const readiness = useReadiness(now);
+  const alerts = useAccountAlerts(now);
+  const symbol = useDesk((s) => s.selectedSymbol);
+  const lastHeartbeat = useDesk((s) => s.lastHeartbeat);
+  const strategy = useDesk((s) => s.strategies.find((x) => x.id === s.activeStrategyId));
+  const providers = useDesk((s) => s.providers);
+  const compliance = useCompliance(now);
+  const activity = useActivity(now);
+
+  const [moreMetrics, setMoreMetrics] = useState(false);
+
+  // Readiness scores the operational checks, the outstanding compliance
+  // requirements and the per-account opt-in together, so a start is permitted
+  // only when the whole list passes.
+  const currency = account?.currency ?? "USD";
+  const spreadOk = metrics.avgSpreadPoints <= rules.maxSpreadPoints;
+  const slipOk = metrics.maxSlippagePoints <= rules.maxSlippagePoints;
+
+  return (
+    <div className="space-y-4">
+      <LiveStatusPanel
+        accountLabel={account?.label ?? "No account"}
+        accountStatus={account?.status ?? "Disconnected"}
+        symbol={symbol}
+        strategyName={strategy?.name ?? null}
+        lastHeartbeat={lastHeartbeat}
+        now={now}
+        readiness={readiness}
+        alerts={alerts}
+        compliance={compliance}
+        openPositions={metrics.openPositions}
+        openExposurePct={metrics.openExposurePct}
+        exposureCapPct={rules.maxAccountExposurePct}
+        dailyLossRemaining={metrics.dailyLossRemaining}
+        currency={currency}
+      />
+
+      {/* Metrics in three tiers of importance. Risk stays above win rate. */}
+      <section aria-label="Simulated performance" className="space-y-2.5">
+        {/* Primary — the three numbers that decide whether to keep trading */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <Stat
+            label="Net P&L"
+            value={signedMoney(metrics.netPnl, currency)}
+            tone={metrics.netPnl >= 0 ? "long" : "short"}
+            emphasis="strong"
+            sub="24h"
+            footnote="Realized plus unrealized, simulated"
+          />
+          <Stat
+            label="Daily loss remaining"
+            value={money(metrics.dailyLossRemaining, currency, 0)}
+            tone={
+              metrics.dailyLossRemaining <= 0
+                ? "short"
+                : metrics.dailyLossRemaining < rules.dailyLossLimit * 0.3
+                  ? "warn"
+                  : "long"
+            }
+            emphasis="strong"
+            meter={{ value: metrics.dailyLossUsed, max: rules.dailyLossLimit }}
+            footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)} · halts new entries`}
+          />
+          <Stat
+            label="Open exposure"
+            value={pct(metrics.openExposurePct)}
+            tone={metrics.openExposurePct > rules.maxAccountExposurePct ? "short" : "accent"}
+            emphasis="strong"
+            meter={{ value: metrics.openExposurePct, max: rules.maxAccountExposurePct }}
+            footnote={`Cap ${pct(rules.maxAccountExposurePct, 0)} of equity`}
+          />
+        </div>
+
+        {/* Secondary — position and drawdown context */}
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <Stat
+            label="Realized P&L"
+            value={signedMoney(metrics.realizedPnl, currency)}
+            tone={metrics.realizedPnl >= 0 ? "long" : "short"}
+            sub={`${metrics.trades} trades`}
+          />
+          <Stat
+            label="Unrealized P&L"
+            value={signedMoney(metrics.unrealizedPnl, currency)}
+            tone={metrics.unrealizedPnl >= 0 ? "long" : "short"}
+            sub={`${metrics.openPositions} open`}
+          />
+          <Stat
+            label="Max drawdown"
+            value={pct(metrics.maxDrawdownPct)}
+            tone={metrics.maxDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
+            meter={{ value: metrics.maxDrawdownPct, max: rules.maxDrawdownPct }}
+            footnote={`Limit ${pct(rules.maxDrawdownPct, 0)} · ${money(metrics.maxDrawdown, currency, 0)} peak-to-trough`}
+          />
+          <Stat
+            label="Open positions"
+            value={`${metrics.openPositions} / ${rules.maxOpenPositions}`}
+            tone={metrics.openPositions >= rules.maxOpenPositions ? "warn" : "neutral"}
+            meter={{ value: metrics.openPositions, max: rules.maxOpenPositions }}
+            footnote={`${metrics.pendingOrders} pending · ${rules.maxOpenSetups} setups max`}
+          />
+        </div>
+
+        {/* Analytical — always on large screens, behind "More metrics" below it */}
+        <div className={moreMetrics ? "block" : "hidden lg:block"}>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            <Stat
+              label="Win rate"
+              value={pct(metrics.winRate, 0)}
+              sub={`${metrics.wins}W / ${metrics.losses}L`}
+              tone="neutral"
+              footnote={`Over ${metrics.trades} simulated trades — read with drawdown and profit factor`}
+            />
+            <Stat
+              label="Profit factor"
+              value={metrics.profitFactor === null ? "—" : num(metrics.profitFactor)}
+              tone={metrics.profitFactor !== null && metrics.profitFactor >= 1 ? "long" : "short"}
+              footnote="Gross win ÷ gross loss, simulated"
+            />
+            <Stat
+              label="Average win / loss"
+              value={`${signedMoney(metrics.avgWin, currency, 0)} / ${signedMoney(metrics.avgLoss, currency, 0)}`}
+              tone="neutral"
+              footnote={`Expectancy ${signedMoney(metrics.trades ? metrics.realizedPnl / metrics.trades : 0, currency, 2)} per trade`}
+            />
+            <Stat
+              label="Current spread"
+              value={`${metrics.avgSpreadPoints} pts`}
+              tone={spreadOk ? "long" : "short"}
+              footnote={
+                spreadOk
+                  ? `Within the ${rules.maxSpreadPoints} pt limit`
+                  : `Above the ${rules.maxSpreadPoints} pt limit — entries blocked`
+              }
+            />
+            <Stat
+              label="Slippage"
+              value={`${metrics.maxSlippagePoints} pts`}
+              tone={slipOk ? "long" : "warn"}
+              footnote={
+                slipOk
+                  ? `Within the ${rules.maxSlippagePoints} pt limit`
+                  : `Above the ${rules.maxSlippagePoints} pt limit`
+              }
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="max-w-2xl text-[10.5px] text-subtle">
+            All figures are simulated and scoped to {account?.label ?? "the selected account"}.
+            Rolling 24-hour window; drawdown is measured across the full simulated history for this
+            account.
+          </p>
+          <span className="lg:hidden">
+            <Button size="sm" onClick={() => setMoreMetrics((v) => !v)}>
+              {moreMetrics ? "Fewer metrics" : "More metrics"}
+            </Button>
+          </span>
+        </div>
+      </section>
+
+      <ChartPanel />
+
+      {account ? (
+        <ComplianceStatusCard
+          account={account}
+          evaluation={compliance}
+          providers={providers}
+          activity={activity}
+        />
+      ) : null}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <PreflightChecklist readiness={readiness} />
+        <BotControls readiness={readiness} />
+      </div>
+
+      {alerts.length ? (
+        <Card>
+          <CardHeader
+            title="Active alerts"
+            subtitle={`Scoped to ${account?.label ?? "this account"} — another account's breach never blocks this one.`}
+            actions={
+              <Badge tone={alerts.some((a) => a.severity === "error") ? "short" : "warn"}>
+                {alerts.length}
+              </Badge>
+            }
+          />
+          <CardBody className="space-y-2">
+            {alerts.map((a) => (
+              <InlineNote key={a.id} tone={a.severity === "error" ? "short" : "warn"}>
+                <span className="font-semibold">{a.title}</span> — {a.message}
+                <span className="ml-1 text-subtle">({timeAgo(a.timestamp, now)})</span>
+              </InlineNote>
+            ))}
+          </CardBody>
+        </Card>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,99 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import { usePathname } from "next/navigation";
+import { hydrateDesk, useDesk } from "@/lib/store/useDesk";
+import { SideNav } from "./SideNav";
+import { TopBar } from "./TopBar";
+import { RightPanel } from "./RightPanel";
+import { BottomNav } from "./BottomNav";
+import { DisclaimerBar } from "./DisclaimerBar";
+import { MobileContextBar } from "./MobileContextBar";
+import { ComplianceBreachLogger } from "@/components/compliance/ComplianceBreachLogger";
+
+/** Interval for the simulated price ticker. */
+const TICK_MS = 2500;
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const theme = useDesk((s) => s.theme);
+  const rightPanelOpen = useDesk((s) => s.rightPanelOpen);
+  const tickPrices = useDesk((s) => s.tickPrices);
+  const [navOpen, setNavOpen] = useState(false);
+  const [panelDrawerOpen, setPanelDrawerOpen] = useState(false);
+  const pathname = usePathname();
+
+  useEffect(() => {
+    void hydrateDesk();
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => tickPrices(Date.now()), TICK_MS);
+    return () => window.clearInterval(id);
+  }, [tickPrices]);
+
+  useEffect(() => {
+    setNavOpen(false);
+    setPanelDrawerOpen(false);
+  }, [pathname]);
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      {/* Renders nothing; records observed behaviour breaches in the journal. */}
+      <ComplianceBreachLogger />
+      <DisclaimerBar />
+      <TopBar
+        onMenu={() => setNavOpen(true)}
+        onTogglePanel={() => setPanelDrawerOpen((v) => !v)}
+      />
+
+      <div className="mx-auto flex w-full max-w-[1800px] flex-1 gap-0">
+        {/* Desktop navigation rail */}
+        <aside className="sticky top-[var(--chrome-h)] hidden h-[calc(100vh-var(--chrome-h))] w-60 shrink-0 border-r border-line bg-surface/60 backdrop-blur lg:block">
+          <SideNav />
+        </aside>
+
+        {/* Mobile navigation drawer */}
+        {navOpen ? (
+          <div className="fixed inset-0 z-40 lg:hidden">
+            <div className="absolute inset-0 bg-black/50" onClick={() => setNavOpen(false)} aria-hidden />
+            <div className="rise absolute inset-y-0 left-0 w-[17rem] border-r border-line bg-surface shadow-[var(--shadow-pop)]">
+              <SideNav onNavigate={() => setNavOpen(false)} showClose onClose={() => setNavOpen(false)} />
+            </div>
+          </div>
+        ) : null}
+
+        <main className="min-w-0 flex-1 px-4 pb-24 pt-4 sm:px-5 lg:pb-8">
+          <MobileContextBar />
+          {children}
+        </main>
+
+        {/* Desktop right panel */}
+        {rightPanelOpen ? (
+          <aside className="sticky top-[var(--chrome-h)] hidden h-[calc(100vh-var(--chrome-h))] w-[21rem] shrink-0 overflow-y-auto border-l border-line bg-surface/60 backdrop-blur xl:block">
+            <RightPanel />
+          </aside>
+        ) : null}
+
+        {/* Mobile / tablet right panel drawer */}
+        {panelDrawerOpen ? (
+          <div className="fixed inset-0 z-40 xl:hidden">
+            <div
+              className="absolute inset-0 bg-black/50"
+              onClick={() => setPanelDrawerOpen(false)}
+              aria-hidden
+            />
+            <div className="rise absolute inset-y-0 right-0 w-[min(22rem,92vw)] overflow-y-auto border-l border-line bg-surface shadow-[var(--shadow-pop)]">
+              <RightPanel onClose={() => setPanelDrawerOpen(false)} />
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <BottomNav />
+    </div>
+  );
+}

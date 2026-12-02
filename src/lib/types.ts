@@ -1,0 +1,501 @@
+/**
+ * Sentinel Trade Desk — core domain model.
+ *
+ * PHASE 1 SCOPE: every value in this model describes *simulated* (paper) activity.
+ * No type here carries broker credentials, and nothing in this model is ever sent
+ * to a broker. See README.md ("Integration boundaries") for where real adapters land.
+ */
+
+/* ------------------------------------------------------------------ accounts */
+
+export type Platform = "MT4" | "MT5" | "cTrader" | "Match-Trader";
+export const PLATFORMS: Platform[] = ["MT4", "MT5", "cTrader", "Match-Trader"];
+
+/** A desk account is either an ordinary broker account or a prop-firm account. */
+export type AccountKind = "broker" | "prop-firm";
+
+export type TradingMode = "Paper" | "Live";
+export type ConnectionStatus = "Connected" | "Delayed" | "Disconnected";
+
+export interface SymbolMapping {
+  id: string;
+  /** Canonical symbol used across the desk, e.g. XAUUSD */
+  canonical: string;
+  /** Broker-specific instrument name, e.g. XAUUSDm */
+  brokerSymbol: string;
+}
+
+export interface BrokerAccount {
+  id: string;
+  kind: AccountKind;
+  /** Prop-firm provider id — see src/lib/compliance/providers.ts. Null for broker accounts. */
+  providerId: string | null;
+  broker: string;
+  platform: Platform;
+  label: string;
+  mode: TradingMode;
+  status: ConnectionStatus;
+  server: string;
+  /** Displayed masked by default. Mock data only — never a real credential. */
+  accountId: string;
+  currency: string;
+  balance: number;
+  equity: number;
+  freeMargin: number;
+  leverage: number;
+  symbolMap: SymbolMapping[];
+  enabled: boolean;
+  /** ISO timestamp of the last simulated data refresh. */
+  lastUpdate: string;
+  notes?: string;
+  /**
+   * Operator opt-in to the *simulated* bot controls for this account. Always
+   * starts false; enabling it requires an explicit confirmation.
+   */
+  automationEnabled: boolean;
+  /** Present on prop-firm accounts. Entirely operator-maintained. */
+  compliance?: ComplianceProfile;
+}
+
+/* ------------------------------------------------------------- compliance */
+
+/**
+ * SCOPE NOTE — nothing in this section is legal, regulatory, broker or
+ * prop-firm advice. Every field records what the *operator* entered and
+ * confirmed. Program rules differ by provider, program, country, account size
+ * and platform, and they change. The desk surfaces these settings for review;
+ * it never verifies them against a provider.
+ */
+
+export type AddonState = "yes" | "no" | "unknown";
+
+/** Operator-maintained review state for a prop-firm account. */
+export type ComplianceReviewState =
+  | "review-required"
+  | "configured-eligible"
+  | "restricted";
+
+/** Overall status shown in the UI, derived from the profile and the rule run. */
+export type ComplianceStatus =
+  | "Eligible"
+  | "Review Required"
+  | "Restricted"
+  | "Rule Breach";
+
+export interface ComplianceProfile {
+  providerId: string;
+  /** Program / account type as the provider names it, entered by the operator. */
+  program: string;
+  /** Evaluation or funded phase, as the operator understands it. */
+  phase: string;
+  accountSize: number;
+  platform: Platform;
+  /** Account jurisdiction or region. */
+  region: string;
+  eaAddon: AddonState;
+  vpsAddon: AddonState;
+  /** The operator states they checked the provider's current rules themselves. */
+  rulesConfirmed: boolean;
+  /** When the operator last verified those rules. Null until they do. */
+  lastVerified: string | null;
+  /** Operator-supplied link or reference to the official rule source. */
+  ruleSourceRef: string;
+  reviewState: ComplianceReviewState;
+  notes?: string;
+}
+
+/* ------------------------------------------------------------- rule engine */
+
+export type RuleSeverity = "warning" | "blocking";
+export type RuleScopeKind = "global" | "provider" | "account" | "strategy" | "symbol";
+export type RuleOutcome = "pass" | "warn" | "block" | "unknown" | "not-applicable";
+export type RuleValueKind = "none" | "number" | "boolean" | "text";
+
+/** Stable identifiers the evaluator switches on. */
+export type RuleKey =
+  | "paper-trading-only"
+  | "account-eligibility-review"
+  | "platform-permitted"
+  | "ea-addon-confirmed"
+  | "min-holding-time"
+  | "max-trades-per-hour"
+  | "max-orders-per-minute"
+  | "no-tick-scalping"
+  | "no-copy-trading"
+  | "no-cross-account-hedging"
+  | "no-third-party-messaging"
+  | "strategy-identity-required"
+  | "daily-loss-cap"
+  | "max-drawdown-cap"
+  | "account-exposure-cap"
+  | "vps-agent-health";
+
+export interface ComplianceRule {
+  id: string;
+  key: RuleKey;
+  name: string;
+  description: string;
+  enabled: boolean;
+  severity: RuleSeverity;
+  scope: { kind: RuleScopeKind; key?: string };
+  /** Operator-supplied reference for where this rule came from. */
+  source: string;
+  lastVerified: string | null;
+  /** Editable threshold, where the rule has one. */
+  value: number | string | boolean | null;
+  valueKind: RuleValueKind;
+  unit?: string;
+  /**
+   * Locked rules cannot be edited or disabled. In this build only the
+   * paper-trading safety restriction is locked.
+   */
+  locked?: boolean;
+}
+
+export interface RuleResult {
+  rule: ComplianceRule;
+  outcome: RuleOutcome;
+  /** What the evaluator observed, in plain language. */
+  detail: string;
+  /** What the operator can do about it. */
+  remedy?: string;
+  /**
+   * What the account's *simulated activity* showed, where the rule is measured
+   * against behaviour and not only against configuration.
+   */
+  evidence?: string;
+}
+
+export interface ComplianceEvaluation {
+  status: ComplianceStatus;
+  /** One qualified line explaining the status. */
+  statusDetail: string;
+  results: RuleResult[];
+  passed: RuleResult[];
+  warnings: RuleResult[];
+  blocks: RuleResult[];
+  unknowns: RuleResult[];
+  /** True only when no blocking rule fails for this account. */
+  startPermitted: boolean;
+  blockedReasons: string[];
+  lastVerified: string | null;
+}
+
+/** Automation posture a provider policy assigns to a platform. */
+export type PlatformAutomation = "automation-capable" | "manual-only";
+
+export interface PlatformPolicy {
+  automation: PlatformAutomation;
+  note: string;
+  /** True once the operator has changed the shipped default themselves. */
+  userOverridden: boolean;
+  updatedAt: string | null;
+}
+
+export interface ProviderPolicy {
+  id: string;
+  name: string;
+  /** Short, factual description. No marketing language. */
+  summary: string;
+  platforms: Record<Platform, PlatformPolicy>;
+  programs: string[];
+  phases: string[];
+  accountSizes: number[];
+  regions: string[];
+  /** Where the operator should check the authoritative rules. */
+  ruleSourceHint: string;
+}
+
+/* --------------------------------------------------------------- strategies */
+
+export type StrategyKind = "momentum-pullback" | "mean-reversion" | "breakout";
+export type Direction = "long" | "short" | "both";
+export type Timeframe = "1m" | "5m" | "15m";
+export type SessionName = "Sydney" | "Tokyo" | "London" | "New York";
+export type ProfilePreset = "Conservative" | "Balanced" | "Custom";
+
+export interface TimeWindow {
+  enabled: boolean;
+  /** HH:mm, desk-local display time. */
+  start: string;
+  end: string;
+}
+
+export interface StrategyProfile {
+  id: string;
+  name: string;
+  preset: ProfilePreset;
+  kind: StrategyKind;
+  accountIds: string[];
+  symbols: string[];
+  direction: Direction;
+  timeframe: Timeframe;
+  sessions: SessionName[];
+  customWindow: TimeWindow;
+  trendFilter: boolean;
+  volatilityFilter: boolean;
+  /** Maximum spread, in points, that still allows an entry. */
+  spreadLimitPoints: number;
+  cooldownSeconds: number;
+  newsBlackout: boolean;
+  /** 1 (very selective) ... 10 (very permissive). */
+  entrySensitivity: number;
+  updatedAt: string;
+}
+
+/* ------------------------------------------------------ risk / position rules */
+
+export type SizingMode = "fixed-lot" | "fixed-cash" | "percent-risk";
+
+export interface PartialTakeProfit {
+  id: string;
+  /** TP1 ... TP5 */
+  label: string;
+  distancePips: number;
+  /** Percentage of the position closed at this level. */
+  closePercent: number;
+}
+
+export interface BreakEvenRule {
+  enabled: boolean;
+  triggerPips: number;
+  offsetPips: number;
+}
+
+export interface TrailingStopRule {
+  enabled: boolean;
+  startPips: number;
+  distancePips: number;
+}
+
+export interface RiskRuleSet {
+  sizingMode: SizingMode;
+  /** Used by fixed-cash (account currency) and percent-risk (percent of equity). */
+  riskPerTrade: number;
+  baseLotSize: number;
+  positionsPerSetup: number;
+  maxOpenSetups: number;
+  maxOpenPositions: number;
+  /** Percentage of equity that may be committed across all open positions. */
+  maxAccountExposurePct: number;
+  stopLossPips: number;
+  takeProfitPips: number;
+  partials: PartialTakeProfit[];
+  breakEven: BreakEvenRule;
+  trailing: TrailingStopRule;
+  lockInProfit: boolean;
+  maxHoldingMinutes: number;
+  /** Account-currency loss that halts new entries for the day. */
+  dailyLossLimit: number;
+  maxDrawdownPct: number;
+  maxConsecutiveLosses: number;
+  maxSpreadPoints: number;
+  maxSlippagePoints: number;
+
+  /* --- compliance limits: operator-maintained, read by the rule engine --- */
+  /** Minimum time a simulated position must stay open. */
+  minHoldingSeconds: number;
+  /** Cap on simulated trades opened in a rolling hour. */
+  maxTradesPerHour: number;
+  /** Cap on simulated orders submitted in a rolling minute. */
+  maxOrdersPerMinute: number;
+  /** Cap on concurrent committed margin, as a percentage of equity. */
+  maxConcurrentExposurePct: number;
+}
+
+export type RiskField = keyof RiskRuleSet;
+
+export type RiskScopeKind = "global" | "account" | "symbol" | "strategy";
+
+/** Partial overrides keyed by `global` | `account:<id>` | `symbol:<SYM>` | `strategy:<id>`. */
+export type RiskOverrideMap = Record<string, Partial<RiskRuleSet>>;
+
+export interface Provenance {
+  source: RiskScopeKind;
+  sourceLabel: string;
+}
+
+export interface EffectiveRules {
+  rules: RiskRuleSet;
+  provenance: Record<RiskField, Provenance>;
+}
+
+export interface ValidationIssue {
+  field: RiskField | "partials" | "scope";
+  severity: "error" | "warning";
+  message: string;
+}
+
+/* -------------------------------------------------------------- bot & trading */
+
+export type BotState = "Stopped" | "Running" | "Paused" | "Error";
+
+export type PositionStatus = "Open" | "Pending" | "Partially Closed";
+export type OrderType = "Market" | "Buy Limit" | "Sell Limit" | "Buy Stop" | "Sell Stop";
+
+export interface TakeProfitTarget {
+  label: string;
+  price: number;
+  closePercent: number;
+  hit: boolean;
+}
+
+export interface SimulatedPosition {
+  id: string;
+  ticket: string;
+  accountId: string;
+  symbol: string;
+  direction: "long" | "short";
+  lots: number;
+  entryPrice: number;
+  currentPrice: number;
+  stopLoss: number | null;
+  takeProfits: TakeProfitTarget[];
+  openedAt: string;
+  status: PositionStatus;
+  orderType: OrderType;
+  strategyId: string;
+  /** Account-currency value per pip for one lot (simulation constant). */
+  pipValue: number;
+  pipSize: number;
+  spreadPoints: number;
+  slippagePoints: number;
+}
+
+export interface ClosedTrade {
+  id: string;
+  ticket: string;
+  accountId: string;
+  symbol: string;
+  direction: "long" | "short";
+  lots: number;
+  entryPrice: number;
+  exitPrice: number;
+  openedAt: string;
+  closedAt: string;
+  pnl: number;
+  rMultiple: number;
+  strategyId: string;
+  exitReason:
+    | "Take profit"
+    | "Stop loss"
+    | "Trailing stop"
+    | "Manual close"
+    | "Time stop"
+    | "Session end";
+}
+
+/* ------------------------------------------------------------------- journal */
+
+export type JournalEventType =
+  | "bot.start"
+  | "bot.pause"
+  | "bot.resume"
+  | "bot.stop"
+  | "bot.restart"
+  | "bot.emergency-stop"
+  | "signal.generated"
+  | "signal.rejected"
+  | "order.submitted"
+  | "order.filled"
+  | "order.partial-tp"
+  | "stop.moved"
+  | "stop.loss-hit"
+  | "risk.circuit-breaker"
+  | "connection.error"
+  | "config.changed"
+  | "compliance.check"
+  | "compliance.start-blocked"
+  | "compliance.rule-breach"
+  | "compliance.profile-updated"
+  | "compliance.manual-intervention";
+
+export type Severity = "info" | "success" | "warning" | "error";
+
+export interface JournalEvent {
+  id: string;
+  timestamp: string;
+  accountId: string | null;
+  symbol: string | null;
+  type: JournalEventType;
+  severity: Severity;
+  /** Plain-language description shown in the timeline. */
+  message: string;
+  /** Expandable technical payload. */
+  details: Record<string, string | number | boolean | null>;
+  /** Compliance context captured when the event was written. */
+  compliance?: {
+    providerId: string | null;
+    phase: string | null;
+    status: ComplianceStatus | null;
+    ruleKey?: RuleKey;
+  };
+}
+
+/* -------------------------------------------------------------------- alerts */
+
+export type AlertKind =
+  | "compliance-review"
+  | "compliance-breach"
+  | "daily-loss-limit"
+  | "drawdown-limit"
+  | "stale-data"
+  | "account-disconnected"
+  | "risk-validation"
+  | "reconciliation-mismatch";
+
+export interface DeskAlert {
+  id: string;
+  kind: AlertKind;
+  severity: Severity;
+  /** Alerts are always scoped to one account — risk state is never global by accident. */
+  accountId: string;
+  title: string;
+  message: string;
+  timestamp: string;
+  acknowledged: boolean;
+}
+
+/* -------------------------------------------------------------------- market */
+
+export interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface ChartMarker {
+  time: number;
+  price: number;
+  kind: "entry" | "exit" | "stop" | "take-profit";
+  direction?: "long" | "short";
+  label: string;
+}
+
+export interface SymbolMeta {
+  canonical: string;
+  display: string;
+  pipSize: number;
+  digits: number;
+  typicalSpreadPoints: number;
+  basePrice: number;
+  /** Units of the base instrument in one standard lot — used for margin maths. */
+  contractSize: number;
+  category: "Metals" | "FX" | "Indices" | "Crypto" | "Energy";
+}
+
+/* ------------------------------------------------------------- daily summary */
+
+export interface DailySummary {
+  date: string;
+  accountId: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  pnl: number;
+  /** Running equity peak-to-trough, account currency. */
+  drawdown: number;
+}
