@@ -9,7 +9,7 @@ import type { BetterAuthOptions } from "better-auth";
  * so it imports these options and supplies its own throwaway database.
  */
 export const authOptions = {
-  appName: "Sentinel Trade Desk",
+  appName: "ET Scalp",
 
   emailAndPassword: {
     enabled: true,

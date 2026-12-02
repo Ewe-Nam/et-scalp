@@ -1,6 +1,6 @@
-# Sentinel Trade Desk
+# ET Scalp
 
-A multi-broker **paper-trading** control center for a scalping bot.
+**EwenamTech Scalp** — a multi-broker **paper-trading** control center for a scalping bot.
 
 > **Interface first, paper trading only.** Every number in this application is simulated. There is
 > no order execution path, no broker connection, and **no broker credential is collected or stored
@@ -8,7 +8,7 @@ A multi-broker **paper-trading** control center for a scalping bot.
 > never stored in the clear — is the only credential in the system. The product makes no claim
 > about profitability, win rates or expected returns.
 
-> **Not compliance advice.** Sentinel Trade Desk does not provide legal, regulatory, broker or
+> **Not compliance advice.** ET Scalp does not provide legal, regulatory, broker or
 > prop-firm compliance advice. The compliance layer records settings **you** enter and confirm, and
 > evaluates your own configuration against your own rule rows. Program rules differ by provider,
 > program, country, account size, platform and enabled add-ons, and they change.
@@ -34,7 +34,7 @@ A multi-broker **paper-trading** control center for a scalping bot.
 
 ## What this is
 
-Sentinel Trade Desk lets an operator:
+ET Scalp lets an operator:
 
 - register several simulated accounts — standard broker **or** prop firm — on MT4, MT5, cTrader or
   Match-Trader, with symbol mapping,
@@ -112,7 +112,7 @@ same Worker that gets deployed. There is no separate `next dev` path: the app im
 ### Resetting the prototype
 
 UI state (theme, selections, accounts, risk overrides, simulated trades) is persisted to
-`localStorage` under the key `sentinel-trade-desk`. **Reset demo data** at the bottom of the left
+`localStorage` under the key `et-scalp`. **Reset demo data** at the bottom of the left
 navigation restores the seeded state. Bumping `version` in `src/lib/store/useDesk.ts` discards
 stale persisted state after a data-model change.
 
@@ -499,7 +499,7 @@ npx cf auth login
 Create the database. The name must match `bindings.d1({ name: ... })` in `cloudflare.config.ts`:
 
 ```powershell
-npx cf d1 create sentinel-trade-desk-auth
+npx cf d1 create et-scalp-auth
 ```
 
 Apply the schema to it, using the UUID the previous command printed:

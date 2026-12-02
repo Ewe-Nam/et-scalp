@@ -610,7 +610,7 @@ export const useDesk = create<DeskState>()(
         }),
     }),
     {
-      name: "sentinel-trade-desk",
+      name: "et-scalp",
       // Bump when the seeded data model changes so stale local state is dropped.
       version: 6,
       storage: createJSONStorage(() => localStorage),

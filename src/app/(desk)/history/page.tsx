@@ -127,7 +127,7 @@ export default function HistoryPage() {
     });
     downloadCsv(
       toCsv(out),
-      `sentinel-simulated-trades-${new Date().toISOString().slice(0, 10)}.csv`,
+      `et-scalp-simulated-trades-${new Date().toISOString().slice(0, 10)}.csv`,
     );
   };
 

@@ -2,7 +2,7 @@ import { bindings, defineConfig, defineWorker } from "cf/config";
 
 export default defineConfig({
   worker: defineWorker({
-    name: "sentinel-trade-desk",
+    name: "et-scalp",
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-02",
     // Better Auth relies on node:crypto and AsyncLocalStorage. The
@@ -20,7 +20,7 @@ export default defineConfig({
       // Holds the operator account and session rows for Better Auth.
       // No simulated trading data is stored here — that stays in the
       // browser, in the zustand store.
-      DB: bindings.d1({ name: "sentinel-trade-desk-auth" }),
+      DB: bindings.d1({ name: "et-scalp-auth" }),
 
       // Declared so the local loader will read them out of `.dev.vars`; keys
       // that are not declared here are deliberately ignored. No value lives in

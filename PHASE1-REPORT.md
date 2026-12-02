@@ -1,4 +1,4 @@
-# Sentinel Trade Desk — Phase 1 report
+# ET Scalp — Phase 1 report
 
 **Status:** complete and running. `npm run build` and `npm run typecheck` both pass.
 **Scope:** interface-first, paper-trading only. No execution path, no credentials, no profitability claims.

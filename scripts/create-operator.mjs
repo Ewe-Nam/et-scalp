@@ -1,5 +1,5 @@
 /**
- * Creates (or re-passwords) the single operator account for Sentinel Trade Desk.
+ * Creates (or re-passwords) the single operator account for ET Scalp.
  *
  * Sign-up is disabled in the auth options, so there is deliberately no way to
  * create an account through the app. This script is the only route in, and it
@@ -36,7 +36,7 @@ const CF_BIN = path.join(
  * name is not accepted. Remotely it is the real UUID, which `cf d1 list`
  * prints and which has to be passed with --database-id.
  */
-const LOCAL_DATABASE_ID = "DB-sentinel-trade-desk";
+const LOCAL_DATABASE_ID = "DB-et-scalp";
 
 function parseArgs(argv) {
   const args = { remote: false, email: null, databaseId: null };

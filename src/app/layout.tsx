@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sentinel Trade Desk — Paper Trading Control Center",
+  title: "ET Scalp — Paper Trading Control Center",
   description:
     "Configure, monitor and review simulated scalping-bot activity across multiple broker accounts. Paper trading only — real order execution is disabled.",
 };
@@ -17,7 +17,7 @@ export const viewport: Viewport = {
 };
 
 /** Applies the persisted theme before first paint to avoid a flash. */
-const THEME_SCRIPT = `(function(){try{var raw=localStorage.getItem('sentinel-trade-desk');var t='dark';if(raw){var p=JSON.parse(raw);if(p&&p.state&&p.state.theme)t=p.state.theme;}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
+const THEME_SCRIPT = `(function(){try{var raw=localStorage.getItem('et-scalp');var t='dark';if(raw){var p=JSON.parse(raw);if(p&&p.state&&p.state.theme)t=p.state.theme;}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

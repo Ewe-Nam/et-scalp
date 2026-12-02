@@ -8,13 +8,13 @@ import { PaperBadge } from "@/components/ui/Badge";
 import { InlineNote } from "@/components/ui/Misc";
 
 export const metadata: Metadata = {
-  title: "Sign in — Sentinel Trade Desk",
+  title: "Sign in — ET Scalp",
 };
 
 export const dynamic = "force-dynamic";
 
 /** Applies the stored theme before paint, as the desk's own layout does. */
-const THEME_SCRIPT = `(function(){try{var raw=localStorage.getItem('sentinel-trade-desk');var t='dark';if(raw){var p=JSON.parse(raw);if(p&&p.state&&p.state.theme)t=p.state.theme;}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
+const THEME_SCRIPT = `(function(){try{var raw=localStorage.getItem('et-scalp');var t='dark';if(raw){var p=JSON.parse(raw);if(p&&p.state&&p.state.theme)t=p.state.theme;}document.documentElement.setAttribute('data-theme',t);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
 
 export default async function LoginPage() {
   // Someone already signed in has no business on this page.
@@ -29,7 +29,7 @@ export default async function LoginPage() {
 
       <div className="w-full max-w-[22rem]">
         <div className="mb-5 text-center">
-          <h1 className="text-[17px] font-semibold tracking-tight text-fg">Sentinel Trade Desk</h1>
+          <h1 className="text-[17px] font-semibold tracking-tight text-fg">ET Scalp</h1>
           <p className="mt-1 text-[12px] text-muted">Sign in to reach the control desk.</p>
         </div>
 

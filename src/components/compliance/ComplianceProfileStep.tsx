@@ -88,7 +88,7 @@ export function ComplianceProfileStep({
       </InlineNote>
 
       <p className="text-[11px] leading-snug text-subtle">
-        Sentinel Trade Desk does not provide legal, regulatory, broker or prop-firm compliance
+        ET Scalp does not provide legal, regulatory, broker or prop-firm compliance
         advice. These fields record what you have entered and confirmed yourself, so you can review
         them later. Rules differ by program, country, account size, platform and add-ons, and they
         change.

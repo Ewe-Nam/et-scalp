@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const LOCAL_DATABASE_ID = "DB-sentinel-trade-desk";
+const LOCAL_DATABASE_ID = "DB-et-scalp";
 const MIGRATIONS_DIR = "drizzle";
 
 const CF_BIN = path.join(

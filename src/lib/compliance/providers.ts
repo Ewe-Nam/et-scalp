@@ -2,7 +2,7 @@
  * Prop-firm provider registry.
  *
  * IMPORTANT — this file is a *configuration seed*, not a statement of fact about
- * any provider's current rules. Sentinel Trade Desk does not provide legal,
+ * any provider's current rules. ET Scalp does not provide legal,
  * regulatory, broker or prop-firm compliance advice. Program rules differ by
  * program, country, account size, platform and enabled add-ons, and they change
  * without notice. Everything here is a starting point that the account owner is

@@ -135,7 +135,7 @@ export default function JournalPage() {
         data_mode: "SIMULATED",
       };
     });
-    downloadCsv(toCsv(rowsOut), "sentinel-journal-simulated.csv");
+    downloadCsv(toCsv(rowsOut), "et-scalp-journal-simulated.csv");
   };
 
   const accountLabel = (id: string | null) =>

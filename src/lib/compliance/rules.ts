@@ -58,7 +58,7 @@ export const SEED_RULES: ComplianceRule[] = [
     "blocking",
     true,
     "boolean",
-    { scope: { kind: "global" }, locked: true, source: "Sentinel Trade Desk build policy" },
+    { scope: { kind: "global" }, locked: true, source: "ET Scalp build policy" },
   ),
 
   /* ------------------------------------------------- eligibility & platform */

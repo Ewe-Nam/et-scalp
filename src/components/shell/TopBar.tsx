@@ -39,7 +39,7 @@ export function TopBar({
         <Mark />
         <span className="min-w-0">
           <span className="block truncate text-[13px] font-semibold leading-tight tracking-tight text-fg">
-            Sentinel Trade Desk
+            ET Scalp
           </span>
           <span className="hidden text-[10px] leading-tight tracking-[0.06em] text-subtle sm:block">
             Multi-broker scalping control

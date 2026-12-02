@@ -1,5 +1,5 @@
 /**
- * Sentinel Trade Desk — core domain model.
+ * ET Scalp — core domain model.
  *
  * PHASE 1 SCOPE: every value in this model describes *simulated* (paper) activity.
  * No type here carries broker credentials, and nothing in this model is ever sent
