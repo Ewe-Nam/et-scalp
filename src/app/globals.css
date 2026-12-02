@@ -5,11 +5,11 @@
   tool, and a render-blocking third-party request on every load would buy nothing.
   IBM Plex was drawn for technical and numeric interfaces — Plex Mono carries the
   figures, where column alignment matters more than character.
-*/
-@import "@fontsource-variable/ibm-plex-sans";
-@import "@fontsource/ibm-plex-mono/400.css";
-@import "@fontsource/ibm-plex-mono/600.css";
 
+  The faces are imported from the root layout, not here: Tailwind inlines a CSS
+  @import without rewriting its relative url(), so the .woff2 files never reached
+  the build and the desk silently fell back to the system font in production.
+*/
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /*
