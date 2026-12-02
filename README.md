@@ -3,8 +3,10 @@
 A multi-broker **paper-trading** control center for a scalping bot.
 
 > **Interface first, paper trading only.** Every number in this application is simulated. There is
-> no order execution path, no broker connection, and no credential storage anywhere in the codebase.
-> The product makes no claim about profitability, win rates or expected returns.
+> no order execution path, no broker connection, and **no broker credential is collected or stored
+> anywhere in the codebase**. The desk has its own operator sign-in, and that password — hashed,
+> never stored in the clear — is the only credential in the system. The product makes no claim
+> about profitability, win rates or expected returns.
 
 > **Not compliance advice.** Sentinel Trade Desk does not provide legal, regulatory, broker or
 > prop-firm compliance advice. The compliance layer records settings **you** enter and confirm, and
@@ -22,6 +24,8 @@ A multi-broker **paper-trading** control center for a scalping bot.
 - [Data model](#data-model)
 - [Rule resolution and validation](#rule-resolution-and-validation)
 - [Compliance architecture](#compliance-architecture)
+- [Authentication](#authentication)
+- [Deploying to Cloudflare](#deploying-to-cloudflare)
 - [Safety model](#safety-model)
 - [Integration boundaries](#integration-boundaries)
 - [Project layout](#project-layout)
@@ -55,17 +59,43 @@ Sentinel Trade Desk lets an operator:
 
 ## Running it locally
 
-Requires Node 20 or newer.
+Requires Node 20 or newer. The desk runs on Cloudflare Workers, and the development server runs the
+same `workerd` runtime locally, with a local D1 database — no Cloudflare account is needed to work
+on it.
 
 ```powershell
 npm install
 ```
 
+Create a local secrets file. It is gitignored and never leaves your machine:
+
+```powershell
+Copy-Item .dev.vars.example .dev.vars
+```
+
+Put a fresh random value in it for `BETTER_AUTH_SECRET`:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Create the auth tables in the local database, then start the server:
+
 ```powershell
 npm run dev
 ```
 
-Then open <http://localhost:3000>. Other scripts:
+With the server running, in a second terminal apply the schema and create your operator account:
+
+```powershell
+npm run db:migrate:local
+```
+
+```powershell
+npm run operator:create -- --email you@example.com
+```
+
+Then open <http://localhost:3001> and sign in. Other scripts:
 
 ```powershell
 npm run build
@@ -74,6 +104,10 @@ npm run build
 ```powershell
 npm run typecheck
 ```
+
+`npm run dev` runs Vite with the Cloudflare plugin, so `npm run build` and `npm start` exercise the
+same Worker that gets deployed. There is no separate `next dev` path: the app imports
+`cloudflare:workers`, which only resolves inside the Workers runtime.
 
 ### Resetting the prototype
 
@@ -87,7 +121,8 @@ stale persisted state after a data-model change.
 ## Architecture
 
 ```
-Next.js App Router (all pages are client components)
+Next.js App Router on Cloudflare Workers (vinext)
+  (desk) route group   server-rendered guard; every page inside is a client component
         │
         ├── AppShell ─ top bar · left nav · right risk panel · bottom nav (mobile)
         │
@@ -357,6 +392,157 @@ compliance rules so their absence is visible and reviewable, and they will not b
 
 ---
 
+## Authentication
+
+The desk sits behind a single operator account: email and password, no sign-up, no social login.
+
+Everything runs on Cloudflare. [Better Auth](https://www.better-auth.com) handles the credential
+and session work, and the account and session rows live in a **Cloudflare D1** database bound to
+the Worker as `DB`. No third-party identity service is involved and no user data leaves Cloudflare.
+
+### How access is enforced
+
+Every route under `src/app/(desk)/` is covered by one server-side guard in
+`src/app/(desk)/layout.tsx`:
+
+```tsx
+const session = await getAuth().api.getSession({ headers: await headers() });
+if (!session) redirect("/login");
+```
+
+That layout is `force-dynamic`, so it runs on the server for every request and nothing in the group
+renders until the session has been validated **against the database** — a forged or expired cookie
+gets nothing. The sign-out control in the top bar is presentation; hiding a button is not access
+control, and the guard does not depend on it.
+
+The sign-in page is deliberately outside the group, so it can render without desk chrome that leads
+to a desk you cannot reach.
+
+### What is enforced
+
+| Property | How |
+| --- | --- |
+| Session cookie | `HttpOnly`, `SameSite=Lax`, and `Secure` whenever `BETTER_AUTH_URL` is `https://` |
+| Session lifetime | 8-hour idle timeout, slid forward at most twice an hour by active use |
+| Sign-out | Deletes the session row server-side — a captured cookie cannot be replayed afterwards |
+| Sign-up | Disabled at the endpoint (`disableSignUp`); `POST /api/auth/sign-up/email` returns 400 |
+| Failed sign-in | One message — "Invalid email or password" — whether or not the address exists |
+| Rate limit | 5 attempts per 5 minutes per IP on `/sign-in/email`, counted in D1 |
+| Client IP | Read from `cf-connecting-ip`, which Cloudflare sets itself and clients cannot forge |
+| CSRF | Origin and Fetch-Metadata checks, on by default |
+| Passwords | Hashed with scrypt by Better Auth; the desk never sees or stores a plaintext password |
+
+Rate-limit state is kept in D1 rather than in memory on purpose: Cloudflare runs many isolates, so
+an in-memory counter would reset constantly and barely limit anything.
+
+### Creating the operator
+
+There is no way to create an account through the interface. It is done from the command line by
+someone with database access:
+
+```powershell
+npm run operator:create -- --email you@example.com
+```
+
+The password is prompted for without echoing, or read from `OPERATOR_PASSWORD` when there is no
+terminal. It is hashed before it reaches the database and is never printed or written to disk.
+Running the command again for an address that already exists **replaces the password and revokes
+every existing session**, so it doubles as a password reset.
+
+For the deployed database, pass the UUID that `npx cf d1 list` prints:
+
+```powershell
+npm run operator:create -- --email you@example.com --remote --database-id <uuid>
+```
+
+### Changing the auth configuration
+
+The options live in `src/lib/auth/options.ts`, apart from the database so the schema generator can
+import them without a Worker runtime. After changing anything that affects storage, regenerate and
+re-apply:
+
+```powershell
+npm run auth:schema
+```
+
+```powershell
+npm run db:generate
+```
+
+```powershell
+npm run db:migrate:local
+```
+
+### What authentication does not change
+
+The desk is still paper-trading only. Signing in reaches a simulation; it does not connect to a
+broker, and **no broker credential is collected or stored anywhere** — the operator password is the
+only credential in the system, and it belongs to this desk alone. The simulated trading data still
+lives in `localStorage` in the browser, not in D1; the database holds nothing but the operator
+account, its sessions, and rate-limit counters.
+
+---
+
+## Deploying to Cloudflare
+
+The app is a Next.js App Router project running on Cloudflare Workers through
+[vinext](https://github.com/cloudflare/vinext), which reimplements the Next.js API surface on Vite.
+`cloudflare.config.ts` is the deployment source of truth: Worker name, compatibility date and
+bindings.
+
+Authenticate once:
+
+```powershell
+npx cf auth login
+```
+
+Create the database. The name must match `bindings.d1({ name: ... })` in `cloudflare.config.ts`:
+
+```powershell
+npx cf d1 create sentinel-trade-desk-auth
+```
+
+Apply the schema to it, using the UUID the previous command printed:
+
+```powershell
+npm run db:migrate:remote -- --database-id <uuid>
+```
+
+Set the signing secret on the Worker. Generate a fresh value — do not reuse the local one:
+
+```powershell
+npx cf secret put BETTER_AUTH_SECRET
+```
+
+Set the public URL of the Worker. This one matters: it decides whether session cookies are marked
+`Secure`, and it is checked against the request origin for CSRF:
+
+```powershell
+npx cf secret put BETTER_AUTH_URL
+```
+
+Deploy:
+
+```powershell
+npm run deploy
+```
+
+Finally create the operator account against the deployed database, as above with `--remote`.
+
+### Notes
+
+- **Caching is off.** The Worker is configured with `--cdn-cache=none`, because a shared cache in
+  front of an authenticated page can serve one visitor's rendered desk to another.
+- **`BETTER_AUTH_URL` must match the host you actually browse to.** If it does not, the origin
+  check rejects sign-in with `INVALID_ORIGIN`. That is the CSRF protection doing its job, not a bug.
+- **Node.js compatibility is required.** Better Auth uses `node:crypto` and `AsyncLocalStorage`.
+  The compatibility date already enables it, and `nodejs_compat` is listed explicitly so lowering
+  that date later cannot silently break password hashing.
+- `.dev.vars` holds local secrets only and is gitignored. Deployed secrets come from `cf secret put`
+  and are never stored in the repository.
+
+---
+
 ## Safety model
 
 1. **Pre-flight checklist** (`src/lib/risk/preflight.ts`) — Start is disabled until all seven pass:
@@ -376,6 +562,9 @@ compliance rules so their absence is visible and reviewable, and they will not b
    reason named in the UI.
 8. **The paper-trading rule is locked.** It is the one compliance rule the operator cannot edit or
    disable.
+9. **The desk is closed to anyone not signed in.** Every desk route is refused on the server before
+   it renders, so none of the simulated data, account configuration or compliance state is reachable
+   without a session. See [Authentication](#authentication).
 
 ---
 
@@ -424,13 +613,25 @@ contract the UI already renders.
 ## Project layout
 
 ```
+cloudflare.config.ts    Worker name, compatibility date, D1 and secret bindings
+vite.config.ts          vinext + Cloudflare Vite plugin
+drizzle.config.ts       turns the auth schema into SQL under drizzle/
+better-auth.cli.ts      schema-generation entry point; not used at runtime
+scripts/
+  create-operator.mjs   creates or re-passwords the single operator account
+  migrate.mjs           applies drizzle/*.sql to local or deployed D1
 src/
   app/
-    layout.tsx            root shell, metadata, pre-paint theme script
-    page.tsx              redirect → /bot
-    bot/                  Strategy · Position Control · Live Overview
-    trades/  accounts/  journal/  history/
+    layout.tsx            html shell, metadata, pre-paint theme script
+    login/                sign-in page and its server action — outside the guard
+    api/auth/[...all]/    Better Auth endpoints (sign-up disabled)
+    (desk)/
+      layout.tsx          THE GUARD — validates the session, then renders AppShell
+      page.tsx            redirect → /bot
+      bot/                Strategy · Position Control · Live Overview
+      trades/  accounts/  journal/  history/
   components/
+    auth/                 LoginForm · OperatorChip
     ui/                   Card · Button · Badge · Field · Modal · Stat · Misc · PageHeader
     shell/                AppShell · TopBar · SideNav · BottomNav · RightPanel · AccountSelector
     workspace/            StrategyWorkspace · PositionControlWorkspace · LiveOverviewWorkspace
@@ -438,6 +639,7 @@ src/
     compliance/           ComplianceProfileStep · ComplianceStatusCard ·
                           ComplianceDetails · AccountComplianceSummary · AccountBadges
   lib/
+    auth/                 options.ts · index.ts (D1-bound instance) · schema.ts · actions.ts
     types.ts              the whole domain model
     metrics.ts            P&L, exposure, drawdown, daily rollups, CSV
     format.ts  cn.ts

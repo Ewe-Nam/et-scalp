@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development.
+# Generate a fresh value with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+BETTER_AUTH_SECRET=replace-me-with-32-random-bytes
+BETTER_AUTH_URL=http://localhost:3001

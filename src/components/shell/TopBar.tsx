@@ -7,12 +7,15 @@ import { useNow } from "@/lib/store/clock";
 import { clockTime } from "@/lib/format";
 import { IconButton } from "@/components/ui/Button";
 import { AccountSelector } from "./AccountSelector";
+import { OperatorChip } from "@/components/auth/OperatorChip";
 import { MenuIcon, MoonIcon, PanelIcon, SunIcon } from "./Icons";
 
 export function TopBar({
+  operatorEmail,
   onMenu,
   onTogglePanel,
 }: {
+  operatorEmail: string;
   onMenu: () => void;
   onTogglePanel: () => void;
 }) {
@@ -87,6 +90,10 @@ export function TopBar({
             <PanelIcon className="h-4 w-4" />
           </IconButton>
         </span>
+
+        <span className="mx-0.5 h-6 w-px bg-line" />
+
+        <OperatorChip email={operatorEmail} />
       </div>
     </header>
   );

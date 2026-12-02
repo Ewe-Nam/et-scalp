@@ -232,3 +232,13 @@ export const NAV_ICONS = {
   journal: JournalIcon,
   history: HistoryIcon,
 } as const;
+
+export function SignOutIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12.5 13.5v1.8a1.2 1.2 0 0 1-1.2 1.2H4.7a1.2 1.2 0 0 1-1.2-1.2V4.7a1.2 1.2 0 0 1 1.2-1.2h6.6a1.2 1.2 0 0 1 1.2 1.2v1.8" />
+      <path d="M15.5 10H7.4" />
+      <path d="m13.2 7.7 2.3 2.3-2.3 2.3" />
+    </svg>
+  );
+}

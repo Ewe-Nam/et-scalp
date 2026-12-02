@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
-import { AppShell } from "@/components/shell/AppShell";
 
 export const metadata: Metadata = {
   title: "Sentinel Trade Desk — Paper Trading Control Center",
@@ -26,9 +25,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
-      <body className="min-h-screen antialiased">
-        <AppShell>{children}</AppShell>
-      </body>
+      {/*
+        The desk chrome is NOT applied here. It lives in the (desk) route
+        group's layout, which also guards those routes, so the sign-in page can
+        render on its own without a navigation rail to a desk you cannot reach.
+      */}
+      <body className="min-h-screen antialiased">{children}</body>
     </html>
   );
 }

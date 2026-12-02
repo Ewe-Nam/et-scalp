@@ -14,7 +14,14 @@ import { ComplianceBreachLogger } from "@/components/compliance/ComplianceBreach
 /** Interval for the simulated price ticker. */
 const TICK_MS = 2500;
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({
+  children,
+  operatorEmail,
+}: {
+  children: ReactNode;
+  /** Supplied by the (desk) layout, which has already validated the session. */
+  operatorEmail: string;
+}) {
   const theme = useDesk((s) => s.theme);
   const rightPanelOpen = useDesk((s) => s.rightPanelOpen);
   const tickPrices = useDesk((s) => s.tickPrices);
@@ -46,6 +53,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <ComplianceBreachLogger />
       <DisclaimerBar />
       <TopBar
+        operatorEmail={operatorEmail}
         onMenu={() => setNavOpen(true)}
         onTogglePanel={() => setPanelDrawerOpen((v) => !v)}
       />

@@ -5,3 +5,16 @@ out
 *.tsbuildinfo
 next-env.d.ts
 .env*.local
+/dist/
+.vinext/
+.cloudflare/
+.dev.vars
+.dev.vars.*
+# ...but the template carries no secret and belongs in the repo.
+!.dev.vars.example
+drizzle/seed-*.sql
+
+# Agent tooling installed by `npx skills add`, not part of the app.
+.agents/
+skills-lock.json
+.claude/skills/
