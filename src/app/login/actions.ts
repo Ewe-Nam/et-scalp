@@ -47,7 +47,14 @@ async function signInThroughHandler(email: string, password: string): Promise<Re
   });
   // Carried through so the limiter keys on the real client, not one bucket for
   // everyone, and so an existing session cookie is still visible to the router.
-  for (const name of ["cookie", "cf-connecting-ip", "x-forwarded-for", "user-agent"]) {
+  //
+  // `cf-connecting-ip` only — Cloudflare's edge overwrites it on every inbound
+  // request, so a client cannot forge it. `x-forwarded-for` is deliberately not
+  // forwarded: it is attacker-controlled, and while `ipAddressHeaders` in
+  // src/lib/auth/options.ts currently pins resolution to `cf-connecting-ip`,
+  // relaxing that line later would silently turn a forwarded x-forwarded-for
+  // into a rate-limit bypass. Nothing downstream reads it.
+  for (const name of ["cookie", "cf-connecting-ip", "user-agent"]) {
     const value = incoming.get(name);
     if (value) forwarded.set(name, value);
   }
