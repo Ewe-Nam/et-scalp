@@ -201,7 +201,7 @@ function TradesTable({
       <div className="overflow-x-auto">
         <table className="w-full min-w-[72rem] text-left">
           <thead>
-            <tr className="border-b border-line bg-surface-2 text-[10.5px] uppercase tracking-[0.08em] text-subtle">
+            <tr className="border-b border-line bg-surface-2 text-[11.5px] font-medium text-subtle">
               <th className="px-4 py-2.5 font-semibold">Account</th>
               <th className="px-3 py-2.5 font-semibold">Symbol</th>
               <th className="px-3 py-2.5 font-semibold">Direction</th>
@@ -322,7 +322,7 @@ function TradeCard({
             {p.symbol}
           </p>
           <p className="tabular mt-0.5 text-[10.5px] text-subtle">
-            {accountLabel} · #{p.ticket} · {p.orderType}
+            {accountLabel}, #{p.ticket}, {p.orderType}
           </p>
         </div>
         <Badge tone={p.status === "Pending" ? "neutral" : p.status === "Partially Closed" ? "warn" : "accent"}>
@@ -344,7 +344,7 @@ function TradeCard({
       </div>
 
       <div className="border-t border-line px-4 py-2.5">
-        <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">
+        <p className="mb-1.5 text-[11.5px] font-medium text-subtle">
           Take profits
         </p>
         <div className="flex flex-wrap gap-1">
@@ -356,7 +356,7 @@ function TradeCard({
                 t.hit ? "bg-long-soft text-long line-through" : "bg-surface-3 text-muted",
               )}
             >
-              {t.label} {price(t.price, digits)} · {t.closePercent}%
+              {t.label} {price(t.price, digits)}, {t.closePercent}%
             </span>
           ))}
         </div>
@@ -385,7 +385,7 @@ function Cell({
 }) {
   return (
     <div className="min-w-0">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">{label}</p>
+      <p className="text-[11.5px] font-medium text-subtle">{label}</p>
       <p
         className={cn(
           "tabular mt-0.5 truncate text-[12.5px] font-semibold",

@@ -142,7 +142,7 @@ export function ComplianceRuleList({
                 <span className="mt-0.5 block text-[11.5px] leading-snug text-muted">{detail}</span>
                 {evidence ? (
                   <span className="mt-1 block text-[11px] leading-snug text-subtle">
-                    <span className="font-medium uppercase tracking-[0.1em]">Observed</span>{" "}
+                    <span className="font-medium">Observed</span>{" "}
                     {evidence}
                   </span>
                 ) : null}

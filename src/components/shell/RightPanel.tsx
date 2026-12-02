@@ -166,7 +166,7 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
                       {p.symbol}
                     </p>
                     <p className="tabular text-[10.5px] text-subtle">
-                      {p.lots.toFixed(2)} lots · {duration(p.openedAt, now)}
+                      {p.lots.toFixed(2)} lots, {duration(p.openedAt, now)}
                     </p>
                   </div>
                   <span
@@ -186,7 +186,7 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
           href="/trades"
           className="mt-2 block text-center text-[11px] font-medium text-accent hover:underline"
         >
-          Open the trades workspace →
+          Open the trades workspace
         </Link>
       </div>
     </div>

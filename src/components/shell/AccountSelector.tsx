@@ -63,7 +63,7 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
             {selected?.label ?? "No account"}
           </span>
           <span className="block truncate text-[10.5px] leading-tight text-subtle">
-            {selected ? `${selected.broker} · ${selected.platform} · ${selected.mode}` : "Add an account to begin"}
+            {selected ? `${selected.broker}, ${selected.platform}, ${selected.mode}` : "Add an account to begin"}
           </span>
         </span>
         <svg viewBox="0 0 12 12" className="h-3 w-3 shrink-0 text-subtle" aria-hidden>
@@ -76,7 +76,7 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
           role="listbox"
           className="rise absolute left-0 right-0 z-40 mt-1.5 min-w-[17rem] overflow-hidden rounded-xl border border-line bg-surface shadow-[var(--shadow-pop)]"
         >
-          <p className="border-b border-line px-3 py-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-subtle">
+          <p className="border-b border-line px-3 py-2 text-[11.5px] font-medium text-subtle">
             Simulated accounts
           </p>
           <ul className="max-h-72 overflow-y-auto py-1">
@@ -102,7 +102,7 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
                       {!a.enabled ? <Badge tone="neutral">Disabled</Badge> : null}
                     </span>
                     <span className="block truncate text-[10.5px] text-subtle">
-                      {a.broker} · {a.platform} · {a.server}
+                      {a.broker}, {a.platform}, {a.server}
                     </span>
                   </span>
                   <span className="tabular shrink-0 text-[11px] text-muted">
@@ -117,7 +117,7 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
             onClick={() => setOpen(false)}
             className="block border-t border-line px-3 py-2 text-[11.5px] font-medium text-accent transition hover:bg-surface-2"
           >
-            Manage accounts →
+            Manage accounts
           </Link>
         </div>
       ) : null}

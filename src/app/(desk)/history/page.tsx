@@ -13,7 +13,7 @@ import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/Misc";
 import { SelectField } from "@/components/ui/Field";
-import { Stat } from "@/components/ui/Stat";
+import { Stat, StatGroup } from "@/components/ui/Stat";
 import { DownloadIcon } from "@/components/shell/Icons";
 import { DailyPnlChart, DrawdownChart, EquityCurveChart } from "@/components/history/PerformanceCharts";
 
@@ -247,7 +247,11 @@ export default function HistoryPage() {
         />
       ) : (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 2xl:grid-cols-6">
+          <StatGroup
+            className="mb-4"
+            cols="grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6"
+            label="Range summary"
+          >
             <Stat
               label="Net P&L"
               value={signedMoney(summary.net)}
@@ -267,7 +271,7 @@ export default function HistoryPage() {
             />
             <Stat label="Average R" value={num(summary.avgR)} tone={summary.avgR >= 0 ? "long" : "short"} />
             <Stat label="Max drawdown" value={money(Math.abs(maxDd), "USD", 0)} tone="warn" />
-          </div>
+          </StatGroup>
 
           <div className="mb-4 grid gap-4 xl:grid-cols-2">
             <EquityCurveChart points={curve} />
@@ -286,7 +290,7 @@ export default function HistoryPage() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[40rem] text-left">
                 <thead>
-                  <tr className="border-b border-line bg-surface-2 text-[10.5px] uppercase tracking-[0.08em] text-subtle">
+                  <tr className="border-b border-line bg-surface-2 text-[11.5px] font-medium text-subtle">
                     <th className="px-4 py-2.5 font-semibold">Date</th>
                     <th className="px-3 py-2.5 text-right font-semibold">Trades</th>
                     <th className="px-3 py-2.5 text-right font-semibold">Wins</th>
@@ -338,7 +342,7 @@ export default function HistoryPage() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[64rem] text-left">
                 <thead>
-                  <tr className="border-b border-line bg-surface-2 text-[10.5px] uppercase tracking-[0.08em] text-subtle">
+                  <tr className="border-b border-line bg-surface-2 text-[11.5px] font-medium text-subtle">
                     <th className="px-4 py-2.5 font-semibold">Closed</th>
                     <th className="px-3 py-2.5 font-semibold">Account</th>
                     <th className="px-3 py-2.5 font-semibold">Symbol</th>

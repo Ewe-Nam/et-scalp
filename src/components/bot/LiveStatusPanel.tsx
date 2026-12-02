@@ -103,18 +103,18 @@ export function LiveStatusPanel(props: LiveStatusProps) {
               className="text-[11px] text-subtle"
               title="Time since the last simulated data refresh"
             >
-              {clockTime(new Date(lastHeartbeat).toISOString())} · {ageSeconds}s ago
+              {clockTime(new Date(lastHeartbeat).toISOString())}, {ageSeconds}s ago
             </span>
           </span>
 
           {/* 3 — active context, plain text (the selector lives in the header and drawer) */}
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px]">
             <span className="truncate font-medium text-fg">{accountLabel}</span>
-            <span className="text-subtle">·</span>
+            <span aria-hidden className="h-3 w-px shrink-0 bg-line-strong" />
             <span className="font-medium text-fg">{symbol}</span>
             {strategyName ? (
               <>
-                <span className="text-subtle">·</span>
+                <span aria-hidden className="h-3 w-px shrink-0 bg-line-strong" />
                 <span className="truncate text-muted">{strategyName}</span>
               </>
             ) : null}
@@ -153,7 +153,7 @@ export function LiveStatusPanel(props: LiveStatusProps) {
                 <span>Attention required</span>
                 {summary.map((s) => (
                   <span key={s} className="font-medium opacity-80">
-                    · {s}
+                   , {s}
                   </span>
                 ))}
               </span>

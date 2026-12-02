@@ -14,6 +14,18 @@ import { ComplianceBreachLogger } from "@/components/compliance/ComplianceBreach
 /** Interval for the simulated price ticker. */
 const TICK_MS = 2500;
 
+/**
+ * Routes where the risk rail earns its width.
+ *
+ * It used to sit on every page, repeating the same panel and taking 21rem from
+ * the main column — which is why the trades table scrolled sideways on a
+ * 1280px screen. Live risk belongs beside the bot controls and the overview;
+ * everywhere else the table or form needs the room. The top-bar toggle still
+ * opens it as a drawer on any page, so the numbers are never more than a click
+ * away.
+ */
+const RAIL_ROUTES = new Set(["/", "/bot"]);
+
 export function AppShell({
   children,
   operatorEmail,
@@ -79,8 +91,8 @@ export function AppShell({
           {children}
         </main>
 
-        {/* Desktop right panel */}
-        {rightPanelOpen ? (
+        {/* Desktop right panel — only where live risk is the subject */}
+        {rightPanelOpen && RAIL_ROUTES.has(pathname) ? (
           <aside className="sticky top-[var(--chrome-h)] hidden h-[calc(100vh-var(--chrome-h))] w-[21rem] shrink-0 overflow-y-auto border-l border-line bg-surface/60 backdrop-blur xl:block">
             <RightPanel />
           </aside>

@@ -61,7 +61,7 @@ export function AccountCard({
               {isSelected ? <Badge tone="accent">Active</Badge> : null}
             </div>
             <p className="mt-0.5 truncate text-[11.5px] text-muted">
-              {account.broker} · {account.platform} · {account.server}
+              {account.broker}, {account.platform}, {account.server}
             </p>
           </div>
         </div>
@@ -110,7 +110,7 @@ export function AccountCard({
 
       <div className="border-t border-line px-4 py-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-subtle">
+          <span className="text-[11.5px] font-medium text-subtle">
             Account ID
           </span>
           <span className="flex items-center gap-1.5">
@@ -129,7 +129,7 @@ export function AccountCard({
       </div>
 
       <div className="border-t border-line px-4 py-3">
-        <p className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-subtle">
+        <p className="mb-2 text-[11.5px] font-medium text-subtle">
           Symbol mapping
         </p>
         <ul className="flex flex-wrap gap-1.5">
@@ -187,7 +187,7 @@ function Metric({
 }) {
   return (
     <div className="min-w-0">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">{label}</p>
+      <p className="text-[11.5px] font-medium text-subtle">{label}</p>
       <p
         className={cn(
           "tabular mt-0.5 truncate text-[13px] font-semibold",

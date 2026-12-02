@@ -36,7 +36,7 @@ export interface Readiness {
   ready: boolean;
   /** Failing rows that came from the compliance rule set. */
   complianceMissing: number;
-  /** "7 / 12 passed · 5 actions required" */
+  /** "7 / 12 passed, 5 actions required" */
   summary: string;
   /** The failing rows, in the order they should be worked through. */
   failing: ReadinessCheck[];
@@ -117,7 +117,7 @@ export function buildReadiness(
     ready: failing.length === 0,
     complianceMissing: failing.filter((c) => c.kind === "compliance").length,
     summary: failing.length
-      ? `${passed} / ${checks.length} passed · ${failing.length} action${
+      ? `${passed} / ${checks.length} passed, ${failing.length} action${
           failing.length === 1 ? "" : "s"
         } required`
       : `${passed} / ${checks.length} passed`,

@@ -229,7 +229,7 @@ function AccountRows({
       <div className="overflow-x-auto">
         <table className="w-full min-w-[56rem] text-left">
           <thead>
-            <tr className="border-b border-line bg-surface-2 text-[10.5px] uppercase tracking-[0.08em] text-subtle">
+            <tr className="border-b border-line bg-surface-2 text-[11.5px] font-medium text-subtle">
               <th className="px-4 py-2.5 font-semibold">Account</th>
               <th className="px-3 py-2.5 font-semibold">Platform</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
@@ -250,7 +250,7 @@ function AccountRows({
                 <td className="px-4 py-2.5">
                   <p className="font-medium text-fg">{a.label}</p>
                   <p className="text-[10.5px] text-subtle">
-                    {a.broker} · {a.server}
+                    {a.broker}, {a.server}
                   </p>
                 </td>
                 <td className="px-3 py-2.5 text-muted">{a.platform}</td>

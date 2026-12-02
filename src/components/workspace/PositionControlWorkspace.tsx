@@ -164,7 +164,7 @@ export function PositionControlWorkspace() {
         className="rounded border border-accent/30 bg-accent-soft px-1 py-px text-[9.5px] font-semibold uppercase tracking-[0.06em] text-accent transition hover:brightness-110"
         title="Reset to the inherited value"
       >
-        Override · reset
+        Override, reset
       </button>
     ) : (
       <span
@@ -708,10 +708,10 @@ export function PositionControlWorkspace() {
                   <span className="font-medium text-fg">
                     {accounts.find((a) => a.id === selectedAccountId)?.label ?? "—"}
                   </span>
-                  <span className="mx-1.5 text-subtle">·</span>
+                  <span className="mx-1.5 text-subtle">,</span>
                   <span className="text-subtle">Symbol</span>{" "}
                   <span className="font-medium text-fg">{selectedSymbol}</span>
-                  <span className="mx-1.5 text-subtle">·</span>
+                  <span className="mx-1.5 text-subtle">,</span>
                   <span className="text-subtle">Strategy</span>{" "}
                   <span className="font-medium text-fg">
                     {strategies.find((s) => s.id === activeStrategyId)?.name ?? "—"}

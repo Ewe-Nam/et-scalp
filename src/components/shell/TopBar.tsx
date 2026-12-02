@@ -67,7 +67,7 @@ export function TopBar({
             )}
           />
           <span className="tabular">{clockTime(new Date(lastHeartbeat).toISOString())}</span>
-          <span className="text-subtle">· {ageSeconds}s</span>
+          <span className="text-subtle">{ageSeconds}s ago</span>
         </span>
 
         <IconButton

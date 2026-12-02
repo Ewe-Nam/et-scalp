@@ -86,7 +86,7 @@ export function ChartPanel() {
           Adapter: <span className="text-muted">{adapter.label}</span>
         </span>
         <span className="hidden text-[10.5px] text-subtle sm:inline">
-          · Markers below are simulated fills, not executed orders
+         , Markers below are simulated fills, not executed orders
         </span>
       </div>
 

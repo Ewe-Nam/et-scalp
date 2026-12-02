@@ -92,7 +92,7 @@ export function ComplianceStatusCard({
 
           {activity ? (
             <div className="rounded-lg border border-line bg-surface-2 px-3 py-2.5">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+              <p className="text-[11.5px] font-medium text-subtle">
                 Observed simulated activity
               </p>
               <p className="mt-0.5 text-[11px] leading-snug text-subtle">
@@ -142,7 +142,7 @@ export function ComplianceStatusCard({
                   {evaluation.blocks.length === 1 ? "" : "s"} missing
                 </span>
               </span>
-              <span className="shrink-0 text-[11px] font-medium text-short">View all →</span>
+              <span className="shrink-0 text-[11px] font-medium text-short">View all</span>
             </button>
           ) : (
             <InlineNote tone="paper">

@@ -37,7 +37,7 @@ export function SideNav({
     <nav className="flex h-full flex-col gap-4 overflow-y-auto p-3">
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 px-0.5">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+          <p className="text-[11.5px] font-medium text-subtle">
             Active account
           </p>
           {showClose ? (
@@ -62,7 +62,7 @@ export function SideNav({
       </div>
 
       <div className="space-y-0.5">
-        <p className="px-0.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+        <p className="px-0.5 pb-1 text-[11.5px] font-medium text-subtle">
           Workspace
         </p>
         {NAV_ITEMS.map((item) => {
@@ -117,7 +117,7 @@ export function SideNav({
       <div className="mt-2 space-y-2 border-t border-line pt-3 lg:mt-auto lg:border-t-0 lg:pt-0">
         {account ? (
           <div className="rounded-lg border border-line bg-surface-2 px-2.5 py-2">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+            <p className="text-[11.5px] font-medium text-subtle">
               Account risk scope
             </p>
             <p className="mt-1 text-[11px] leading-snug text-muted">

@@ -59,7 +59,7 @@ export function AccountDetailsDrawer({
       onClose={onClose}
       width="lg"
       title={account.label}
-      description={`${account.broker} · ${account.platform} · ${account.server} — simulated account`}
+      description={`${account.broker}, ${account.platform}, ${account.server} — simulated account`}
       footer={
         <>
           <Button onClick={onEdit}>Edit account</Button>

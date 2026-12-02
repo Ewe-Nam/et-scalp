@@ -16,7 +16,7 @@ import { money, num, pct, signedMoney, timeAgo } from "@/lib/format";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { Stat } from "@/components/ui/Stat";
+import { Stat, StatGroup } from "@/components/ui/Stat";
 import { InlineNote } from "@/components/ui/Misc";
 import { BotControls } from "@/components/bot/BotControls";
 import { LiveStatusPanel } from "@/components/bot/LiveStatusPanel";
@@ -67,14 +67,19 @@ export function LiveOverviewWorkspace() {
       />
 
       {/* Metrics in three tiers of importance. Risk stays above win rate. */}
-      <section aria-label="Simulated performance" className="space-y-2.5">
-        {/* Primary — the three numbers that decide whether to keep trading */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+      <section aria-label="Simulated performance" className="space-y-3">
+        {/* Primary — the three numbers that decide whether to keep trading.
+            Net P&L takes the hero size and the widest column; the two limits
+            sit beside it so a breach is read in the same glance. */}
+        <StatGroup
+          cols="grid-cols-1 sm:grid-cols-[1.4fr_1fr_1fr]"
+          label="Primary risk and performance"
+        >
           <Stat
             label="Net P&L"
             value={signedMoney(metrics.netPnl, currency)}
             tone={metrics.netPnl >= 0 ? "long" : "short"}
-            emphasis="strong"
+            emphasis="hero"
             sub="24h"
             footnote="Realized plus unrealized, simulated"
           />
@@ -90,7 +95,7 @@ export function LiveOverviewWorkspace() {
             }
             emphasis="strong"
             meter={{ value: metrics.dailyLossUsed, max: rules.dailyLossLimit }}
-            footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)} · halts new entries`}
+            footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)}, halts new entries`}
           />
           <Stat
             label="Open exposure"
@@ -100,10 +105,10 @@ export function LiveOverviewWorkspace() {
             meter={{ value: metrics.openExposurePct, max: rules.maxAccountExposurePct }}
             footnote={`Cap ${pct(rules.maxAccountExposurePct, 0)} of equity`}
           />
-        </div>
+        </StatGroup>
 
         {/* Secondary — position and drawdown context */}
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <StatGroup cols="grid-cols-2 lg:grid-cols-4" label="Position and drawdown">
           <Stat
             label="Realized P&L"
             value={signedMoney(metrics.realizedPnl, currency)}
@@ -121,20 +126,20 @@ export function LiveOverviewWorkspace() {
             value={pct(metrics.maxDrawdownPct)}
             tone={metrics.maxDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
             meter={{ value: metrics.maxDrawdownPct, max: rules.maxDrawdownPct }}
-            footnote={`Limit ${pct(rules.maxDrawdownPct, 0)} · ${money(metrics.maxDrawdown, currency, 0)} peak-to-trough`}
+            footnote={`Limit ${pct(rules.maxDrawdownPct, 0)}, ${money(metrics.maxDrawdown, currency, 0)} peak-to-trough`}
           />
           <Stat
             label="Open positions"
             value={`${metrics.openPositions} / ${rules.maxOpenPositions}`}
             tone={metrics.openPositions >= rules.maxOpenPositions ? "warn" : "neutral"}
             meter={{ value: metrics.openPositions, max: rules.maxOpenPositions }}
-            footnote={`${metrics.pendingOrders} pending · ${rules.maxOpenSetups} setups max`}
+            footnote={`${metrics.pendingOrders} pending, ${rules.maxOpenSetups} setups max`}
           />
-        </div>
+        </StatGroup>
 
         {/* Analytical — always on large screens, behind "More metrics" below it */}
         <div className={moreMetrics ? "block" : "hidden lg:block"}>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          <StatGroup cols="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5" label="Trade quality">
             <Stat
               label="Win rate"
               value={pct(metrics.winRate, 0)}
@@ -174,11 +179,11 @@ export function LiveOverviewWorkspace() {
                   : `Above the ${rules.maxSlippagePoints} pt limit`
               }
             />
-          </div>
+          </StatGroup>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="max-w-2xl text-[10.5px] text-subtle">
+          <p className="max-w-[62ch] text-[11px] leading-relaxed text-subtle">
             All figures are simulated and scoped to {account?.label ?? "the selected account"}.
             Rolling 24-hour window; drawdown is measured across the full simulated history for this
             account.

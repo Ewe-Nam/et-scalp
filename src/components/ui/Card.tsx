@@ -60,15 +60,13 @@ export function CardBody({ children, className }: { children: ReactNode; classNa
   return <div className={cn("px-4 py-4 sm:px-5", className)}>{children}</div>;
 }
 
+/**
+ * Sentence case, not tracked-out caps. Caps on every label makes a dense screen
+ * shout uniformly, and at 10px they are measurably harder to read than the
+ * lowercase forms they replace.
+ */
 export function SectionLabel({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <p
-      className={cn(
-        "text-[10.5px] font-semibold uppercase tracking-[0.12em] text-subtle",
-        className,
-      )}
-    >
-      {children}
-    </p>
+    <p className={cn("text-[11.5px] font-medium text-subtle", className)}>{children}</p>
   );
 }

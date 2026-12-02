@@ -204,7 +204,7 @@ export function StrategyWorkspace() {
         </div>
         <p className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2 text-[10.5px] text-subtle sm:px-5">
           <SimulatedTag />
-          Saved locally · last change {dateTime(strategy.updatedAt)}
+          Saved locally, last change {dateTime(strategy.updatedAt)}
         </p>
       </Card>
 
@@ -322,7 +322,7 @@ export function StrategyWorkspace() {
                         <div className="min-w-0 flex-1">
                           <p className="text-[12.5px] font-medium text-fg">{sym}</p>
                           <p className="truncate text-[10.5px] text-subtle">
-                            {meta.display} · typical spread {meta.typicalSpreadPoints} pts
+                            {meta.display}, typical spread {meta.typicalSpreadPoints} pts
                           </p>
                         </div>
                         <Badge tone="neutral">{meta.category}</Badge>
