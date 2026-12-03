@@ -10,7 +10,7 @@ import type {
   StrategyProfile,
   Timeframe,
 } from "@/lib/types";
-import { newId, useDesk } from "@/lib/store/useDesk";
+import { newId, useDesk, type FeedState } from "@/lib/store/useDesk";
 import { SYMBOLS, symbolMeta } from "@/lib/mock/symbols";
 import { STRATEGY_LABEL, dateTime } from "@/lib/format";
 import { Card, CardBody, CardHeader, SectionLabel } from "@/components/ui/Card";
@@ -66,6 +66,27 @@ const PRESETS: Record<Exclude<ProfilePreset, "Custom">, Partial<StrategyProfile>
   },
 };
 
+/**
+ * Says where the spread this limit is compared against comes from.
+ *
+ * It used to say "the simulated spread" in every case, which stopped being
+ * true once a feed was wired in: the number deciding whether a signal is taken
+ * was the broker's, and the field explaining that number named a simulation.
+ * Of all the labels to leave stale, this is the one an operator reads while
+ * deciding what to set.
+ */
+function spreadHint(feed: FeedState): string {
+  const base = "Signals are skipped when the spread is wider.";
+  switch (feed.status) {
+    case "live":
+      return `${base} Spreads come from ${feed.source ?? "the price feed"}.`;
+    case "stale":
+      return `${base} The feed is not responding, so its last spreads stand.`;
+    case "simulated":
+      return `${base} No feed is configured, so spreads are modelled.`;
+  }
+}
+
 export function StrategyWorkspace() {
   const strategies = useDesk((s) => s.strategies);
   const activeId = useDesk((s) => s.activeStrategyId);
@@ -75,6 +96,7 @@ export function StrategyWorkspace() {
   const renameStrategy = useDesk((s) => s.renameStrategy);
   const removeStrategy = useDesk((s) => s.removeStrategy);
   const accounts = useDesk((s) => s.accounts);
+  const feed = useDesk((s) => s.feed);
   const logEvent = useDesk((s) => s.logEvent);
 
   const [renameOpen, setRenameOpen] = useState(false);
@@ -377,7 +399,7 @@ export function StrategyWorkspace() {
                 min={1}
                 max={500}
                 suffix="pts"
-                hint="Signals are skipped when the simulated spread is wider."
+                hint={spreadHint(feed)}
                 error={strategy.spreadLimitPoints <= 0 ? "Must be greater than zero." : undefined}
               />
               <NumberField
@@ -388,7 +410,7 @@ export function StrategyWorkspace() {
                 max={7200}
                 step={30}
                 suffix="sec"
-                hint="Minimum gap between two entries on the same symbol."
+                hint="Minimum gap between two entries on this account, whichever symbol they are on."
               />
             </div>
 
