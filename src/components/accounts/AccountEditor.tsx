@@ -23,10 +23,47 @@ import { InlineNote } from "@/components/ui/Misc";
 import { SectionLabel } from "@/components/ui/Card";
 import { PlusIcon, TrashIcon } from "@/components/shell/Icons";
 
-export const BROKER_PRESETS = [
+/**
+ * Starting points, not settings. Selecting a broker fills in the server and
+ * any symbol names we know differ there; both stay editable, because the exact
+ * values depend on the individual account.
+ *
+ * `server` especially: brokers run many demo servers and number them per
+ * registration, so the right name is the one in the account's own platform
+ * details, not one we can know here.
+ *
+ * `symbols` covers only the names that genuinely differ from the canonical
+ * ones, and only where the broker documents them. Suffixes vary by account
+ * type as well as by broker — Exness appends `m` on Standard, `c` on Standard
+ * Cent and nothing on Pro — so a prefill is a reasonable first guess and never
+ * a substitute for checking Market Watch.
+ */
+export const BROKER_PRESETS: Array<{
+  value: string;
+  label: string;
+  server: string;
+  /** Canonical symbol -> the broker's own name for it. */
+  symbols?: Record<string, string>;
+  /** Shown under the server field when this broker is selected. */
+  hint?: string;
+}> = [
   { value: "FBS", label: "FBS", server: "FBS-Demo-03" },
   { value: "IC Markets", label: "IC Markets", server: "ICMarketsSC-Demo" },
   { value: "Pepperstone", label: "Pepperstone", server: "Pepperstone-Demo01" },
+  {
+    value: "Exness",
+    label: "Exness",
+    server: "Exness-MT5Trial9",
+    symbols: { XAUUSD: "XAUUSDm" },
+    hint: "Exness numbers demo servers per account — copy the exact name from your Personal Area. Standard appends m to symbol names, Standard Cent c, Pro none.",
+  },
+  {
+    value: "XM",
+    label: "XM",
+    server: "XMGlobal-Demo",
+    symbols: { XAUUSD: "GOLD", US30: "US30Cash", NAS100: "US100Cash" },
+    hint: "XM calls gold GOLD rather than XAUUSD and suffixes its indices with Cash. Micro and zero accounts add a further suffix.",
+  },
   { value: "Custom Broker", label: "Custom broker", server: "custom-bridge.local" },
 ];
 
@@ -219,7 +256,21 @@ export function AccountEditor({
             value={draft.broker}
             onValueChange={(broker) => {
               const preset = BROKER_PRESETS.find((b) => b.value === broker);
-              patch({ broker, server: preset?.server ?? draft.server });
+              // Rows the new broker has a documented name for are rewritten;
+              // every other row is left as the operator set it, so switching
+              // broker cannot quietly discard a mapping they typed themselves.
+              const symbols = preset?.symbols;
+              patch({
+                broker,
+                server: preset?.server ?? draft.server,
+                symbolMap: symbols
+                  ? draft.symbolMap.map((m) =>
+                      symbols[m.canonical]
+                        ? { ...m, brokerSymbol: symbols[m.canonical] }
+                        : m,
+                    )
+                  : draft.symbolMap,
+              });
             }}
             options={BROKER_PRESETS.map((b) => ({ value: b.value, label: b.label }))}
           />
@@ -261,6 +312,10 @@ export function AccountEditor({
             value={draft.server}
             onValueChange={(server) => patch({ server })}
             placeholder="Broker-Demo-01"
+            hint={
+              BROKER_PRESETS.find((b) => b.value === draft.broker)?.hint ??
+              "Taken from your platform's account details."
+            }
           />
           <TextField
             label="Account number"
