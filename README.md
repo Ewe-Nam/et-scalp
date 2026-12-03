@@ -529,6 +529,62 @@ npm run deploy
 
 Finally create the operator account against the deployed database, as above with `--remote`.
 
+## Chart price data
+
+The chart reads real OHLC bars when a price feed is configured, and the seeded simulated series
+when it is not. Both states are labelled on the panel itself, so the chart always says which one
+you are looking at.
+
+This is price history only. It changes what the chart draws behind the desk and nothing else —
+there is still no order path of any kind, and every position, fill and figure on the desk remains
+simulated.
+
+To turn it on, create an API key at [twelvedata.com](https://twelvedata.com) and set it:
+
+```powershell
+npx cf secret put TWELVEDATA_API_KEY
+```
+
+Locally, put the same key in `.dev.vars` instead. With no key set, nothing breaks — the chart
+reports `no price feed configured` and carries on with the simulated series.
+
+### Symbol coverage
+
+| Desk symbol | Feed symbol | |
+|---|---|---|
+| `XAUUSD` | `XAU/USD` | live |
+| `EURUSD` | `EUR/USD` | live |
+| `GBPUSD` | `GBP/USD` | live |
+| `USDJPY` | `USD/JPY` | live |
+| `USOIL` | `WTI/USD` | live |
+| `BTCUSD` | `BTC/USD` | live |
+| `US30` | — | simulated |
+| `NAS100` | — | simulated |
+
+`US30` and `NAS100` have no confirmed feed symbol. The vendor returns a Frankfurt depositary
+receipt for `NDX` and an ETF for `DJI`, neither of which is the index meant, and a near-miss is
+worse than no data: it returns real bars for the wrong instrument under a label the chart has no
+way to check. Both therefore stay on the simulated series. Add a mapping in
+`src/lib/chart/providers/twelvedata.ts` only after confirming it against a real response.
+
+### How it is wired
+
+`/api/candles` is the only thing that talks to the vendor. It exists to hold the API key
+server-side, to require a session before spending quota, and to cache. The free tier allows a few
+requests a minute, so an open proxy is a quota anyone can drain.
+
+Responses are cached in the Worker for roughly half a bar interval — 30s on 1m, 90s on 5m, 240s on
+15m — and the panel polls on the same cadence. This cache is the Cache API called explicitly for
+one endpoint that serves public market data, identical for every operator. It is not the CDN cache
+in front of the authenticated pages, which stays off for the reason below.
+
+Live bars carry **no** entry or exit markers. The simulated ones are decoration — random anchors
+that make the placeholder look busy — and drawing them over real prices would put fabricated trades
+on a chart a reader has every reason to read as a record. The operator's own paper positions still
+render, through the overlay.
+
+---
+
 ### Notes
 
 - **Caching is off.** The Worker is configured with `--cdn-cache=none`, because a shared cache in

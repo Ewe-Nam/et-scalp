@@ -28,6 +28,12 @@ export default defineConfig({
       // deployed Worker from `npx cf secret put`.
       BETTER_AUTH_SECRET: bindings.secret(),
       BETTER_AUTH_URL: bindings.secret(),
+
+      // Market data for the chart, read by src/app/api/candles/route.ts.
+      // Optional: with no key set, the chart stays on the simulated series and
+      // labels itself accordingly rather than failing. It buys price history
+      // only — this build has no order path of any kind.
+      TWELVEDATA_API_KEY: bindings.secret(),
     },
   }),
 });

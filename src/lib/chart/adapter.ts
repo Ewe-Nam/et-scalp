@@ -5,9 +5,9 @@ import { generateCandles, generateMarkers } from "../mock/candles";
  * Chart integration boundary.
  *
  * The dashboard never talks to a price feed directly — it talks to a
- * `ChartDataAdapter`. Phase 1 ships `simulatedAdapter`. A later phase can drop
- * in a TradingView Advanced Charts adapter (or any broker feed) by implementing
- * this same interface; nothing in the UI needs to change.
+ * `ChartDataAdapter`. `deskAdapter` below asks the server route for real bars
+ * and falls back to the simulated series when it cannot get them, so the chart
+ * always renders and always states which of the two it is showing.
  */
 
 export interface ChartQuery {
@@ -15,6 +15,14 @@ export interface ChartQuery {
   timeframe: Timeframe;
   limit?: number;
 }
+
+/** Why a series is simulated. Drives the wording on the chart. */
+export type FallbackReason =
+  | "not-configured"
+  | "symbol-unsupported"
+  | "rate-limited"
+  | "unauthorized"
+  | "unavailable";
 
 export interface ChartSeries {
   symbol: string;
@@ -24,77 +32,120 @@ export interface ChartSeries {
   /** Where the bars came from. Drives the on-chart data-mode label. */
   source: "simulated" | "live";
   sourceLabel: string;
+  /** Set only when `source` is "simulated" after a live attempt. */
+  fallbackReason?: FallbackReason;
   generatedAt: number;
 }
 
 export interface ChartDataAdapter {
   id: string;
   label: string;
-  isLive: boolean;
-  getSeries(query: ChartQuery): ChartSeries;
-  /** Optional streaming hook; the simulated adapter nudges the last bar. */
-  subscribe?(query: ChartQuery, onBar: (candle: Candle) => void): () => void;
+  getSeries(query: ChartQuery): Promise<ChartSeries>;
+}
+
+const SIMULATED_LABEL = "Simulated price action — not market data";
+
+const FALLBACK_LABEL: Record<FallbackReason, string> = {
+  "not-configured": "Simulated price action — no price feed configured",
+  "symbol-unsupported": "Simulated price action — no confirmed feed symbol for this instrument",
+  "rate-limited": "Simulated price action — price feed rate limit reached",
+  unauthorized: "Simulated price action — price feed rejected the API key",
+  unavailable: "Simulated price action — price feed unavailable",
+};
+
+/** The seeded series. Synchronous, so it can render immediately and on the server. */
+export function simulatedSeries({
+  symbol,
+  timeframe,
+  limit = 140,
+}: ChartQuery): ChartSeries {
+  const candles = generateCandles(symbol, timeframe, limit);
+  return {
+    symbol,
+    timeframe,
+    candles,
+    markers: generateMarkers(symbol, candles),
+    source: "simulated",
+    sourceLabel: SIMULATED_LABEL,
+    generatedAt: Date.now(),
+  };
+}
+
+function simulatedFallback(query: ChartQuery, reason: FallbackReason): ChartSeries {
+  return { ...simulatedSeries(query), sourceLabel: FALLBACK_LABEL[reason], fallbackReason: reason };
+}
+
+function isFallbackReason(value: unknown): value is FallbackReason {
+  return (
+    value === "not-configured" ||
+    value === "symbol-unsupported" ||
+    value === "rate-limited" ||
+    value === "unauthorized" ||
+    value === "unavailable"
+  );
 }
 
 export const simulatedAdapter: ChartDataAdapter = {
   id: "simulated",
   label: "Simulated feed",
-  isLive: false,
-  getSeries({ symbol, timeframe, limit = 140 }) {
-    const candles = generateCandles(symbol, timeframe, limit);
-    return {
-      symbol,
-      timeframe,
-      candles,
-      markers: generateMarkers(symbol, candles),
-      source: "simulated",
-      sourceLabel: "Simulated price action — not market data",
-      generatedAt: Date.now(),
-    };
-  },
-  subscribe({ symbol, timeframe }, onBar) {
-    const base = generateCandles(symbol, timeframe, 2);
-    let last = base[base.length - 1];
-    const id = window.setInterval(() => {
-      const drift = (Math.random() - 0.5) * (last.high - last.low || last.close * 0.0004);
-      const close = last.close + drift;
-      last = {
-        ...last,
-        close,
-        high: Math.max(last.high, close),
-        low: Math.min(last.low, close),
-      };
-      onBar(last);
-    }, 2000);
-    return () => window.clearInterval(id);
+  async getSeries(query) {
+    return simulatedSeries(query);
   },
 };
 
 /**
- * Placeholder for the real integration.
+ * Real bars from `/api/candles`, with the simulated series as the fallback.
  *
- * TradingView Advanced Charts is a licensed library that is not bundled here,
- * so this adapter intentionally reports that it is unavailable rather than
- * pretending to serve live data. To wire it up later:
- *
- *   1. Drop the Advanced Charts library into `public/charting_library/`.
- *   2. Implement a UDF or custom datafeed that maps desk symbols to broker
- *      symbols using `BrokerAccount.symbolMap`.
- *   3. Return `{ source: "live" }` here and render the widget in
- *      `TradingViewChart.tsx` instead of `PlaceholderChart`.
+ * The invented entry and exit markers are NOT carried over onto a live series.
+ * They are decoration — random anchors that make the placeholder look busy —
+ * and drawing them over real prices would put fabricated trades on a chart a
+ * reader has every reason to treat as a record. The operator's own paper
+ * positions still render, through the overlay the panel passes separately.
  */
-export const tradingViewAdapter: ChartDataAdapter = {
-  id: "tradingview",
-  label: "TradingView Advanced Charts",
-  isLive: true,
-  getSeries() {
-    throw new Error(
-      "TradingView Advanced Charts is not bundled in this release. Use the simulated adapter.",
-    );
+export const liveAdapter: ChartDataAdapter = {
+  id: "twelvedata",
+  label: "Twelve Data",
+  async getSeries(query) {
+    const { symbol, timeframe, limit = 140 } = query;
+    const url = `/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}`;
+
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { accept: "application/json" } });
+    } catch {
+      return simulatedFallback(query, "unavailable");
+    }
+
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+      return simulatedFallback(
+        query,
+        isFallbackReason(body?.error) ? body.error : "unavailable",
+      );
+    }
+
+    const body = (await response.json().catch(() => null)) as {
+      candles?: Candle[];
+      vendorSymbol?: string;
+      fetchedAt?: number;
+    } | null;
+
+    if (!body || !Array.isArray(body.candles) || body.candles.length === 0) {
+      return simulatedFallback(query, "unavailable");
+    }
+
+    return {
+      symbol,
+      timeframe,
+      candles: body.candles,
+      markers: [],
+      source: "live",
+      sourceLabel: `Live ${body.vendorSymbol ?? symbol} bars from Twelve Data`,
+      generatedAt: body.fetchedAt ?? Date.now(),
+    };
   },
 };
 
 export function getChartAdapter(): ChartDataAdapter {
-  // A future build can select the live adapter here, e.g. via an env flag.
-  return simulatedAdapter;
+  return liveAdapter;
 }
