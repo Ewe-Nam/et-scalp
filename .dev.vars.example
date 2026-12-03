@@ -3,20 +3,18 @@
 BETTER_AUTH_SECRET=replace-me-with-32-random-bytes
 BETTER_AUTH_URL=http://localhost:3001
 
-# Optional. Market data for the chart, from https://twelvedata.com.
-# Leave it unset and the chart stays on the simulated series and says so.
-# It buys price history only; this build has no order path.
+# Optional. Market data from https://twelvedata.com - a free key, by email,
+# from https://twelvedata.com/register. One key serves two things:
+#   - the chart's price history (src/app/api/candles/route.ts)
+#   - the prices open positions are marked against (src/app/api/quotes/route.ts)
+#
+# Leave it unset and both stay simulated and say so on screen.
+#
+# The free Basic plan allows 8 API credits a minute and 800 a day, and bills
+# one credit per symbol per call. The desk refreshes its six priceable symbols
+# every 90 seconds, which is 4 credits a minute and about 240 an hour, so a
+# day's allowance covers roughly three hours of running with the chart in use.
+# When it runs out the desk freezes its prices and says why; it does not drift.
+#
+# It buys price data only. This build has no order path.
 TWELVEDATA_API_KEY=
-
-# Optional. Current market prices, from an OANDA PRACTICE account.
-# Both are required together - OANDA scopes pricing to an account.
-#   1. Open a free practice account at https://www.oanda.com
-#   2. In Manage API Access, generate a token
-#   3. Find the account id with:
-#      curl -H "Authorization: Bearer $OANDA_API_TOKEN" \
-#           https://api-fxpractice.oanda.com/v3/accounts
-# Leave either unset and the desk stays on simulated prices and says so.
-# Use the practice environment: it quotes the same prices as live and cannot
-# place a real order. This build has no order path either way.
-OANDA_API_TOKEN=
-OANDA_ACCOUNT_ID=

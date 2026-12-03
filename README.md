@@ -635,7 +635,7 @@ and the desk says so rather than implying otherwise.
 
 | State | What it means | What the desk does |
 | --- | --- | --- |
-| **Market prices** | A feed answered within the last 30 seconds | Positions marked at the quoted mid |
+| **Market prices** | A feed answered within the last four minutes | Positions marked at the quoted price |
 | **Prices stale** | A feed is configured but stopped answering | Prices **freeze** at their last known value |
 | **Simulated prices** | No feed configured | Prices follow a modelled drift, labelled throughout |
 
@@ -647,45 +647,59 @@ badge lives on the live-status panel and the same state drives the `data-current
 > tick. It passed whenever the desk was running, whatever the prices were worth. It now asks the
 > feed.
 
-### Configuring OANDA
+### Configuring the feed
 
-A **practice** account, deliberately: it quotes the same prices as the live environment and cannot
-place a real order. This build has no order path either way, and the credentials it holds should
-not have one.
+One key, from <https://twelvedata.com/register>, free and by email only. It serves both the
+chart's history and the prices positions are marked against. Put it in `.dev.vars` locally:
 
-1. Open a free practice account at <https://www.oanda.com>.
-2. In the account management portal, under **Manage API Access**, generate a token.
-3. Find the account id — OANDA scopes pricing to an account, so the token alone is not enough:
-
-```powershell
-curl -H "Authorization: Bearer $env:OANDA_API_TOKEN" https://api-fxpractice.oanda.com/v3/accounts
+```
+TWELVEDATA_API_KEY=your-key-here
 ```
 
-4. Put both in `.dev.vars` locally, and set them on the Worker for a deployment:
+and set it on the Worker for a deployment:
 
 ```powershell
-npx cf workers secrets update OANDA_API_TOKEN --worker et-scalp --type secret_text
+npx cf workers secrets update TWELVEDATA_API_KEY --worker et-scalp --type secret_text
 ```
 
-> **Both variables must exist even when empty.** `bindings.secret()` has no optional form, so a
-> missing one stops `npm run dev` and `npm run deploy` alike. Empty is what the route reads as
+> **The variable must exist even when empty.** `bindings.secret()` has no optional form, so a
+> missing one stops `npm run dev` and `npm run deploy` alike. Empty is what the routes read as
 > "no feed configured".
 
-### Instrument names are discovered, not assumed
+### The refresh rate is set by the credit budget
 
-OANDA documents its `BASE_QUOTE` convention and its currency pairs, but it does not publish the
-names of its metal, index and commodity CFDs, and it states that the tradeable list *"is dependent
-on the regulatory division that the Account is located in"*. So `providers/oanda.ts` holds
-**candidate** names and `resolveInstruments` keeps only those the account actually returns from
-`/v3/accounts/{id}/instruments`.
+This is the honest constraint of a free tier, and it is worth understanding before trusting the
+numbers on screen.
 
-A symbol the account cannot price is reported unsupported, left to the simulated path and named in
-the pre-flight detail — rather than silently marked against a guess.
+| | Basic (free) |
+| --- | --- |
+| Credits | 8 per minute, 800 per day (resets midnight UTC) |
+| Cost of a quote | 1 credit per symbol per call |
+| Six priceable symbols | 6 credits per refresh |
+
+So the desk refreshes **every 90 seconds** — 4 credits a minute, leaving room for the chart, which
+spends from the same daily allowance. A day's 800 credits covers roughly three hours of running.
+
+Ninety seconds is slow for a scalping desk. The desk therefore states how old its prices are in
+the pre-flight detail rather than implying they are current, and when the allowance runs out it
+freezes and says why. Shortening the interval in `useQuoteFeed.ts` does not help — the vendor
+simply answers 429 and the prices freeze sooner. A faster desk is a paid plan.
+
+### Not every symbol can be priced
+
+`US30` and `NAS100` have no confirmed vendor mapping. Twelve Data returns no index matching
+either — searching `NDX` yields a depositary receipt on Frankfurt and `DJI` an ETF, neither of
+which is the index the desk means — so both stay on the simulated path and are named in the
+pre-flight detail rather than being marked against a guess.
+
+The quotes provider imports its symbol map from the chart provider rather than restating it. Two
+copies would eventually disagree, and the desk would then chart one instrument while marking
+positions against another, with nothing on screen to reveal the mismatch.
 
 ### Seeded positions are re-anchored once
 
 The seeded positions are written against the static `basePrice` figures in `symbols.ts`, which
-drift further from the market every day they are not edited. The first live quote for a symbol
+drift further from the market every day they are not edited. The first real quote for a symbol
 shifts that symbol's positions onto current levels in one offset, so entry, stop and every target
 keep the exact pip distances the simulation gave them.
 
@@ -695,19 +709,16 @@ would absorb real market movement into the entry price and quietly erase the pos
 ### Notes
 
 - **The route takes no parameters.** The candle route learned that a caller-supplied window is a
-  cache key a caller can walk; this one returns every symbol the account can price, so there is one
+  cache key a caller can walk; this one returns every symbol the vendor can price, so there is one
   cache entry and nothing to vary.
-- **Polled, not streamed.** OANDA offers a price stream, but a Worker cannot hold one open on the
-  desk's behalf and a browser holding it directly would need the credentials in the page.
-- **A watchdog runs alongside the poll.** If a request hangs rather than fails, no response arrives
-  to mark the feed stale — without it a dropped connection leaves the desk showing its last prices
-  under a "live" badge indefinitely.
-- **Positions are marked at the mid**, not at the side they would close on, so an untouched
-  position does not show a loss the instant it opens purely because of the spread. The spread is
-  kept on the quote for a later build that simulates fills.
+- **Positions are marked at the last price**, and `bid`/`ask` stay null rather than being set to
+  that same price. A bid equal to an ask asserts a zero spread, which no real market has.
+- **A watchdog runs alongside the poll.** If a request hangs rather than fails, no response
+  arrives to mark the feed stale — without it a dropped connection leaves the desk showing its
+  last prices under a "live" badge indefinitely.
 - **The feed state is never persisted.** A quote restored from an earlier session would come back
   wearing a "live" badge while being hours old.
-- **Vendor error messages are logged, never returned.** They can name the account or the token.
+- **Vendor error messages are logged, never returned.** They can name the key or the plan.
 - **This buys prices only.** Nothing in this path can place an order.
 
 ---

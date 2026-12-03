@@ -29,23 +29,17 @@ export default defineConfig({
       BETTER_AUTH_SECRET: bindings.secret(),
       BETTER_AUTH_URL: bindings.secret(),
 
-      // Market data for the chart, read by src/app/api/candles/route.ts.
-      // Optional: with no key set, the chart stays on the simulated series and
-      // labels itself accordingly rather than failing. It buys price history
-      // only — this build has no order path of any kind.
-      TWELVEDATA_API_KEY: bindings.secret(),
-
-      // Current market prices, read by src/app/api/quotes/route.ts. Both are
-      // needed together: OANDA scopes pricing to an account, so the token
-      // alone cannot fetch a quote.
+      // Market data, read by src/app/api/candles/route.ts for the chart's
+      // history and src/app/api/quotes/route.ts for the prices open positions
+      // are marked against. One key serves both, and both spend from the same
+      // daily credit allowance.
       //
-      // Optional in effect: with either unset the desk marks positions against
-      // simulated prices and labels every figure derived from them. Use a
-      // PRACTICE account. It serves the same prices as the live environment
-      // and cannot place a real order, which is the point - this build has no
-      // order path, and the credentials it holds should not have one either.
-      OANDA_API_TOKEN: bindings.secret(),
-      OANDA_ACCOUNT_ID: bindings.secret(),
+      // Optional in effect: with no key set, the chart stays on the simulated
+      // series and the desk marks positions against simulated prices, both
+      // labelled as such rather than failing. It buys price data only — this
+      // build has no order path of any kind, and the key it holds could not
+      // reach one.
+      TWELVEDATA_API_KEY: bindings.secret(),
     },
   }),
 });

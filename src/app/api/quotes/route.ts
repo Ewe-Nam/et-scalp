@@ -1,20 +1,21 @@
 import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
 import { getAuth } from "@/lib/auth";
+import { SYMBOLS } from "@/lib/mock/symbols";
 import { QuoteFeedError, type Quote, type QuoteSnapshot } from "@/lib/quotes/types";
-import { CANONICAL_SYMBOLS, fetchQuotes, resolveInstruments } from "@/lib/quotes/providers/oanda";
+import { fetchQuotes } from "@/lib/quotes/providers/twelvedata";
 
 /**
  * Current market prices for the desk to mark its simulated positions against.
  *
  * Server-side for the same three reasons the candle route is: it holds the
- * credentials, it requires a session so the feed is not an open proxy, and it
+ * API key, it requires a session so the feed is not an open proxy, and it
  * caches so that several open tabs are one upstream request rather than many.
  *
- * It takes no parameters. That is deliberate — the previous route learned that
- * a caller-supplied window is a cache key a caller can walk, so this one
- * returns every symbol the account can price and lets the client use what it
- * needs. One cache entry, nothing to vary.
+ * It takes no parameters. That is deliberate — the candle route learned that a
+ * caller-supplied window is a cache key a caller can walk, so this one returns
+ * every symbol the vendor can price and lets the client use what it needs. One
+ * cache entry, nothing to vary.
  *
  * It serves prices only. There is no order path here or anywhere downstream.
  */
@@ -22,17 +23,21 @@ import { CANONICAL_SYMBOLS, fetchQuotes, resolveInstruments } from "@/lib/quotes
 export const dynamic = "force-dynamic";
 
 /**
- * Quotes are cached for a few seconds. Long enough that a desk with several
- * tabs open makes one upstream call, short enough that a scalping desk is not
- * marking risk against a price from a different minute.
+ * How long a quote is served from cache, and therefore how often the desk
+ * spends credits.
+ *
+ * Set by the vendor's free tier rather than by what a scalper would like.
+ * Twelve Data's Basic plan bills one credit per symbol per call and allows
+ * eight credits a minute and 800 a day. The six priceable symbols cost six
+ * credits a refresh, so a 90-second cycle spends four credits a minute — under
+ * the per-minute ceiling with room left for the chart, which draws on the same
+ * daily budget. A faster cycle is a paid-plan decision, not a code change: the
+ * desk would simply start answering 429 and freeze its prices.
  */
-const QUOTE_CACHE_SECONDS = 5;
+const QUOTE_CACHE_SECONDS = 90;
 
-/**
- * The instrument list changes when OANDA changes its product range, which is
- * not something that happens within a session.
- */
-const INSTRUMENT_CACHE_SECONDS = 3600;
+/** Canonical symbols the desk trades, priceable or not. */
+const DESK_SYMBOLS = SYMBOLS.map((s) => s.canonical);
 
 function json(body: unknown, status: number, cacheSeconds?: number): Response {
   return new Response(JSON.stringify(body), {
@@ -54,36 +59,18 @@ function workerCache(): Cache | undefined {
   return (caches as unknown as { default?: Cache }).default;
 }
 
-const QUOTES_KEY = new Request("https://quotes.internal/oanda/all", { method: "GET" });
-const INSTRUMENTS_KEY = new Request("https://quotes.internal/oanda/instruments", { method: "GET" });
-
-async function cachedInstruments(
-  cache: Cache | undefined,
-  creds: { token: string; accountId: string; signal?: AbortSignal },
-): Promise<Record<string, string>> {
-  const hit = await cache?.match(INSTRUMENTS_KEY);
-  if (hit) {
-    const parsed = (await hit.json().catch(() => null)) as Record<string, string> | null;
-    if (parsed) return parsed;
-  }
-  const resolved = await resolveInstruments(creds);
-  const stored = json(resolved, 200);
-  stored.headers.set("cache-control", `max-age=${INSTRUMENT_CACHE_SECONDS}`);
-  await cache?.put(INSTRUMENTS_KEY, stored);
-  return resolved;
-}
+const QUOTES_KEY = new Request("https://quotes.internal/twelvedata/all", { method: "GET" });
 
 export async function GET(request: Request) {
-  // Access control first, before any work that spends an upstream request.
+  // Access control first, before any work that spends a credit.
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) {
     return json({ error: "unauthenticated" }, 401);
   }
 
-  const token = env.OANDA_API_TOKEN;
-  const accountId = env.OANDA_ACCOUNT_ID;
-  if (!token || !accountId) {
-    // Not an error. No feed configured means the desk stays on simulated
+  const apiKey = env.TWELVEDATA_API_KEY;
+  if (!apiKey) {
+    // Not an error. No key configured means the desk stays on simulated
     // prices, and every figure derived from them is labelled as such.
     return json({ error: "not-configured" }, 503);
   }
@@ -95,20 +82,20 @@ export async function GET(request: Request) {
     if (payload?.quotes) return json(payload, 200, QUOTE_CACHE_SECONDS);
   }
 
-  const creds = { token, accountId, signal: request.signal };
-
   try {
-    const instruments = await cachedInstruments(cache, creds);
-    const quotes = await fetchQuotes({ ...creds, instruments });
+    const quotes = await fetchQuotes({ apiKey, signal: request.signal });
 
     const bySymbol: Record<string, Quote> = {};
     for (const quote of quotes) bySymbol[quote.symbol] = quote;
 
     const payload: QuoteSnapshot = {
       quotes: bySymbol,
-      unsupported: CANONICAL_SYMBOLS.filter((s) => !bySymbol[s]),
+      // Measured against everything the desk trades, not against what the
+      // vendor happens to cover, so a symbol with no confirmed mapping is
+      // reported as unpriced rather than quietly omitted.
+      unsupported: DESK_SYMBOLS.filter((s) => !bySymbol[s]),
       fetchedAt: Date.now(),
-      source: "OANDA practice",
+      source: "Twelve Data",
     };
 
     const stored = json(payload, 200);
@@ -119,13 +106,9 @@ export async function GET(request: Request) {
   } catch (error) {
     if (error instanceof QuoteFeedError) {
       const status =
-        error.kind === "rate-limited"
-          ? 429
-          : error.kind === "unauthorized" || error.kind === "misconfigured"
-            ? 502
-            : 503;
-      // The upstream message can name the account or the token, so it goes to
-      // the Worker log for the operator and never into the response body.
+        error.kind === "rate-limited" ? 429 : error.kind === "unauthorized" ? 502 : 503;
+      // The upstream message can name the key or the plan, so it goes to the
+      // Worker log for the operator and never into the response body.
       console.warn(`[quotes] ${error.kind} — ${error.message}`);
       return json({ error: error.kind }, status);
     }
