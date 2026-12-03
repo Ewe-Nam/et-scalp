@@ -54,14 +54,37 @@ function workerCache(): Cache | undefined {
   return (caches as unknown as { default?: Cache }).default;
 }
 
-const QUOTES_KEY = new Request("https://quotes.internal/oanda/all", { method: "GET" });
-const INSTRUMENTS_KEY = new Request("https://quotes.internal/oanda/instruments", { method: "GET" });
+/*
+ * Cache keys carry the account id.
+ *
+ * They used to be two constants, which was wrong in a way that only showed up
+ * when an account was replaced: OANDA scopes both pricing and the tradeable
+ * instrument list to an account, and the instrument list is cached for an
+ * hour. Swapping in credentials for a different division therefore kept
+ * serving the previous account's answer - a desk pointed at an account that
+ * prices gold, still reporting gold unpriceable, with nothing on screen
+ * suggesting the list was stale.
+ *
+ * The id is hashed rather than placed in the key as-is. A cache key is not a
+ * secret, but an account number does not need to be sitting in one either.
+ */
+async function cacheKeys(accountId: string): Promise<{ quotes: Request; instruments: Request }> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accountId));
+  const scope = Array.from(new Uint8Array(digest).slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return {
+    quotes: new Request(`https://quotes.internal/oanda/${scope}/all`, { method: "GET" }),
+    instruments: new Request(`https://quotes.internal/oanda/${scope}/instruments`, { method: "GET" }),
+  };
+}
 
 async function cachedInstruments(
   cache: Cache | undefined,
+  key: Request,
   creds: { token: string; accountId: string; signal?: AbortSignal },
 ): Promise<Record<string, string>> {
-  const hit = await cache?.match(INSTRUMENTS_KEY);
+  const hit = await cache?.match(key);
   if (hit) {
     const parsed = (await hit.json().catch(() => null)) as Record<string, string> | null;
     if (parsed) return parsed;
@@ -69,7 +92,7 @@ async function cachedInstruments(
   const resolved = await resolveInstruments(creds);
   const stored = json(resolved, 200);
   stored.headers.set("cache-control", `max-age=${INSTRUMENT_CACHE_SECONDS}`);
-  await cache?.put(INSTRUMENTS_KEY, stored);
+  await cache?.put(key, stored);
   return resolved;
 }
 
@@ -89,7 +112,8 @@ export async function GET(request: Request) {
   }
 
   const cache = workerCache();
-  const cached = await cache?.match(QUOTES_KEY);
+  const keys = await cacheKeys(accountId);
+  const cached = await cache?.match(keys.quotes);
   if (cached) {
     const payload = (await cached.json().catch(() => null)) as QuoteSnapshot | null;
     if (payload?.quotes) return json(payload, 200, QUOTE_CACHE_SECONDS);
@@ -98,7 +122,7 @@ export async function GET(request: Request) {
   const creds = { token, accountId, signal: request.signal };
 
   try {
-    const instruments = await cachedInstruments(cache, creds);
+    const instruments = await cachedInstruments(cache, keys.instruments, creds);
     const quotes = await fetchQuotes({ ...creds, instruments });
 
     const bySymbol: Record<string, Quote> = {};
@@ -113,7 +137,7 @@ export async function GET(request: Request) {
 
     const stored = json(payload, 200);
     stored.headers.set("cache-control", `max-age=${QUOTE_CACHE_SECONDS}`);
-    await cache?.put(QUOTES_KEY, stored);
+    await cache?.put(keys.quotes, stored);
 
     return json(payload, 200, QUOTE_CACHE_SECONDS);
   } catch (error) {

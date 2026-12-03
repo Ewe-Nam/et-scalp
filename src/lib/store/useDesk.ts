@@ -611,6 +611,7 @@ export const useDesk = create<DeskState>()(
               prices,
               spreads,
               activeStrategyId: s.activeStrategyId,
+              selectedAccountId: s.selectedAccountId,
               now,
             });
 

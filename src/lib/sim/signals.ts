@@ -46,6 +46,8 @@ export interface SignalInput {
   /** Spread in points per symbol, where the feed publishes one. */
   spreads: Readonly<Record<string, number>>;
   activeStrategyId: string;
+  /** The account the operator is looking at, preferred where the strategy allows it. */
+  selectedAccountId: string;
   now: number;
   /** Injected so the decision is reproducible under test. */
   random?: () => number;
@@ -135,6 +137,7 @@ export function generateSignals(input: SignalInput): SignalResult {
     prices,
     spreads,
     activeStrategyId,
+    selectedAccountId,
     now,
     random = Math.random,
   } = input;
@@ -144,10 +147,16 @@ export function generateSignals(input: SignalInput): SignalResult {
   const strategy = strategies.find((s) => s.id === activeStrategyId);
   if (!strategy) return none;
 
-  // One account per step, the one the strategy is pointed at. Trading several
-  // at once from a single loop is how a desk ends up with correlated risk it
-  // never sized for.
-  const account = accounts.find((a) => strategy.accountIds.includes(a.id) && a.enabled);
+  // One account per step. Trading several at once from a single loop is how a
+  // desk ends up with correlated risk it never sized for.
+  //
+  // The one on screen wins where the strategy allows it: the live panel shows
+  // that account's limits, exposure and P&L, so taking entries on a different
+  // one would put the operator's numbers and the bot's behaviour out of step
+  // with no indication which account the next trade would land in.
+  const eligible = (a: BrokerAccount) => strategy.accountIds.includes(a.id) && a.enabled;
+  const account =
+    accounts.find((a) => a.id === selectedAccountId && eligible(a)) ?? accounts.find(eligible);
   if (!account || account.status !== "Connected") return none;
 
   const mine = positions.filter((p) => p.accountId === account.id);
