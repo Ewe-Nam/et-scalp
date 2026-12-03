@@ -130,18 +130,20 @@ function priceDataCheck(feed: FeedState, now: number): PreflightCheck {
       passed: false,
       detail:
         feed.failure === "unauthorized"
-          ? "Feed rejected the API key — prices are frozen"
-          : feed.failure === "rate-limited"
-            ? "Feed credit limit reached — prices are frozen"
-            : `No answer from the feed${
-                Number.isFinite(ageSeconds) ? ` for ${Math.round(ageSeconds)}s` : ""
-              } — prices are frozen`,
+          ? "Feed rejected the token — prices are frozen"
+          : feed.failure === "misconfigured"
+            ? "Feed rejected the account — prices are frozen"
+            : feed.failure === "rate-limited"
+              ? "Feed rate-limited — prices are frozen"
+              : `No answer from the feed${
+                  Number.isFinite(ageSeconds) ? ` for ${Math.round(ageSeconds)}s` : ""
+                } — prices are frozen`,
       remedy:
         feed.failure === "unauthorized"
-          ? "Check the feed API key. Positions are held at their last known price and are not being marked."
-          : feed.failure === "rate-limited"
-            ? "The plan's credit allowance is spent. It resets each minute, and the daily allowance at midnight UTC. Positions are held at their last known price until then."
-            : "Check the feed key and connectivity. Positions are held at their last known price and are not being marked.",
+          ? "Check the feed token. Positions are held at their last known price and are not being marked."
+          : feed.failure === "misconfigured"
+            ? "Check the feed account id. Positions are held at their last known price and are not being marked."
+            : "Check the feed credentials and connectivity. Positions are held at their last known price and are not being marked.",
     };
   }
 

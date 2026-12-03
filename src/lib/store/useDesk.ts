@@ -53,7 +53,7 @@ export type WorkspaceTab = "strategy" | "position-control" | "live";
  */
 export interface FeedState {
   status: FeedStatus;
-  /** Name of the feed in use, e.g. "Twelve Data". Null while simulated. */
+  /** Name of the feed in use, e.g. "OANDA practice". Null while simulated. */
   source: string | null;
   /** When the desk last successfully read the feed, in epoch milliseconds. */
   fetchedAt: number | null;
@@ -83,7 +83,7 @@ const INITIAL_FEED: FeedState = {
  * that confuses the two cries outage every Saturday. Whether a market is open
  * is carried separately, by each quote's own `tradeable` flag.
  */
-export const FEED_STALE_MS = 240_000;
+export const FEED_STALE_MS = 30_000;
 
 let idCounter = 0;
 export const newId = (prefix: string): string => {
@@ -561,12 +561,11 @@ export const useDesk = create<DeskState>()(
       /**
        * Marks every open position against the feed's current prices.
        *
-       * Positions are marked at the quoted price, not at the side they would
+       * Positions are marked at the mid rather than at the side they would
        * close on. That is the conservative choice for a desk that is not
        * executing: it keeps an untouched position from showing a loss the
-       * instant it opens, purely because of the spread. Where the vendor
-       * publishes two sides the quote carries them, so a later build that
-       * simulates fills has them to hand.
+       * instant it opens, purely because of the spread. The spread is kept on
+       * the quote, so a later build that simulates fills has it to hand.
        *
        * A symbol the feed cannot price is left exactly as it was rather than
        * nudged, so an unpriced position visibly stops moving instead of
@@ -577,22 +576,22 @@ export const useDesk = create<DeskState>()(
           const positions = s.positions.map((p) => {
             const quote = snapshot.quotes[p.symbol];
             if (!quote) return p;
-            const mark = Number(quote.price.toFixed(6));
+            const mid = Number(quote.mid.toFixed(6));
 
             // Already marked once: just move the current price.
-            if (p.markedToMarket) return { ...p, currentPrice: mark };
+            if (p.markedToMarket) return { ...p, currentPrice: mid };
 
             // First real price for this symbol. Slide the whole position onto
             // current levels by one offset, so entry, stop and targets keep
             // the exact distances the simulation gave them.
-            const shift = mark - p.currentPrice;
+            const shift = mid - p.currentPrice;
             const move = (v: number) => Number((v + shift).toFixed(6));
             return {
               ...p,
               entryPrice: move(p.entryPrice),
               stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
               takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
-              currentPrice: mark,
+              currentPrice: mid,
               markedToMarket: true,
             };
           });

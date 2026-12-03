@@ -12,26 +12,19 @@ export interface Quote {
   symbol: string;
   /** The vendor's own name for the instrument, kept for display and support. */
   instrument: string;
+  bid: number;
+  ask: number;
   /**
-   * The price open positions are marked against.
+   * Midpoint of the top of book.
    *
-   * The last traded price, not a midpoint. The vendor publishes no two-sided
-   * quote on this plan, and naming the field `mid` would assert a symmetry
-   * around a spread that was never quoted.
+   * Derived, not quoted: OANDA returns bid and ask ladders and defines no mid,
+   * so this is our arithmetic, and the spread below is what the venue actually
+   * published. Positions mark against the mid so that an untouched position
+   * does not drift on spread alone.
    */
-  price: number;
-  /**
-   * Top of book, where the vendor publishes it.
-   *
-   * Null rather than a copy of `price` when it does not. A bid equal to an ask
-   * is a claim that the spread is zero, which is never true of a real market;
-   * the desk would show a position opening at break-even and a cost of trading
-   * that does not exist.
-   */
-  bid: number | null;
-  ask: number | null;
-  /** Spread in price units, null when the two sides were not quoted. */
-  spread: number | null;
+  mid: number;
+  /** Spread in price units, from the same tick the prices came from. */
+  spread: number;
   /** When the venue created this price, in epoch milliseconds. */
   quotedAt: number;
   /**
@@ -44,6 +37,7 @@ export interface Quote {
 
 export type QuoteFailureKind =
   | "not-configured"
+  | "misconfigured"
   | "unauthorized"
   | "rate-limited"
   | "unsupported"

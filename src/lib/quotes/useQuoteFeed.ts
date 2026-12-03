@@ -7,19 +7,14 @@ import type { QuoteFailureKind, QuoteSnapshot } from "./types";
 /**
  * Polls the desk's price feed and marks open positions against it.
  *
- * The interval is set by the vendor's credit budget, not by preference. The
- * free tier bills a credit per symbol per call and allows eight a minute, so
- * the six priceable symbols can be refreshed about every ninety seconds while
- * leaving room for the chart, which spends from the same daily allowance. It
- * matches the route's cache exactly, so a poll either returns a fresh price or
- * costs nothing.
- *
- * Ninety seconds is slow for a scalping desk, and the desk says how old its
- * prices are rather than implying they are current. The remedy is a paid plan,
- * not a smaller number here: shortening this only makes the vendor answer 429,
- * which freezes the prices outright.
+ * Polled rather than streamed. OANDA does offer a price stream, but a Worker
+ * cannot hold one open on the desk's behalf, and a browser holding it directly
+ * would need the credentials in the page. A few seconds of latency is an
+ * honest trade for keeping the token server-side; the interval is tuned to the
+ * route's own cache so a poll returns fresh data rather than the copy it just
+ * served.
  */
-const POLL_MS = 90_000;
+const POLL_MS = 6000;
 
 /**
  * How often to re-examine freshness between polls.
@@ -29,10 +24,11 @@ const POLL_MS = 90_000;
  * silence. Without this a dropped connection leaves the desk displaying its
  * last prices under a "live" badge indefinitely.
  */
-const WATCHDOG_MS = 20_000;
+const WATCHDOG_MS = 5000;
 
 const FAILURE_KINDS: readonly QuoteFailureKind[] = [
   "not-configured",
+  "misconfigured",
   "unauthorized",
   "rate-limited",
   "unsupported",
@@ -41,8 +37,8 @@ const FAILURE_KINDS: readonly QuoteFailureKind[] = [
 
 /**
  * The route names the failure in the body. The status code is only a fallback,
- * because it cannot tell a vendor outage apart from a key that was never
- * configured - both are 503, and they need different words on screen.
+ * because several kinds share one code - a rejected token and a wrong account
+ * id are both 502, and they need different words on screen.
  */
 function failureFrom(body: { error?: string } | null, status: number): QuoteFailureKind {
   const named = FAILURE_KINDS.find((k) => k === body?.error);
@@ -64,7 +60,7 @@ export function useQuoteFeed(): void {
           signal: controller.signal,
           // The browser must not serve this from its own cache: the desk needs
           // to know whether the feed answered just now, not whether a copy
-          // exists. The Worker cache upstream is what actually spares the credit.
+          // exists. The Worker cache upstream is what actually spares OANDA.
           cache: "no-store",
         });
         if (cancelled) return;
