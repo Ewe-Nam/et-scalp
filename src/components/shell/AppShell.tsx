@@ -10,8 +10,14 @@ import { BottomNav } from "./BottomNav";
 import { DisclaimerBar } from "./DisclaimerBar";
 import { MobileContextBar } from "./MobileContextBar";
 import { ComplianceBreachLogger } from "@/components/compliance/ComplianceBreachLogger";
+import { useQuoteFeed } from "@/lib/quotes/useQuoteFeed";
 
-/** Interval for the simulated price ticker. */
+/**
+ * Interval for the simulated price ticker.
+ *
+ * This now only does anything when no feed is configured — `tickPrices` is a
+ * no-op in any other state. The real prices arrive through `useQuoteFeed`.
+ */
 const TICK_MS = 2500;
 
 /**
@@ -48,6 +54,11 @@ export function AppShell({
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Real prices, when a feed is configured. Mounted here rather than on the
+  // bot page so that equity and open P&L are marked against the market
+  // wherever the operator happens to be standing.
+  useQuoteFeed();
 
   useEffect(() => {
     const id = window.setInterval(() => tickPrices(Date.now()), TICK_MS);

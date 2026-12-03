@@ -26,6 +26,7 @@
 - [Compliance architecture](#compliance-architecture)
 - [Authentication](#authentication)
 - [Deploying to Cloudflare](#deploying-to-cloudflare)
+- [Market prices](#market-prices)
 - [Safety model](#safety-model)
 - [Integration boundaries](#integration-boundaries)
 - [Project layout](#project-layout)
@@ -621,6 +622,93 @@ effects before its parent's, and the attribute is set by a parent.
   that date later cannot silently break password hashing.
 - `.dev.vars` holds local secrets only and is gitignored. Deployed secrets come from `cf secret put`
   and are never stored in the repository.
+
+---
+
+## Market prices
+
+Every currency figure on the desk — open P&L, equity, whether a stop was hit — is computed from
+the price each open position is marked against. Until a feed is configured that price is a model,
+and the desk says so rather than implying otherwise.
+
+### The three states
+
+| State | What it means | What the desk does |
+| --- | --- | --- |
+| **Market prices** | A feed answered within the last 30 seconds | Positions marked at the quoted mid |
+| **Prices stale** | A feed is configured but stopped answering | Prices **freeze** at their last known value |
+| **Simulated prices** | No feed configured | Prices follow a modelled drift, labelled throughout |
+
+The distinction between the last two is the point. A configured feed that breaks must not keep
+producing convincing movement, so `tickPrices` refuses to act in any state but `simulated`. The
+badge lives on the live-status panel and the same state drives the `data-current` pre-flight check.
+
+> That check used to read `account.lastUpdate` — a field the price ticker set itself on every
+> tick. It passed whenever the desk was running, whatever the prices were worth. It now asks the
+> feed.
+
+### Configuring OANDA
+
+A **practice** account, deliberately: it quotes the same prices as the live environment and cannot
+place a real order. This build has no order path either way, and the credentials it holds should
+not have one.
+
+1. Open a free practice account at <https://www.oanda.com>.
+2. In the account management portal, under **Manage API Access**, generate a token.
+3. Find the account id — OANDA scopes pricing to an account, so the token alone is not enough:
+
+```powershell
+curl -H "Authorization: Bearer $env:OANDA_API_TOKEN" https://api-fxpractice.oanda.com/v3/accounts
+```
+
+4. Put both in `.dev.vars` locally, and set them on the Worker for a deployment:
+
+```powershell
+npx cf workers secrets update OANDA_API_TOKEN --worker et-scalp --type secret_text
+```
+
+> **Both variables must exist even when empty.** `bindings.secret()` has no optional form, so a
+> missing one stops `npm run dev` and `npm run deploy` alike. Empty is what the route reads as
+> "no feed configured".
+
+### Instrument names are discovered, not assumed
+
+OANDA documents its `BASE_QUOTE` convention and its currency pairs, but it does not publish the
+names of its metal, index and commodity CFDs, and it states that the tradeable list *"is dependent
+on the regulatory division that the Account is located in"*. So `providers/oanda.ts` holds
+**candidate** names and `resolveInstruments` keeps only those the account actually returns from
+`/v3/accounts/{id}/instruments`.
+
+A symbol the account cannot price is reported unsupported, left to the simulated path and named in
+the pre-flight detail — rather than silently marked against a guess.
+
+### Seeded positions are re-anchored once
+
+The seeded positions are written against the static `basePrice` figures in `symbols.ts`, which
+drift further from the market every day they are not edited. The first live quote for a symbol
+shifts that symbol's positions onto current levels in one offset, so entry, stop and every target
+keep the exact pip distances the simulation gave them.
+
+This happens **once**, recorded per position in `markedToMarket` and persisted. A second rebase
+would absorb real market movement into the entry price and quietly erase the position's P&L.
+
+### Notes
+
+- **The route takes no parameters.** The candle route learned that a caller-supplied window is a
+  cache key a caller can walk; this one returns every symbol the account can price, so there is one
+  cache entry and nothing to vary.
+- **Polled, not streamed.** OANDA offers a price stream, but a Worker cannot hold one open on the
+  desk's behalf and a browser holding it directly would need the credentials in the page.
+- **A watchdog runs alongside the poll.** If a request hangs rather than fails, no response arrives
+  to mark the feed stale — without it a dropped connection leaves the desk showing its last prices
+  under a "live" badge indefinitely.
+- **Positions are marked at the mid**, not at the side they would close on, so an untouched
+  position does not show a loss the instant it opens purely because of the spread. The spread is
+  kept on the quote for a later build that simulates fills.
+- **The feed state is never persisted.** A quote restored from an earlier session would come back
+  wearing a "live" badge while being hours old.
+- **Vendor error messages are logged, never returned.** They can name the account or the token.
+- **This buys prices only.** Nothing in this path can place an order.
 
 ---
 

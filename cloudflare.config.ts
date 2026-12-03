@@ -34,6 +34,18 @@ export default defineConfig({
       // labels itself accordingly rather than failing. It buys price history
       // only — this build has no order path of any kind.
       TWELVEDATA_API_KEY: bindings.secret(),
+
+      // Current market prices, read by src/app/api/quotes/route.ts. Both are
+      // needed together: OANDA scopes pricing to an account, so the token
+      // alone cannot fetch a quote.
+      //
+      // Optional in effect: with either unset the desk marks positions against
+      // simulated prices and labels every figure derived from them. Use a
+      // PRACTICE account. It serves the same prices as the live environment
+      // and cannot place a real order, which is the point - this build has no
+      // order path, and the credentials it holds should not have one either.
+      OANDA_API_TOKEN: bindings.secret(),
+      OANDA_ACCOUNT_ID: bindings.secret(),
     },
   }),
 });

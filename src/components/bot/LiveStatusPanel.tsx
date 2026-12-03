@@ -9,6 +9,7 @@ import { useDesk } from "@/lib/store/useDesk";
 import { clockTime, money, pct, timeAgo } from "@/lib/format";
 import { Card } from "@/components/ui/Card";
 import { Badge, PaperBadge } from "@/components/ui/Badge";
+import { FeedBadge } from "@/components/shell/FeedBadge";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { InlineNote } from "@/components/ui/Misc";
@@ -90,8 +91,9 @@ export function LiveStatusPanel(props: LiveStatusProps) {
     <>
       <Card className={cn("overflow-hidden", style.ring)}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 sm:px-5">
-          {/* 1 — mode */}
+          {/* 1 — mode, and what the prices on this panel actually are */}
           <PaperBadge compact />
+          <FeedBadge compact />
 
           {/* 2 — bot state and last update */}
           <span className="flex items-center gap-2">
@@ -101,7 +103,7 @@ export function LiveStatusPanel(props: LiveStatusProps) {
             </span>
             <span
               className="text-[11px] text-subtle"
-              title="Time since the last simulated data refresh"
+              title="Time since the desk last refreshed its prices"
             >
               {clockTime(new Date(lastHeartbeat).toISOString())}, {ageSeconds}s ago
             </span>

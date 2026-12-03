@@ -149,7 +149,11 @@ export function usePreflight(now: number): PreflightCheck[] {
   const account = useSelectedAccount();
   const { rules } = useEffectiveRules();
   const issues = useValidation();
-  return useMemo(() => runPreflight({ account, rules, issues, now }), [account, rules, issues, now]);
+  const feed = useDesk((s) => s.feed);
+  return useMemo(
+    () => runPreflight({ account, rules, issues, feed, now }),
+    [account, rules, issues, feed, now],
+  );
 }
 
 /**

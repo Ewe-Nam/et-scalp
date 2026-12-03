@@ -19,15 +19,19 @@ export function Badge({
   className,
   dot,
   uppercase,
+  title,
 }: {
   children: ReactNode;
   tone?: Tone;
   className?: string;
   dot?: boolean;
   uppercase?: boolean;
+  /** Hover text. Used where the badge is a summary of something longer. */
+  title?: string;
 }) {
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold leading-4",
         uppercase && "tracking-[0.08em] uppercase",

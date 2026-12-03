@@ -360,6 +360,21 @@ export interface SimulatedPosition {
   pipSize: number;
   spreadPoints: number;
   slippagePoints: number;
+  /**
+   * Whether this position has been re-anchored to a real market price.
+   *
+   * The seeded positions are written against the static `basePrice` figures in
+   * symbols.ts, which are a snapshot and drift further from the market every
+   * day they are not edited. The first live quote for a symbol shifts its
+   * positions onto current levels, keeping every pip distance - entry to
+   * price, entry to stop, entry to each target - exactly as it was, so the
+   * simulation is preserved while the numbers stop being absurd.
+   *
+   * Recorded per position and persisted, because this must happen once. A
+   * second rebase would absorb real market movement into the entry price and
+   * quietly erase the position's accumulated P&L.
+   */
+  markedToMarket?: boolean;
 }
 
 export interface ClosedTrade {

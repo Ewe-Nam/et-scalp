@@ -38,9 +38,52 @@ import {
 import { SEED_PROVIDERS } from "../compliance/providers";
 import { SEED_RULES } from "../compliance/rules";
 import { scopeKey } from "../risk/resolve";
+import type { FeedStatus, Quote, QuoteFailureKind, QuoteSnapshot } from "../quotes/types";
 
 export type Theme = "light" | "dark";
 export type WorkspaceTab = "strategy" | "position-control" | "live";
+
+/**
+ * The desk's view of its price feed.
+ *
+ * This is first-class state because every currency figure on screen - open
+ * P&L, equity, whether a stop was hit - is computed from the prices it
+ * describes. If the desk cannot say where a price came from and how old it is,
+ * it cannot honestly show any of them.
+ */
+export interface FeedState {
+  status: FeedStatus;
+  /** Name of the feed in use, e.g. "OANDA practice". Null while simulated. */
+  source: string | null;
+  /** When the desk last successfully read the feed, in epoch milliseconds. */
+  fetchedAt: number | null;
+  /** Canonical symbols the configured feed cannot price. */
+  unsupported: string[];
+  /** Last known quote per canonical symbol. */
+  quotes: Record<string, Quote>;
+  /** Why the feed is not live, when it is not. */
+  failure: QuoteFailureKind | null;
+}
+
+const INITIAL_FEED: FeedState = {
+  status: "simulated",
+  source: null,
+  fetchedAt: null,
+  unsupported: [],
+  quotes: {},
+  failure: null,
+};
+
+/**
+ * How long a successful read stays "live".
+ *
+ * Measured from when the desk last reached the feed, not from the timestamp on
+ * the price. Those are different questions: over a weekend the newest real
+ * price is two days old while the feed itself is perfectly healthy, and a desk
+ * that confuses the two cries outage every Saturday. Whether a market is open
+ * is carried separately, by each quote's own `tradeable` flag.
+ */
+export const FEED_STALE_MS = 30_000;
 
 let idCounter = 0;
 export const newId = (prefix: string): string => {
@@ -79,6 +122,8 @@ export interface DeskState {
   rightPanelOpen: boolean;
   botState: BotState;
   lastHeartbeat: number;
+  /** What the desk is currently marking its simulated positions against. */
+  feed: FeedState;
   /** Wall-clock anchor the seeded timestamps are currently expressed against. */
   dataEpoch: number;
 
@@ -122,6 +167,8 @@ export interface DeskState {
   closeAllPositions: (accountId?: string) => void;
   modifyPosition: (id: string, patch: Partial<Pick<SimulatedPosition, "stopLoss" | "lots">>) => void;
   tickPrices: (now: number) => void;
+  applyQuotes: (snapshot: QuoteSnapshot, now: number) => void;
+  markFeedFailure: (kind: QuoteFailureKind, now: number) => void;
 
   setBotState: (state: BotState, note?: string) => void;
   logEvent: (
@@ -183,6 +230,7 @@ const seedState = () => ({
   botState: "Paused" as BotState,
   lastHeartbeat: SEED_NOW_MS,
   dataEpoch: SEED_NOW_MS,
+  feed: INITIAL_FEED,
 });
 
 export const useDesk = create<DeskState>()(
@@ -473,10 +521,19 @@ export const useDesk = create<DeskState>()(
           ],
         })),
 
-      /** Nudges simulated prices and account equity; drives the live feel of the desk. */
+      /**
+       * Moves simulated prices along - and only simulated ones.
+       *
+       * This used to run unconditionally, which meant every price on the desk
+       * was a random walk wearing the clothes of a market. It now refuses to
+       * act in any state but `simulated`: layering a drift over real quotes
+       * would corrupt them, and drifting after a live feed dropped would hide
+       * the outage behind convincing movement. When the feed is stale the
+       * prices stay where they were and the desk says why.
+       */
       tickPrices: (now) =>
         set((s) => {
-          if (s.positions.length === 0) {
+          if (s.feed.status !== "simulated" || s.positions.length === 0) {
             return { lastHeartbeat: now };
           }
           const positions = s.positions.map((p) => {
@@ -500,6 +557,94 @@ export const useDesk = create<DeskState>()(
           });
           return { positions, accounts, lastHeartbeat: now };
         }),
+
+      /**
+       * Marks every open position against the feed's current prices.
+       *
+       * Positions are marked at the mid rather than at the side they would
+       * close on. That is the conservative choice for a desk that is not
+       * executing: it keeps an untouched position from showing a loss the
+       * instant it opens, purely because of the spread. The spread is kept on
+       * the quote, so a later build that simulates fills has it to hand.
+       *
+       * A symbol the feed cannot price is left exactly as it was rather than
+       * nudged, so an unpriced position visibly stops moving instead of
+       * blending in with the priced ones.
+       */
+      applyQuotes: (snapshot, now) =>
+        set((s) => {
+          const positions = s.positions.map((p) => {
+            const quote = snapshot.quotes[p.symbol];
+            if (!quote) return p;
+            const mid = Number(quote.mid.toFixed(6));
+
+            // Already marked once: just move the current price.
+            if (p.markedToMarket) return { ...p, currentPrice: mid };
+
+            // First real price for this symbol. Slide the whole position onto
+            // current levels by one offset, so entry, stop and targets keep
+            // the exact distances the simulation gave them.
+            const shift = mid - p.currentPrice;
+            const move = (v: number) => Number((v + shift).toFixed(6));
+            return {
+              ...p,
+              entryPrice: move(p.entryPrice),
+              stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
+              takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
+              currentPrice: mid,
+              markedToMarket: true,
+            };
+          });
+
+          const accounts = s.accounts.map((a) => {
+            if (a.status === "Disconnected" || !a.enabled) return a;
+            const openPnl = positions
+              .filter((p) => p.accountId === a.id && p.status !== "Pending")
+              .reduce((sum, p) => {
+                const dir = p.direction === "long" ? 1 : -1;
+                return sum + ((p.currentPrice - p.entryPrice) / p.pipSize) * dir * p.pipValue * p.lots;
+              }, 0);
+            return {
+              ...a,
+              equity: Number((a.balance + openPnl).toFixed(2)),
+              lastUpdate: new Date(now).toISOString(),
+            };
+          });
+
+          return {
+            positions,
+            accounts,
+            lastHeartbeat: now,
+            feed: {
+              status: "live" as FeedStatus,
+              source: snapshot.source,
+              fetchedAt: snapshot.fetchedAt,
+              unsupported: snapshot.unsupported,
+              quotes: snapshot.quotes,
+              failure: null,
+            },
+          };
+        }),
+
+      /**
+       * Records that the feed could not be read.
+       *
+       * A feed that was never configured is a different thing from one that
+       * broke: the first is simulated and may drift, the second is stale and
+       * must freeze. Collapsing them would let a desk with expired credentials
+       * carry on showing lively, meaningless numbers.
+       */
+      markFeedFailure: (kind, now) =>
+        set((s) => ({
+          lastHeartbeat: now,
+          feed: {
+            ...s.feed,
+            status:
+              kind === "not-configured" ? ("simulated" as FeedStatus) : ("stale" as FeedStatus),
+            source: kind === "not-configured" ? null : s.feed.source,
+            failure: kind,
+          },
+        })),
 
       setBotState: (state, note) =>
         set((s) => {
@@ -619,8 +764,13 @@ export const useDesk = create<DeskState>()(
       // keeps hydration deterministic.
       skipHydration: true,
       partialize: (s) => {
-        const { hydrated: _hydrated, ...rest } = s;
+        // `feed` is deliberately not persisted. A quote restored from an
+        // earlier session would come back wearing a "live" badge while being
+        // hours old; the desk starts in simulated mode and earns its way back
+        // to live by actually reaching the feed.
+        const { hydrated: _hydrated, feed: _feed, ...rest } = s;
         void _hydrated;
+        void _feed;
         return rest;
       },
     },

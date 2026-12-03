@@ -7,3 +7,16 @@ BETTER_AUTH_URL=http://localhost:3001
 # Leave it unset and the chart stays on the simulated series and says so.
 # It buys price history only; this build has no order path.
 TWELVEDATA_API_KEY=
+
+# Optional. Current market prices, from an OANDA PRACTICE account.
+# Both are required together - OANDA scopes pricing to an account.
+#   1. Open a free practice account at https://www.oanda.com
+#   2. In Manage API Access, generate a token
+#   3. Find the account id with:
+#      curl -H "Authorization: Bearer $OANDA_API_TOKEN" \
+#           https://api-fxpractice.oanda.com/v3/accounts
+# Leave either unset and the desk stays on simulated prices and says so.
+# Use the practice environment: it quotes the same prices as live and cannot
+# place a real order. This build has no order path either way.
+OANDA_API_TOKEN=
+OANDA_ACCOUNT_ID=
