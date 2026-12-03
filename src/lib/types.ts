@@ -361,6 +361,26 @@ export interface SimulatedPosition {
   spreadPoints: number;
   slippagePoints: number;
   /**
+   * The size this position opened at.
+   *
+   * Partial take-profit percentages are shares of this, not of what is left,
+   * so a 50/30/20 ladder closes the position exactly once. Without it, each
+   * target would take its cut of a shrinking remainder and the position would
+   * never quite close.
+   *
+   * Optional only for positions written before the engine existed; they are
+   * read as having opened at their current size.
+   */
+  initialLots?: number;
+  /**
+   * Which rule last set the stop, so an exit can name itself honestly.
+   *
+   * A position closed on a stop that trailing had moved is a trailing stop,
+   * and reporting it as the original stop loss would misdescribe both the
+   * exit and the rule that produced it.
+   */
+  stopSource?: "initial" | "break-even" | "trailing";
+  /**
    * Whether this position has been re-anchored to a real market price.
    *
    * The seeded positions are written against the static `basePrice` figures in
@@ -413,6 +433,7 @@ export type JournalEventType =
   | "signal.rejected"
   | "order.submitted"
   | "order.filled"
+  | "order.closed"
   | "order.partial-tp"
   | "stop.moved"
   | "stop.loss-hit"

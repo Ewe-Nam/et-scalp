@@ -27,14 +27,14 @@ import type {
 import {
   DEFAULT_RULES,
   SEED_ACCOUNTS,
-  SEED_ALERTS,
-  SEED_CLOSED_TRADES,
-  SEED_JOURNAL,
   SEED_NOW_MS,
   SEED_OVERRIDES,
-  SEED_POSITIONS,
   SEED_STRATEGIES,
 } from "../mock/seed";
+import { SYMBOLS } from "../mock/symbols";
+import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
+import { generateSignals } from "../sim/signals";
+import { resolveRules } from "../risk/resolve";
 import { SEED_PROVIDERS } from "../compliance/providers";
 import { SEED_RULES } from "../compliance/rules";
 import { scopeKey } from "../risk/resolve";
@@ -121,6 +121,15 @@ export interface DeskState {
   scopeTargetStrategy: string;
   rightPanelOpen: boolean;
   botState: BotState;
+  /**
+   * Modelled price per symbol, used only while no feed is configured.
+   *
+   * Per symbol rather than per position: the drift used to be computed inside
+   * each position, so two positions on the same instrument wandered away from
+   * each other and from the chart. One price per symbol is the only
+   * arrangement that can be called a market at all.
+   */
+  simPrices: Record<string, number>;
   lastHeartbeat: number;
   /** What the desk is currently marking its simulated positions against. */
   feed: FeedState;
@@ -166,7 +175,7 @@ export interface DeskState {
   closePosition: (id: string) => void;
   closeAllPositions: (accountId?: string) => void;
   modifyPosition: (id: string, patch: Partial<Pick<SimulatedPosition, "stopLoss" | "lots">>) => void;
-  tickPrices: (now: number) => void;
+  advanceSimulation: (now: number) => void;
   applyQuotes: (snapshot: QuoteSnapshot, now: number) => void;
   markFeedFailure: (kind: QuoteFailureKind, now: number) => void;
 
@@ -208,7 +217,7 @@ export interface DeskState {
       phase: string | null;
     },
   ) => void;
-  resetDemoData: () => void;
+  resetDesk: () => void;
   /** Shifts every seeded timestamp forward so demo data always reads as recent. */
   rebaseTimestamps: (target: number) => void;
 }
@@ -220,10 +229,16 @@ const seedState = () => ({
   strategies: SEED_STRATEGIES,
   defaults: DEFAULT_RULES,
   overrides: SEED_OVERRIDES,
-  positions: SEED_POSITIONS,
-  closedTrades: SEED_CLOSED_TRADES,
-  journal: SEED_JOURNAL,
-  alerts: SEED_ALERTS,
+  // No seeded trades. The desk used to open with four positions and a day of
+  // closed history written against static base prices, which meant every
+  // figure on screen was a fixture rather than a result, and the first real
+  // feed had to slide them onto current levels to stop them looking absurd.
+  // The bot fills these now.
+  positions: [] as SimulatedPosition[],
+  closedTrades: [] as ClosedTrade[],
+  journal: [] as JournalEvent[],
+  alerts: [] as DeskAlert[],
+  simPrices: Object.fromEntries(SYMBOLS.map((s) => [s.canonical, s.basePrice])),
   rules: SEED_RULES,
   providers: SEED_PROVIDERS,
   loggedBreaches: [] as string[],
@@ -522,27 +537,113 @@ export const useDesk = create<DeskState>()(
         })),
 
       /**
-       * Moves simulated prices along - and only simulated ones.
+       * One step of the desk: prices, then the order lifecycle, then entries.
        *
-       * This used to run unconditionally, which meant every price on the desk
-       * was a random walk wearing the clothes of a market. It now refuses to
-       * act in any state but `simulated`: layering a drift over real quotes
-       * would corrupt them, and drifting after a live feed dropped would hide
-       * the outage behind convincing movement. When the feed is stale the
-       * prices stay where they were and the desk says why.
+       * This replaced tickPrices, which only nudged a number on each position.
+       * Stops, targets, trailing, holding limits and every entry cap were
+       * configured, validated and displayed, and nothing ever compared them to
+       * a price - so a position opened once stayed open forever, and a daily
+       * loss limit could not bind on a desk that never traded.
+       *
+       * Where the prices come from decides what may happen:
+       *
+       *   live      - the feed own quotes, for the symbols it prices. A symbol
+       *               it cannot price is not advanced at all.
+       *   simulated - a modelled walk, one price per symbol.
+       *   stale     - nothing. No prices means no fills, no stops and no
+       *               entries, which is the only honest answer when the desk
+       *               cannot see the market.
        */
-      tickPrices: (now) =>
+      advanceSimulation: (now) =>
         set((s) => {
-          if (s.feed.status !== "simulated" || s.positions.length === 0) {
-            return { lastHeartbeat: now };
+          /* --- 1. prices ------------------------------------------- */
+          let simPrices = s.simPrices;
+          let prices: PriceMap = {};
+          const spreads: Record<string, number> = {};
+
+          if (s.feed.status === "live") {
+            const live: Record<string, number> = {};
+            for (const [symbol, q] of Object.entries(s.feed.quotes)) {
+              live[symbol] = q.mid;
+              if (q.spread !== null) {
+                const meta = SYMBOLS.find((m) => m.canonical === symbol);
+                if (meta) spreads[symbol] = Math.round(q.spread / (meta.pipSize / 10));
+              }
+            }
+            prices = live;
+          } else if (s.feed.status === "simulated") {
+            const walked: Record<string, number> = {};
+            for (const meta of SYMBOLS) {
+              const base = simPrices[meta.canonical] ?? meta.basePrice;
+              const drift = (Math.random() - 0.5) * meta.pipSize * 2.4;
+              walked[meta.canonical] = Number((base + drift).toFixed(6));
+              spreads[meta.canonical] = meta.typicalSpreadPoints;
+            }
+            simPrices = walked;
+            prices = walked;
           }
-          const positions = s.positions.map((p) => {
-            const drift = (Math.random() - 0.5) * p.pipSize * 2.4;
-            const next = Number((p.currentPrice + drift).toFixed(6));
-            return { ...p, currentPrice: next };
-          });
+
+          /* --- 2. the order lifecycle ------------------------------ */
+          const rulesFor = (p: SimulatedPosition) =>
+            resolveRules(s.defaults, s.overrides, {
+              accountId: p.accountId,
+              symbol: p.symbol,
+              strategyId: p.strategyId,
+              accounts: s.accounts,
+              strategies: s.strategies,
+            }).rules;
+
+          const result = runEngine({ positions: s.positions, prices, rulesFor, now });
+          let positions = result.positions;
+          const closed = result.closed;
+          const events: SimEvent[] = [...result.events];
+          let botState = s.botState;
+
+          /* --- 3. entries ------------------------------------------ */
+          if (botState === "Running") {
+            const signal = generateSignals({
+              accounts: s.accounts,
+              strategies: s.strategies,
+              positions,
+              closedTrades: [...closed, ...s.closedTrades],
+              defaults: s.defaults,
+              overrides: s.overrides,
+              prices,
+              spreads,
+              activeStrategyId: s.activeStrategyId,
+              now,
+            });
+
+            if (signal.halt) {
+              // A day-stopping limit pauses the bot outright rather than
+              // silently declining each entry. An operator who configured a
+              // loss limit should see it act, not infer it from a quiet desk.
+              botState = "Paused";
+              events.push({
+                type: "risk.circuit-breaker",
+                severity: "warning",
+                message: signal.halt.message,
+                details: { reason: signal.halt.reason, simulated: true, realExecution: false },
+                accountId: signal.halt.accountId,
+                symbol: null,
+              });
+            } else if (signal.opened.length > 0) {
+              positions = [...signal.opened, ...positions];
+              events.push(...signal.events);
+            }
+          }
+
+          if (!result.changed && events.length === 0 && botState === s.botState) {
+            return { lastHeartbeat: now, simPrices };
+          }
+
+          /* --- 4. balances and equity ------------------------------ */
           const accounts = s.accounts.map((a) => {
             if (a.status === "Disconnected" || !a.enabled) return a;
+            const realized = closed
+              .filter((t) => t.accountId === a.id)
+              .reduce((sum, t) => sum + t.pnl, 0);
+            const balance = Number((a.balance + realized).toFixed(2));
             const openPnl = positions
               .filter((p) => p.accountId === a.id && p.status !== "Pending")
               .reduce((sum, p) => {
@@ -551,11 +652,30 @@ export const useDesk = create<DeskState>()(
               }, 0);
             return {
               ...a,
-              equity: Number((a.balance + openPnl).toFixed(2)),
+              balance,
+              equity: Number((balance + openPnl).toFixed(2)),
               lastUpdate: a.status === "Connected" ? new Date(now).toISOString() : a.lastUpdate,
             };
           });
-          return { positions, accounts, lastHeartbeat: now };
+
+          const journal = events.length
+            ? [
+                ...events.map((e) =>
+                  makeEvent(e.type, e.severity, e.message, e.details, e.accountId, e.symbol),
+                ),
+                ...s.journal,
+              ].slice(0, 400)
+            : s.journal;
+
+          return {
+            positions,
+            closedTrades: closed.length ? [...closed, ...s.closedTrades] : s.closedTrades,
+            accounts,
+            botState,
+            journal,
+            simPrices,
+            lastHeartbeat: now,
+          };
         }),
 
       /**
@@ -729,11 +849,27 @@ export const useDesk = create<DeskState>()(
           };
         }),
 
-      resetDemoData: () => {
+      /**
+       * Back to an empty desk: accounts, strategies and rules as shipped, and
+       * no trades at all. It no longer restores a day of invented history,
+       * because there is none to restore - the bot produces whatever is here.
+       */
+      resetDesk: () => {
         set({ ...seedState() });
         get().rebaseTimestamps(Date.now());
       },
 
+      /**
+       * Drags the shipped CONFIGURATION fixtures forward to the current date.
+       *
+       * It used to shift the trading records too, which was right while they
+       * were fixtures and is wrong now that they are results. A position the
+       * engine opened ten minutes before the tab was closed would come back
+       * stamped "now" after a day away - rewriting its age, its holding-time
+       * limit and which day its P&L belongs to. Real timestamps are evidence
+       * and are left alone; only the seeded account and strategy dates, which
+       * exist to stop the UI looking abandoned, are moved.
+       */
       rebaseTimestamps: (target) =>
         set((s) => {
           const delta = target - s.dataEpoch;
@@ -743,21 +879,16 @@ export const useDesk = create<DeskState>()(
             lastHeartbeat: target,
             accounts: s.accounts.map((a) => ({ ...a, lastUpdate: shift(a.lastUpdate, delta) })),
             strategies: s.strategies.map((x) => ({ ...x, updatedAt: shift(x.updatedAt, delta) })),
-            positions: s.positions.map((p) => ({ ...p, openedAt: shift(p.openedAt, delta) })),
-            closedTrades: s.closedTrades.map((t) => ({
-              ...t,
-              openedAt: shift(t.openedAt, delta),
-              closedAt: shift(t.closedAt, delta),
-            })),
-            journal: s.journal.map((e) => ({ ...e, timestamp: shift(e.timestamp, delta) })),
-            alerts: s.alerts.map((a) => ({ ...a, timestamp: shift(a.timestamp, delta) })),
           };
         }),
     }),
     {
       name: "et-scalp",
       // Bump when the seeded data model changes so stale local state is dropped.
-      version: 6,
+      // 7: seeded positions and closed trades removed, and the order engine
+      // added. A store persisted under 6 holds fixtures with no `initialLots`
+      // and no engine behind them, so it is discarded rather than migrated.
+      version: 7,
       storage: createJSONStorage(() => localStorage),
       // The server render and the first client render both use the seed state.
       // Persisted settings are merged in after mount (see DeskProvider), which

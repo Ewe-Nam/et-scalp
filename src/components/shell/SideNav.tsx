@@ -26,7 +26,7 @@ export function SideNav({
 }) {
   const pathname = usePathname();
   const [resetOpen, setResetOpen] = useState(false);
-  const resetDemoData = useDesk((s) => s.resetDemoData);
+  const resetDesk = useDesk((s) => s.resetDesk);
   const account = useDesk((s) => s.accounts.find((a) => a.id === s.selectedAccountId));
   const positions = useDesk((s) => s.positions);
   const now = useNow(5000);
@@ -144,15 +144,15 @@ export function SideNav({
           Paper-trading build. No broker credentials are collected and no live orders can be placed.
         </p>
         <Button size="sm" block onClick={() => setResetOpen(true)}>
-          Reset demo data
+          Clear the desk
         </Button>
         <ConfirmDialog
           open={resetOpen}
           onClose={() => setResetOpen(false)}
-          onConfirm={resetDemoData}
-          title="Reset demo data?"
-          description="Accounts, strategies, risk overrides, simulated positions, journal and history all return to their seeded state."
-          confirmLabel="Reset everything"
+          onConfirm={resetDesk}
+          title="Clear the desk?"
+          description="Every simulated position, closed trade, journal entry and alert is discarded. Accounts, strategies, risk rules and compliance settings return to their shipped values."
+          confirmLabel="Clear everything"
           tone="warn"
           details="Only local prototype data stored in this browser is affected."
         />

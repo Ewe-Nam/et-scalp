@@ -25,6 +25,7 @@ const EVENT_LABEL: Record<JournalEventType, string> = {
   "signal.rejected": "Signal rejected",
   "order.submitted": "Order submitted",
   "order.filled": "Fill",
+  "order.closed": "Position closed",
   "order.partial-tp": "Partial take profit",
   "stop.moved": "Stop moved",
   "stop.loss-hit": "Stop loss",
@@ -64,7 +65,14 @@ const GROUPS: Array<{ value: string; label: string; types: JournalEventType[] }>
   {
     value: "orders",
     label: "Orders and fills",
-    types: ["order.submitted", "order.filled", "order.partial-tp", "stop.moved", "stop.loss-hit"],
+    types: [
+      "order.submitted",
+      "order.filled",
+      "order.closed",
+      "order.partial-tp",
+      "stop.moved",
+      "stop.loss-hit",
+    ],
   },
   { value: "risk", label: "Risk and connection", types: ["risk.circuit-breaker", "connection.error"] },
   { value: "config", label: "Configuration", types: ["config.changed"] },

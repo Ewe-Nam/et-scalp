@@ -15,7 +15,7 @@ import { useQuoteFeed } from "@/lib/quotes/useQuoteFeed";
 /**
  * Interval for the simulated price ticker.
  *
- * This now only does anything when no feed is configured — `tickPrices` is a
+ * This now only does anything when no feed is configured — `advanceSimulation` is a
  * no-op in any other state. The real prices arrive through `useQuoteFeed`.
  */
 const TICK_MS = 2500;
@@ -42,7 +42,7 @@ export function AppShell({
 }) {
   const theme = useDesk((s) => s.theme);
   const rightPanelOpen = useDesk((s) => s.rightPanelOpen);
-  const tickPrices = useDesk((s) => s.tickPrices);
+  const advanceSimulation = useDesk((s) => s.advanceSimulation);
   const [navOpen, setNavOpen] = useState(false);
   const [panelDrawerOpen, setPanelDrawerOpen] = useState(false);
   const pathname = usePathname();
@@ -61,9 +61,9 @@ export function AppShell({
   useQuoteFeed();
 
   useEffect(() => {
-    const id = window.setInterval(() => tickPrices(Date.now()), TICK_MS);
+    const id = window.setInterval(() => advanceSimulation(Date.now()), TICK_MS);
     return () => window.clearInterval(id);
-  }, [tickPrices]);
+  }, [advanceSimulation]);
 
   useEffect(() => {
     setNavOpen(false);
