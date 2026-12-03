@@ -548,6 +548,11 @@ npx cf secret put TWELVEDATA_API_KEY
 Locally, put the same key in `.dev.vars` instead. With no key set, nothing breaks — the chart
 reports `no price feed configured` and carries on with the simulated series.
 
+> `TWELVEDATA_API_KEY` must be **present** in `.dev.vars` even when you have no key, because
+> `bindings.secret()` has no optional form and the dev server refuses to start without every
+> declared secret. An empty value is what you want: the route treats empty and unset alike.
+> `.dev.vars.example` already carries the empty line, so copying it is enough.
+
 ### Symbol coverage
 
 | Desk symbol | Feed symbol | |
@@ -582,6 +587,26 @@ Live bars carry **no** entry or exit markers. The simulated ones are decoration 
 that make the placeholder look busy — and drawing them over real prices would put fabricated trades
 on a chart a reader has every reason to read as a record. The operator's own paper positions still
 render, through the overlay.
+
+### The renderer
+
+The chart is TradingView's [Lightweight Charts](https://github.com/tradingview/lightweight-charts),
+which is plain Apache 2.0 — the `NOTICE` copyright line is the only obligation, and the on-chart
+attribution logo is kept on by choice rather than requirement (`layout.attributionLogo`).
+
+Not Advanced Charts: TradingView licenses that one to companies for public web projects and states
+it is not provided for personal use, hobbies, studies or testing. A single-operator desk is
+personal use, and that holds whether or not the desk sits behind a login, so removing the
+authentication would not make it available — it would only expose the desk.
+
+Not the hosted widget either: it is an iframe, so it cannot take this desk's data, and the position
+lines, stops, take-profits and broker symbol mapping would all be lost.
+
+Chart colours are read from the CSS custom properties in `globals.css` rather than written a second
+time, so the palette has one definition. The canvas needs resolved values, so the component watches
+`data-theme` on `<html>` with a `MutationObserver`. That is deliberate and not incidental:
+subscribing to the store instead reads the *previous* theme's colours, because React runs a child's
+effects before its parent's, and the attribute is set by a parent.
 
 ---
 

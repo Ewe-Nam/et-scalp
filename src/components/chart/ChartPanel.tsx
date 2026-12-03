@@ -9,7 +9,7 @@ import type { Timeframe } from "@/lib/types";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { SegmentedControl, SelectField } from "@/components/ui/Field";
-import { PlaceholderChart, type ChartOverlay } from "./PlaceholderChart";
+import { PriceChart, type ChartOverlay } from "./PriceChart";
 
 const adapter = getChartAdapter();
 
@@ -143,7 +143,7 @@ export function ChartPanel() {
       </div>
 
       <div className="px-2 pt-2 sm:px-3">
-        <PlaceholderChart
+        <PriceChart
           candles={series.candles}
           markers={series.markers}
           symbol={symbol}
