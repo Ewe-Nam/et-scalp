@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import type { SimulatedPosition } from "@/lib/types";
-import { useDesk } from "@/lib/store/useDesk";
+import { type FeedState, useDesk } from "@/lib/store/useDesk";
 import { useNow } from "@/lib/store/clock";
 import { unrealizedPnl } from "@/lib/metrics";
 import { duration, price, signedMoney } from "@/lib/format";
@@ -16,6 +16,59 @@ import { EmptyState, InlineNote } from "@/components/ui/Misc";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { NumberField, SegmentedControl, SelectField } from "@/components/ui/Field";
 
+/**
+ * How this one position's price is being produced, right now.
+ *
+ * Not the same question as the desk-wide feed badge. A live feed does not
+ * price every symbol - the account behind it offers what its regulatory
+ * division offers - so on the same screen one position can be marked against
+ * the market while the one below it has not moved since the feed came up.
+ *
+ * `held` is the state worth naming. Those positions are not being simulated
+ * forward and they are not being marked either: they are standing still, which
+ * on a price column is indistinguishable from a quiet market.
+ */
+type Marking = "feed" | "held" | "simulated";
+
+function markingOf(feed: FeedState, symbol: string): Marking {
+  if (feed.status === "simulated") return "simulated";
+  if (feed.status === "live" && feed.quotes[symbol]) return "feed";
+  return "held";
+}
+
+/** Shown only where a price is standing still, because only that misleads. */
+function HeldTag({ feed, symbol, className }: { feed: FeedState; symbol: string; className?: string }) {
+  if (markingOf(feed, symbol) !== "held") return null;
+  return (
+    <Badge
+      tone="warn"
+      className={cn("ml-1.5 align-middle", className)}
+      title={
+        feed.status === "stale"
+          ? "The price feed stopped answering. This price is the last one it gave and is not moving."
+          : `${feed.source ?? "The feed"} does not price ${symbol} on this account. This price is held at its last simulated value and is not being marked.`
+      }
+    >
+      Held
+    </Badge>
+  );
+}
+
+/** The footer line under the table and the card grid. */
+function feedFootnote(feed: FeedState): string {
+  if (feed.status === "stale") {
+    return "The price feed stopped answering. Every price shown is held at its last known value, not simulated forward. No ticket exists at any broker.";
+  }
+  if (feed.status === "live") {
+    const source = feed.source ?? "the feed";
+    if (feed.unsupported.length === 0) {
+      return `Prices come from ${source}. No ticket exists at any broker.`;
+    }
+    return `Prices come from ${source}, which does not price ${feed.unsupported.join(", ")} on this account. Those positions are held still rather than simulated forward, and each is tagged Held. No ticket exists at any broker.`;
+  }
+  return "Prices move on a local simulation loop. No ticket exists at any broker.";
+}
+
 type View = "table" | "cards";
 
 export default function TradesPage() {
@@ -25,6 +78,7 @@ export default function TradesPage() {
   const closePosition = useDesk((s) => s.closePosition);
   const modifyPosition = useDesk((s) => s.modifyPosition);
   const selectedAccountId = useDesk((s) => s.selectedAccountId);
+  const feed = useDesk((s) => s.feed);
 
   const [view, setView] = useState<View>("table");
   const [accountFilter, setAccountFilter] = useState<string>(selectedAccountId);
@@ -137,6 +191,7 @@ export default function TradesPage() {
         <TradesTable
           rows={rows}
           now={now}
+          feed={feed}
           accountLabel={accountLabel}
           onClose={setCloseTarget}
           onModify={setModifyTarget}
@@ -148,11 +203,15 @@ export default function TradesPage() {
               key={p.id}
               position={p}
               now={now}
+              feed={feed}
               accountLabel={accountLabel(p.accountId)}
               onClose={() => setCloseTarget(p)}
               onModify={() => setModifyTarget(p)}
             />
           ))}
+          <p className="col-span-full flex items-center gap-2 rounded-lg border border-line bg-surface-2 px-4 py-2 text-[10.5px] text-subtle">
+            <SimulatedTag /> {feedFootnote(feed)}
+          </p>
         </div>
       )}
 
@@ -186,12 +245,14 @@ export default function TradesPage() {
 function TradesTable({
   rows,
   now,
+  feed,
   accountLabel,
   onClose,
   onModify,
 }: {
   rows: SimulatedPosition[];
   now: number;
+  feed: FeedState;
   accountLabel: (id: string) => string;
   onClose: (p: SimulatedPosition) => void;
   onModify: (p: SimulatedPosition) => void;
@@ -239,7 +300,10 @@ function TradesTable({
                   </td>
                   <td className="tabular px-3 py-2.5 text-right text-fg">{p.lots.toFixed(2)}</td>
                   <td className="tabular px-3 py-2.5 text-right text-muted">{price(p.entryPrice, digits)}</td>
-                  <td className="tabular px-3 py-2.5 text-right text-fg">{price(p.currentPrice, digits)}</td>
+                  <td className="tabular px-3 py-2.5 text-right text-fg">
+                    {price(p.currentPrice, digits)}
+                    <HeldTag feed={feed} symbol={p.symbol} />
+                  </td>
                   <td className="tabular px-3 py-2.5 text-right text-short">
                     {p.stopLoss === null ? "—" : price(p.stopLoss, digits)}
                   </td>
@@ -285,7 +349,7 @@ function TradesTable({
         </table>
       </div>
       <p className="flex items-center gap-2 border-t border-line bg-surface-2 px-4 py-2 text-[10.5px] text-subtle">
-        <SimulatedTag /> Prices move on a local simulation loop. No ticket exists at any broker.
+        <SimulatedTag /> {feedFootnote(feed)}
       </p>
     </Card>
   );
@@ -294,12 +358,14 @@ function TradesTable({
 function TradeCard({
   position: p,
   now,
+  feed,
   accountLabel,
   onClose,
   onModify,
 }: {
   position: SimulatedPosition;
   now: number;
+  feed: FeedState;
   accountLabel: string;
   onClose: () => void;
   onModify: () => void;
@@ -333,7 +399,15 @@ function TradeCard({
       <div className="grid grid-cols-3 gap-3 px-4 py-3">
         <Cell label="Size" value={`${p.lots.toFixed(2)} lots`} />
         <Cell label="Entry" value={price(p.entryPrice, digits)} />
-        <Cell label="Current" value={price(p.currentPrice, digits)} />
+        <Cell
+          label="Current"
+          value={
+            <>
+              {price(p.currentPrice, digits)}
+              <HeldTag feed={feed} symbol={p.symbol} />
+            </>
+          }
+        />
         <Cell label="Stop loss" value={p.stopLoss === null ? "—" : price(p.stopLoss, digits)} tone="short" />
         <Cell label="Age" value={duration(p.openedAt, now)} />
         <Cell
@@ -380,7 +454,7 @@ function Cell({
   tone = "neutral",
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   tone?: "neutral" | "long" | "short";
 }) {
   return (
