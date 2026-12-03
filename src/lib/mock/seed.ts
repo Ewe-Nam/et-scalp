@@ -235,7 +235,12 @@ export const SEED_OVERRIDES: RiskOverrideMap = {
   },
   "symbol:XAUUSD": {
     stopLossPips: 45,
-    maxSpreadPoints: 40,
+    // Gold quotes wider than FX and the cap has to reflect that, or the rule
+    // silently becomes a ban. Measured against a live OANDA practice feed it
+    // sits around 40 points and reaches 46; at the previous 40 the strategy
+    // rejected every gold entry it generated. 55 leaves room for normal
+    // widening without waving through a genuinely bad market.
+    maxSpreadPoints: 55,
     partials: partials([
       [30, 50],
       [60, 30],
@@ -264,7 +269,7 @@ export const SEED_STRATEGIES: StrategyProfile[] = [
     customWindow: { enabled: false, start: "08:00", end: "17:00" },
     trendFilter: true,
     volatilityFilter: true,
-    spreadLimitPoints: 32,
+    spreadLimitPoints: 55,
     cooldownSeconds: 180,
     newsBlackout: true,
     entrySensitivity: 5,

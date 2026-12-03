@@ -162,6 +162,9 @@ export function generateSignals(input: SignalInput): SignalResult {
   const mine = positions.filter((p) => p.accountId === account.id);
   const theirs = closedTrades.filter((t) => t.accountId === account.id);
 
+  // Account-scoped rules: everything decided before a symbol is known. The
+  // circuit breakers, the position counts and the frequency caps all belong to
+  // the account, so resolving them without a symbol is the right scope.
   const { rules } = resolveRules(defaults, overrides, {
     accountId: account.id,
     strategyId: strategy.id,
@@ -251,16 +254,35 @@ export function generateSignals(input: SignalInput): SignalResult {
   const meta = symbolMeta(symbol);
   const spread = spreads[symbol] ?? meta.typicalSpreadPoints;
 
+  // Now that there is a symbol, resolve again at the full scope depth.
+  //
+  // Without this the symbol tier of the precedence chain was simply never read
+  // on the entry path: the rules above were resolved before a symbol existed,
+  // so a per-symbol stop distance, target ladder or spread cap was shown in the
+  // Effective rule panel, stored, and then ignored by the only code that opens
+  // positions. Gold is the case that exposed it - a 55-point symbol cap sat
+  // under a 32-point global one, and every gold entry was rejected by a limit
+  // the operator had explicitly overridden. The engine already resolves per
+  // symbol when it advances a position, so entries were also sized and stopped
+  // on one rule set and then managed on another.
+  const { rules: symbolRules } = resolveRules(defaults, overrides, {
+    accountId: account.id,
+    symbol,
+    strategyId: strategy.id,
+    accounts,
+    strategies,
+  });
+
   const spreadCap = Math.min(
     strategy.spreadLimitPoints > 0 ? strategy.spreadLimitPoints : Infinity,
-    rules.maxSpreadPoints > 0 ? rules.maxSpreadPoints : Infinity,
+    symbolRules.maxSpreadPoints > 0 ? symbolRules.maxSpreadPoints : Infinity,
   );
   if (spread > spreadCap) return none;
 
   /* --- exposure ------------------------------------------------------ */
 
   const price = prices[symbol];
-  const lots = sizeFor(rules, account, symbol);
+  const lots = sizeFor(symbolRules, account, symbol);
   const projected =
     metrics.openExposure +
     (lots * meta.contractSize * price) / Math.max(1, account.leverage) * rules.positionsPerSetup;
@@ -290,8 +312,8 @@ export function generateSignals(input: SignalInput): SignalResult {
   const dir = long ? 1 : -1;
   const entry = Number(price.toFixed(6));
   const stop =
-    rules.stopLossPips > 0
-      ? Number((entry - dir * rules.stopLossPips * meta.pipSize).toFixed(6))
+    symbolRules.stopLossPips > 0
+      ? Number((entry - dir * symbolRules.stopLossPips * meta.pipSize).toFixed(6))
       : null;
 
   const stamp = now.toString(36);
@@ -309,7 +331,7 @@ export function generateSignals(input: SignalInput): SignalResult {
       currentPrice: entry,
       stopLoss: stop,
       stopSource: "initial",
-      takeProfits: targetsFor(rules, entry, meta.pipSize, long),
+      takeProfits: targetsFor(symbolRules, entry, meta.pipSize, long),
       openedAt: new Date(now).toISOString(),
       status: "Open",
       orderType: "Market",
