@@ -63,17 +63,30 @@ export interface SimInput {
   now: number;
 }
 
-/** Pips of favourable movement, negative when the position is losing. */
+/**
+ * Pips of favourable movement, negative when the position is losing.
+ *
+ * Rounded, and the rounding is load-bearing. A price subtraction in binary
+ * floating point does not land where the decimal arithmetic says it should:
+ * (1.1035 - 1.1) / 0.0001 is 34.999999999998366, not 35. Compared raw against
+ * a 35-pip trailing trigger that is false, so a trail configured to start at
+ * 35 pips did not start at 35 pips - while a break-even at 20 did, because
+ * (1.102 - 1.1) / 0.0001 happens to land at 20.000000000000018 instead. Same
+ * comparison, opposite luck, and no way for an operator to tell which of their
+ * thresholds behaves which way.
+ *
+ * Six decimal places of a pip is far finer than any venue quotes and well
+ * inside the noise, so it changes nothing real and makes a threshold mean the
+ * number written on it. Found by the first run of engine.test.ts.
+ */
 function pipsMoved(p: SimulatedPosition, price: number): number {
   const dir = p.direction === "long" ? 1 : -1;
-  return ((price - p.entryPrice) / p.pipSize) * dir;
+  return Number(((((price - p.entryPrice) / p.pipSize) * dir)).toFixed(6));
 }
 
 /** Account-currency result of closing `lots` of this position at `price`. */
 function pnlFor(p: SimulatedPosition, price: number, lots: number): number {
-  const dir = p.direction === "long" ? 1 : -1;
-  const pips = ((price - p.entryPrice) / p.pipSize) * dir;
-  return Number((pips * p.pipValue * lots).toFixed(2));
+  return Number((pipsMoved(p, price) * p.pipValue * lots).toFixed(2));
 }
 
 /**
