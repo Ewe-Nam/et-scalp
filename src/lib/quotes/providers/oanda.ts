@@ -1,3 +1,4 @@
+import type { Candle } from "../../types";
 import { QuoteFeedError, type Quote } from "../types";
 
 /**
@@ -196,4 +197,85 @@ export async function fetchQuotes({
     });
   }
   return quotes;
+}
+
+/* ------------------------------------------------------------------ candles */
+
+/** The desk's timeframes in OANDA's granularity vocabulary. */
+const GRANULARITY: Readonly<Record<string, string>> = {
+  "1m": "M1",
+  "5m": "M5",
+  "15m": "M15",
+};
+
+export interface FetchCandlesArgs extends Credentials {
+  /** An OANDA instrument name, already resolved against this account. */
+  instrument: string;
+  /** One of the desk's timeframes. */
+  timeframe: string;
+  count: number;
+}
+
+/**
+ * Historical bars for one instrument.
+ *
+ * Mid prices, not bid or ask: the desk marks positions against the mid, and a
+ * chart drawn on a different side of the spread than the P&L beside it is a
+ * chart that disagrees with its own numbers.
+ *
+ * The forming bar is kept. OANDA flags it `complete: false` and it is the only
+ * part of the series that moves; dropping it would leave the chart a bar
+ * behind the price in the header, which is the sort of small disagreement an
+ * operator notices and cannot explain.
+ */
+export async function fetchCandles({
+  instrument,
+  timeframe,
+  count,
+  token,
+  accountId,
+  signal,
+}: FetchCandlesArgs): Promise<Candle[]> {
+  const granularity = GRANULARITY[timeframe];
+  if (!granularity) {
+    throw new QuoteFeedError("unsupported", `No OANDA granularity for timeframe ${timeframe}`);
+  }
+
+  const query = new URLSearchParams({
+    granularity,
+    count: String(count),
+    price: "M",
+  });
+  const body = (await call(
+    `/v3/accounts/${encodeURIComponent(accountId)}/instruments/${encodeURIComponent(instrument)}/candles?${query}`,
+    { token, signal },
+  )) as {
+    candles?: Array<{
+      time?: string;
+      volume?: number;
+      mid?: { o?: string; h?: string; l?: string; c?: string };
+    }>;
+  };
+
+  const candles: Candle[] = [];
+  for (const raw of body.candles ?? []) {
+    const mid = raw.mid;
+    if (!mid || raw.time === undefined) continue;
+
+    // Prices arrive as strings and the timestamp as fractional epoch seconds,
+    // because of the UNIX datetime header this provider sends.
+    const open = Number(mid.o);
+    const high = Number(mid.h);
+    const low = Number(mid.l);
+    const close = Number(mid.c);
+    const time = Number(raw.time) * 1000;
+    if (![open, high, low, close, time].every(Number.isFinite)) continue;
+
+    candles.push({ time, open, high, low, close, volume: raw.volume ?? 0 });
+  }
+
+  if (candles.length === 0) {
+    throw new QuoteFeedError("unavailable", `OANDA returned no candles for ${instrument}`);
+  }
+  return candles;
 }

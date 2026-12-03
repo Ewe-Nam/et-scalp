@@ -96,6 +96,10 @@ export const simulatedAdapter: ChartDataAdapter = {
 /**
  * Real bars from `/api/candles`, with the simulated series as the fallback.
  *
+ * Same feed as the prices the desk marks against, which is the point: when the
+ * chart and the P&L beside it come from two vendors they disagree, and the one
+ * that looks authoritative is the one drawn as a price history.
+ *
  * The invented entry and exit markers are NOT carried over onto a live series.
  * They are decoration — random anchors that make the placeholder look busy —
  * and drawing them over real prices would put fabricated trades on a chart a
@@ -103,8 +107,8 @@ export const simulatedAdapter: ChartDataAdapter = {
  * positions still render, through the overlay the panel passes separately.
  */
 export const liveAdapter: ChartDataAdapter = {
-  id: "twelvedata",
-  label: "Twelve Data",
+  id: "oanda",
+  label: "OANDA practice",
   async getSeries(query) {
     const { symbol, timeframe, limit = 140 } = query;
     const url = `/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${limit}`;
@@ -140,7 +144,7 @@ export const liveAdapter: ChartDataAdapter = {
       candles: body.candles,
       markers: [],
       source: "live",
-      sourceLabel: `Live ${body.vendorSymbol ?? symbol} bars from Twelve Data`,
+      sourceLabel: `Live ${body.vendorSymbol ?? symbol} bars from OANDA practice`,
       generatedAt: body.fetchedAt ?? Date.now(),
     };
   },

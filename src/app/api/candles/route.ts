@@ -2,19 +2,31 @@ import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
 import { getAuth } from "@/lib/auth";
 import { SYMBOL_BY_NAME } from "@/lib/mock/symbols";
+import {
+  cacheScope,
+  cachedInstruments,
+  instrumentsKey,
+  workerCache,
+} from "@/lib/quotes/instruments";
+import { fetchCandles } from "@/lib/quotes/providers/oanda";
+import { QuoteFeedError } from "@/lib/quotes/types";
 import type { Candle, Timeframe } from "@/lib/types";
-import { fetchCandles, PriceFeedError, vendorSymbolFor } from "@/lib/chart/providers/twelvedata";
 
 /**
- * Real OHLC bars for the chart.
+ * Real OHLC bars for the chart, from the same feed the desk marks against.
+ *
+ * It used to read Twelve Data, which was a second vendor for the same job and
+ * drifted from the first the moment OANDA went live: the chart drew gold from
+ * a modelled base of 2418 while every position, P&L and equity figure beside
+ * it was marked at the real 3750. A chart that disagrees with the numbers
+ * printed next to it is worse than no chart, because it looks like evidence.
  *
  * Three things this route exists to do, none of which a browser-side fetch
  * could:
  *
- *   1. Hold the vendor API key. A key shipped to the client is a published key.
- *   2. Require a session. The free vendor tier allows a few requests a minute,
- *      so an open proxy is a quota someone else can drain.
- *   3. Cache. Without it one operator switching symbols exhausts the day.
+ *   1. Hold the credentials. A token shipped to the client is a published one.
+ *   2. Require a session, so the feed is not an open proxy on someone's quota.
+ *   3. Cache, so several tabs on one symbol are one upstream request.
  *
  * It serves price data only. Nothing here places, or can place, an order.
  */
@@ -26,17 +38,17 @@ const DEFAULT_LIMIT = 140;
 const MAX_LIMIT = 400;
 
 /**
- * Every vendor request asks for this many bars, whatever the caller wanted.
+ * Every upstream request asks for this many bars, whatever the caller wanted.
  *
- * Twelve Data charges one credit per symbol regardless of `outputsize`, so a
- * bigger window is free, and it keeps `limit` out of the cache key: one cached
- * entry per symbol and timeframe now serves every window, instead of each
- * distinct `limit` forcing its own vendor call.
+ * It keeps `limit` out of the cache key. `limit` is caller-supplied, so
+ * including it would let a caller walk the range and miss the cache on every
+ * request, turning each one into an upstream call. The full window is cached
+ * once and sliced per request instead.
  */
 const FETCH_BARS = MAX_LIMIT;
 
 /**
- * Cache lifetime per timeframe — roughly half a bar, so the forming bar stays
+ * Cache lifetime per timeframe - roughly half a bar, so the forming bar stays
  * reasonably fresh without re-requesting on every render.
  */
 const CACHE_SECONDS: Record<Timeframe, number> = { "1m": 30, "5m": 90, "15m": 240 };
@@ -65,8 +77,26 @@ function isTimeframe(value: string | null): value is Timeframe {
   return value !== null && (TIMEFRAMES as readonly string[]).includes(value);
 }
 
+/** QuoteFeedError kinds in the vocabulary the chart's fallback understands. */
+function fallbackFor(kind: QuoteFeedError["kind"]): { reason: string; status: number } {
+  switch (kind) {
+    case "unauthorized":
+      return { reason: "unauthorized", status: 502 };
+    case "rate-limited":
+      return { reason: "rate-limited", status: 429 };
+    case "unsupported":
+      return { reason: "symbol-unsupported", status: 501 };
+    case "not-configured":
+      return { reason: "not-configured", status: 503 };
+    // "misconfigured" has no distinct chart state. It is logged in full below;
+    // the operator sees the chart fall back rather than a wrong price.
+    default:
+      return { reason: "unavailable", status: 503 };
+  }
+}
+
 export async function GET(request: Request) {
-  // Access control first, before any work that costs quota.
+  // Access control first, before any work that costs an upstream request.
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) {
     return json({ error: "unauthenticated" }, 401);
@@ -78,7 +108,7 @@ export async function GET(request: Request) {
   const limitParam = Number(url.searchParams.get("limit") ?? DEFAULT_LIMIT);
 
   // Allowlisted against the desk's own symbol table, so the query string
-  // cannot steer an outbound request at an arbitrary vendor ticker.
+  // cannot steer an outbound request at an arbitrary instrument name.
   if (!Object.hasOwn(SYMBOL_BY_NAME, symbol)) {
     return json({ error: "unknown-symbol", symbol }, 400);
   }
@@ -90,38 +120,17 @@ export async function GET(request: Request) {
     ? Math.min(MAX_LIMIT, Math.max(10, Math.trunc(limitParam)))
     : DEFAULT_LIMIT;
 
-  const apiKey = env.TWELVEDATA_API_KEY;
-  if (!apiKey) {
-    // Not an error state. No key configured simply means the desk stays on the
+  const token = env.OANDA_API_TOKEN;
+  const accountId = env.OANDA_ACCOUNT_ID;
+  if (!token || !accountId) {
+    // Not an error state. No credentials simply means the desk stays on the
     // simulated series, and the chart says so.
     return json({ error: "not-configured" }, 503);
   }
 
-  if (!vendorSymbolFor(symbol)) {
-    return json({ error: "symbol-unsupported", symbol }, 501);
-  }
-
+  const creds = { token, accountId, signal: request.signal };
+  const cache = workerCache();
   const cacheSeconds = CACHE_SECONDS[timeframe];
-  /**
-   * Keyed on symbol and timeframe only.
-   *
-   * `limit` is deliberately NOT part of the key. It is caller-supplied, so
-   * including it would let a caller walk the range and miss the cache on every
-   * request, turning each one into a vendor call and draining the day's quota.
-   * The full window is cached once and sliced per request instead.
-   *
-   * The key omits the API key and the operator too: the payload is public
-   * market data, identical for every operator, so a shared copy leaks nothing.
-   */
-  const cacheKey = new Request(
-    `https://candles.internal/${encodeURIComponent(symbol)}/${timeframe}`,
-    { method: "GET" },
-  );
-  // `caches.default` is the Workers cache. The DOM `CacheStorage` type wins in
-  // this project's `lib`, and it has no `default`, so the cast states what the
-  // runtime actually provides; the guard covers any build where it is absent.
-  const cacheStorage = caches as unknown as { default?: Cache } | undefined;
-  const cache = typeof caches !== "undefined" ? cacheStorage?.default : undefined;
 
   /** The most recent `limit` bars of a full window. */
   const windowed = (payload: CandlePayload) => ({
@@ -129,26 +138,44 @@ export async function GET(request: Request) {
     candles: payload.candles.slice(-limit),
   });
 
-  const cached = await cache?.match(cacheKey);
-  if (cached) {
-    const payload = (await cached.json().catch(() => null)) as CandlePayload | null;
-    if (payload?.candles) {
-      return json(windowed(payload), 200, cacheSeconds);
-    }
-  }
-
   try {
-    const { candles, vendorSymbol } = await fetchCandles({
-      canonicalSymbol: symbol,
+    const scope = await cacheScope(accountId);
+    const instruments = await cachedInstruments(cache, instrumentsKey(scope), creds);
+    const instrument = instruments[symbol];
+
+    // A symbol this account cannot trade is not an outage. An FCA account has
+    // no crypto derivatives, a US one has no CFDs at all, and the chart has a
+    // state for exactly this.
+    if (!instrument) {
+      return json({ error: "symbol-unsupported", symbol }, 501);
+    }
+
+    // Keyed on account scope, symbol and timeframe. The account belongs in the
+    // key for the same reason it belongs in the instrument key: a different
+    // division is a different product, not the same bars.
+    const cacheKey = new Request(
+      `https://candles.internal/oanda/${scope}/${encodeURIComponent(symbol)}/${timeframe}`,
+      { method: "GET" },
+    );
+
+    const cached = await cache?.match(cacheKey);
+    if (cached) {
+      const payload = (await cached.json().catch(() => null)) as CandlePayload | null;
+      if (payload?.candles) {
+        return json(windowed(payload), 200, cacheSeconds);
+      }
+    }
+
+    const candles = await fetchCandles({
+      ...creds,
+      instrument,
       timeframe,
-      limit: FETCH_BARS,
-      apiKey,
-      signal: request.signal,
+      count: FETCH_BARS,
     });
 
     const payload: CandlePayload = {
       symbol,
-      vendorSymbol,
+      vendorSymbol: instrument,
       timeframe,
       candles,
       fetchedAt: Date.now(),
@@ -163,13 +190,12 @@ export async function GET(request: Request) {
 
     return json(windowed(payload), 200, cacheSeconds);
   } catch (error) {
-    if (error instanceof PriceFeedError) {
-      const status =
-        error.kind === "rate-limited" ? 429 : error.kind === "unauthorized" ? 502 : 503;
-      // The vendor's message can name the key or the plan, so it is logged for
-      // the operator's own Worker tail but not returned in the body.
-      console.warn(`[candles] ${symbol} ${timeframe}: ${error.kind} — ${error.message}`);
-      return json({ error: error.kind }, status);
+    if (error instanceof QuoteFeedError) {
+      const { reason, status } = fallbackFor(error.kind);
+      // The upstream message can name the account, so it is logged for the
+      // operator's own Worker tail but never returned in the body.
+      console.warn(`[candles] ${symbol} ${timeframe}: ${error.kind} - ${error.message}`);
+      return json({ error: reason }, status);
     }
     console.error("[candles] unexpected failure", error);
     return json({ error: "unavailable" }, 503);
