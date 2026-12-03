@@ -6,10 +6,9 @@ import type { DeskAlert } from "@/lib/types";
 import type { Readiness } from "@/lib/risk/readiness";
 import type { ComplianceEvaluation } from "@/lib/types";
 import { useDesk } from "@/lib/store/useDesk";
-import { clockTime, money, pct, timeAgo } from "@/lib/format";
+import { money, pct, timeAgo } from "@/lib/format";
 import { Card } from "@/components/ui/Card";
 import { Badge, PaperBadge } from "@/components/ui/Badge";
-import { FeedBadge } from "@/components/shell/FeedBadge";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { InlineNote } from "@/components/ui/Misc";
@@ -22,7 +21,6 @@ export interface LiveStatusProps {
   accountStatus: string;
   symbol: string;
   strategyName: string | null;
-  lastHeartbeat: number;
   now: number;
   readiness: Readiness;
   alerts: DeskAlert[];
@@ -47,7 +45,6 @@ export function LiveStatusPanel(props: LiveStatusProps) {
     accountStatus,
     symbol,
     strategyName,
-    lastHeartbeat,
     now,
     readiness,
     alerts,
@@ -76,8 +73,6 @@ export function LiveStatusPanel(props: LiveStatusProps) {
   /** The panel stays compact while the desk is idle and nothing needs a decision. */
   const expanded = attention || botState === "Running" || openPositions > 0;
 
-  const ageSeconds = Math.max(0, Math.round((now - lastHeartbeat) / 1000));
-
   const summary = [
     botError ? "Bot error" : null,
     readiness.ready ? null : `${readiness.passed}/${readiness.total} passed`,
@@ -91,22 +86,13 @@ export function LiveStatusPanel(props: LiveStatusProps) {
     <>
       <Card className={cn("overflow-hidden", style.ring)}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 sm:px-5">
-          {/* 1 — mode, and what the prices on this panel actually are */}
+          {/* 1 — mode. What the prices are lives in the top bar, on every screen. */}
           <PaperBadge compact />
-          <FeedBadge compact />
 
-          {/* 2 — bot state and last update */}
-          <span className="flex items-center gap-2">
-            <span className={cn("flex items-center gap-1.5 text-[12px] font-semibold", style.text)}>
-              <span className={cn("h-1.5 w-1.5 rounded-full", style.dot)} aria-hidden />
-              {style.label}
-            </span>
-            <span
-              className="text-[11px] text-subtle"
-              title="Time since the desk last refreshed its prices"
-            >
-              {clockTime(new Date(lastHeartbeat).toISOString())}, {ageSeconds}s ago
-            </span>
+          {/* 2 — bot state */}
+          <span className={cn("flex items-center gap-1.5 text-[12px] font-semibold", style.text)}>
+            <span className={cn("h-1.5 w-1.5 rounded-full", style.dot)} aria-hidden />
+            {style.label}
           </span>
 
           {/* 3 — active context, plain text (the selector lives in the header and drawer) */}

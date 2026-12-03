@@ -7,7 +7,6 @@ import {
   useAccountAlerts,
   useAccountMetrics,
   useCompliance,
-  useActivity,
   useEffectiveRules,
   useReadiness,
   useSelectedAccount,
@@ -22,7 +21,6 @@ import { BotControls } from "@/components/bot/BotControls";
 import { LiveStatusPanel } from "@/components/bot/LiveStatusPanel";
 import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
 import { ChartPanel } from "@/components/chart/ChartPanel";
-import { ComplianceStatusCard } from "@/components/compliance/ComplianceStatusCard";
 
 export function LiveOverviewWorkspace() {
   const now = useNow();
@@ -32,11 +30,8 @@ export function LiveOverviewWorkspace() {
   const readiness = useReadiness(now);
   const alerts = useAccountAlerts(now);
   const symbol = useDesk((s) => s.selectedSymbol);
-  const lastHeartbeat = useDesk((s) => s.lastHeartbeat);
   const strategy = useDesk((s) => s.strategies.find((x) => x.id === s.activeStrategyId));
-  const providers = useDesk((s) => s.providers);
   const compliance = useCompliance(now);
-  const activity = useActivity(now);
 
   const [moreMetrics, setMoreMetrics] = useState(false);
 
@@ -54,7 +49,6 @@ export function LiveOverviewWorkspace() {
         accountStatus={account?.status ?? "Disconnected"}
         symbol={symbol}
         strategyName={strategy?.name ?? null}
-        lastHeartbeat={lastHeartbeat}
         now={now}
         readiness={readiness}
         alerts={alerts}
@@ -197,15 +191,6 @@ export function LiveOverviewWorkspace() {
       </section>
 
       <ChartPanel />
-
-      {account ? (
-        <ComplianceStatusCard
-          account={account}
-          evaluation={compliance}
-          providers={providers}
-          activity={activity}
-        />
-      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <PreflightChecklist readiness={readiness} />

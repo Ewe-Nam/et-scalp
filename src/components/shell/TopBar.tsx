@@ -1,12 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { cn } from "@/lib/cn";
 import { useDesk } from "@/lib/store/useDesk";
-import { useNow } from "@/lib/store/clock";
-import { clockTime } from "@/lib/format";
 import { IconButton } from "@/components/ui/Button";
 import { AccountSelector } from "./AccountSelector";
+import { FeedBadge } from "./FeedBadge";
 import { OperatorChip } from "@/components/auth/OperatorChip";
 import { MenuIcon, MoonIcon, PanelIcon, SunIcon } from "./Icons";
 
@@ -23,9 +21,6 @@ export function TopBar({
   const setTheme = useDesk((s) => s.setTheme);
   const rightPanelOpen = useDesk((s) => s.rightPanelOpen);
   const toggleRightPanel = useDesk((s) => s.toggleRightPanel);
-  const lastHeartbeat = useDesk((s) => s.lastHeartbeat);
-  const now = useNow();
-  const ageSeconds = Math.max(0, Math.round((now - lastHeartbeat) / 1000));
 
   return (
     <header className="sticky top-8 z-20 flex h-14 items-center gap-3 border-b border-line bg-bg/85 px-4 backdrop-blur-md sm:px-5">
@@ -56,19 +51,7 @@ export function TopBar({
       </div>
 
       <div className="flex flex-1 justify-end items-center gap-2 md:flex-none">
-        <span
-          className="hidden items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2 py-1 text-[10.5px] text-muted lg:flex"
-          title="Time since the last simulated data refresh"
-        >
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              ageSeconds < 10 ? "bg-long heartbeat" : ageSeconds < 60 ? "bg-warn" : "bg-short",
-            )}
-          />
-          <span className="tabular">{clockTime(new Date(lastHeartbeat).toISOString())}</span>
-          <span className="text-subtle">{ageSeconds}s ago</span>
-        </span>
+        <FeedBadge />
 
         <IconButton
           label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
