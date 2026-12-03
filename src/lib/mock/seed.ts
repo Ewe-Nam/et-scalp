@@ -262,7 +262,17 @@ export const SEED_STRATEGIES: StrategyProfile[] = [
     preset: "Balanced",
     kind: "momentum-pullback",
     accountIds: ["acc-fbs-01", "acc-icm-01"],
-    symbols: ["XAUUSD", "EURUSD"],
+    // Gold only, which is what the name always said.
+    //
+    // EURUSD used to sit here too, and the two symbols were competing for the
+    // same three setup slots on a coin flip. They do not release those slots at
+    // the same rate: gold's stop is 45 pips of 0.1, about $4.50, which it
+    // covers in minutes, while EURUSD inherits a 35-pip stop of 0.0001 that it
+    // can sit inside for the full 45-minute holding cap. So EURUSD took slots
+    // and kept them, gold took slots and gave them straight back, and the desk
+    // silently filled with EURUSD until no gold entry could open at all.
+    // EURUSD loses nothing by leaving: FX Mean Reversion already trades it.
+    symbols: ["XAUUSD"],
     direction: "both",
     timeframe: "5m",
     sessions: ["London", "New York"],
