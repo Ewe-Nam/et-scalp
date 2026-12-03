@@ -153,7 +153,7 @@ export default function JournalPage() {
     <div className="pb-4">
       <PageHeader
         title="Journal"
-        description="An append-only record of what the bot did and why. Entries are never edited or deleted — corrections appear as new events."
+        description="An append-only record of what the bot did and why. Corrections appear as new events, never as edits."
         meta={
           <>
             <Badge tone="paper">Simulated activity</Badge>

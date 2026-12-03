@@ -147,7 +147,7 @@ export default function HistoryPage() {
     <div className="pb-4">
       <PageHeader
         title="History"
-        description="Closed simulated trades, daily results and the equity picture behind them. Export is available for the mock data shown."
+        description="Closed trades, daily results and the equity picture behind them. The table exports as CSV."
         meta={
           <>
             <Badge tone="paper">Simulated results</Badge>

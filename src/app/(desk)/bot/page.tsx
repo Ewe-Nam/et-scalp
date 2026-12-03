@@ -21,7 +21,7 @@ export default function BotPage() {
     <div className="pb-4">
       <PageHeader
         title="Bot"
-        description="Configure the signal engine, set every position and risk limit, then run the bot against simulated price action. Paper mode, bot state and readiness live in the Live Overview status panel."
+        description="Everything the bot decides with, and the controls to run it."
       />
 
       <div

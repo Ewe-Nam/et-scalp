@@ -38,7 +38,7 @@ const MODE_COPY: Record<Mode, { badge: string; tone: "short" | "warn" | "long" |
   ready: {
     badge: "Ready",
     tone: "long",
-    line: "Every readiness row passes. Starting runs the simulation only — no order is sent to a broker.",
+    line: "Every readiness row passes.",
   },
   running: {
     badge: "Running",
@@ -93,7 +93,7 @@ export function BotControls({
     <Card>
       <CardHeader
         title="Bot control"
-        subtitle="Every action below affects the simulation only. No order is sent to a broker."
+        subtitle="Start, pause and stop the simulation loop for this account."
         actions={
           <Badge tone={copy.tone} dot>
             {copy.badge}

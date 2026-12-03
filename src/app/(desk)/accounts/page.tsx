@@ -50,7 +50,7 @@ export default function AccountsPage() {
     <div className="pb-4">
       <PageHeader
         title="Accounts"
-        description="Broker connections used by the desk. All balances, equity and connection states on this page are simulated — no live account is reachable from this release."
+        description="Broker connections the desk trades through, with their limits, platform details and compliance state."
         meta={
           <>
             <Badge tone="paper">All accounts simulated</Badge>

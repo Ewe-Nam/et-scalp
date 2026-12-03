@@ -109,7 +109,7 @@ export default function TradesPage() {
     <div className="pb-4">
       <PageHeader
         title="Trades"
-        description="Open and pending simulated orders across your accounts. Closing or modifying here affects the simulation only."
+        description="Open and pending orders across your accounts. Stops and targets can be moved from here."
         meta={
           <>
             <Badge tone="paper">Simulated orders</Badge>

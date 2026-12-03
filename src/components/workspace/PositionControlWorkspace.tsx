@@ -752,12 +752,7 @@ export function PositionControlWorkspace() {
                   {liveIssues.filter((i) => i.severity === "error").length} blocking issue(s). The
                   pre-flight checklist will fail until they are fixed.
                 </InlineNote>
-              ) : (
-                <InlineNote tone="paper">
-                  These limits are enforced against simulated orders only. No order reaches a broker
-                  in this release.
-                </InlineNote>
-              )}
+              ) : null}
             </CardBody>
           </Card>
         </div>

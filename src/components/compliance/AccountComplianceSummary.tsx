@@ -54,8 +54,8 @@ export function AccountComplianceSummary() {
             </div>
           ) : (
             <InlineNote tone="paper">
-              No rule currently conflicts with the limits configured here, based on your own
-              settings. Verify current provider rules before relying on that.
+              No rule currently conflicts with the limits configured here. Verify current
+              provider rules before relying on that.
             </InlineNote>
           )}
         </CardBody>
