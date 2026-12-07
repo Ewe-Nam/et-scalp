@@ -88,6 +88,38 @@ export interface NumberFieldProps
  * while losing the browser's own parsing, which is the part that was wrong.
  * Blur tidies what is left behind, so "1." settles as "1".
  */
+/**
+ * Whether the prop should replace what is in the box, and with what.
+ *
+ * Pulled out of the component so it can be tested, because getting it wrong
+ * does not produce a wrong number — it takes the whole page down. An empty box
+ * is NaN, `NaN !== NaN` is always true, and the comparison below runs during
+ * render and sets state when it finds a difference. React does not apply its
+ * `Object.is` bail-out to a render-phase update, so "always different" meant a
+ * render loop, and React aborts at 25 with "Too many re-renders" — which this
+ * app has no error boundary for, so the page died the moment anyone cleared a
+ * number field to type a new figure into it.
+ *
+ * `Object.is` rather than `!==` is the whole fix: it calls NaN equal to NaN,
+ * so an empty box agrees with itself and the loop never starts.
+ */
+export function syncFieldText(
+  value: number,
+  lastProp: number,
+  text: string,
+): { adopt: boolean; text: string } {
+  if (Object.is(value, lastProp)) return { adopt: false, text };
+
+  // The prop wins whenever it says something the text does not already say —
+  // a preset applied, a draft reset, a value clamped by the parent. Comparing
+  // the parsed text rather than the strings is what keeps "1." and "1.0"
+  // alive while they are still being typed, and what stops this undoing the
+  // keystroke that caused the prop to change in the first place.
+  const parsed = text.trim() === "" ? NaN : Number(text);
+  const agrees = Number.isNaN(parsed) ? !Number.isFinite(value) : parsed === value;
+  return { adopt: true, text: agrees ? text : Number.isFinite(value) ? String(value) : "" };
+}
+
 export function NumberField({
   label,
   value,
@@ -111,16 +143,10 @@ export function NumberField({
   const [text, setText] = useState(() => asText(value));
   const [lastProp, setLastProp] = useState(value);
 
-  // The prop wins whenever it says something the text does not already say -
-  // a preset applied, a draft reset, a value clamped by the parent. Comparing
-  // the parsed text rather than the strings is what keeps "1." and "1.0"
-  // alive while they are still being typed, and what stops this undoing the
-  // keystroke that caused the prop to change in the first place.
-  if (value !== lastProp) {
+  const sync = syncFieldText(value, lastProp, text);
+  if (sync.adopt) {
     setLastProp(value);
-    const parsed = asNumber(text);
-    const agrees = Number.isNaN(parsed) ? !Number.isFinite(value) : parsed === value;
-    if (!agrees) setText(asText(value));
+    if (sync.text !== text) setText(sync.text);
   }
 
   const invalid =
