@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { cn } from "@/lib/cn";
 import type {
   Direction,
@@ -44,6 +45,26 @@ const KIND_BLURB: Record<StrategyKind, { summary: string; detail: string }> = {
 };
 
 const SESSIONS: SessionName[] = ["Sydney", "Tokyo", "London", "New York"];
+
+/**
+ * The narrowest spread limit that still lets these symbols trade.
+ *
+ * The presets below are written in FX-shaped numbers - 14 points, 28 points -
+ * which is right for EURUSD and nonsense for gold, and the preset does not
+ * know which the profile trades. Applied flatly to a gold profile, Balanced
+ * caps the spread at 28 against a market quoting 40-46, so every signal is
+ * generated and then thrown away. The operator sees a strategy that produces
+ * nothing and no reason given.
+ *
+ * So a preset sets its own number or this floor, whichever is wider. The
+ * margin over the typical spread leaves room for ordinary widening without
+ * waving through a genuinely bad market. For FX the floor lands below the
+ * preset and nothing changes; for gold and the indices it takes over.
+ */
+function spreadFloorFor(symbols: string[]): number {
+  const widest = symbols.reduce((w, s) => Math.max(w, symbolMeta(s).typicalSpreadPoints), 0);
+  return Math.round(widest * 1.25);
+}
 
 const PRESETS: Record<Exclude<ProfilePreset, "Custom">, Partial<StrategyProfile>> = {
   Conservative: {
@@ -107,23 +128,42 @@ export function StrategyWorkspace() {
   const strategy = strategies.find((s) => s.id === activeId);
 
   if (!strategy) {
+    // A profile binds to accounts by id, and the entry gate only considers an
+    // account the profile names. Created before there is an account to name,
+    // it binds to nothing and can never trade - silently, since a profile with
+    // an empty account list looks no different from a configured one. So the
+    // order is stated rather than left to be discovered.
+    const noAccounts = accounts.length === 0;
     return (
       <Card>
         <CardBody>
           <p className="text-[12.5px] text-muted">
-            No strategy profile selected.{" "}
-            <button
-              type="button"
-              className="font-medium text-accent hover:underline"
-              onClick={() => {
-                const created = blankProfile(accounts[0]?.id);
-                upsertStrategy(created);
-                setActiveStrategy(created.id);
-              }}
-            >
-              Create one
-            </button>
-            .
+            {noAccounts ? (
+              <>
+                No accounts yet. A strategy trades on the accounts it names, so add
+                a simulated account on the{" "}
+                <Link href="/accounts" className="font-medium text-accent hover:underline">
+                  Accounts page
+                </Link>{" "}
+                first, then create a profile here.
+              </>
+            ) : (
+              <>
+                No strategy profile selected.{" "}
+                <button
+                  type="button"
+                  className="font-medium text-accent hover:underline"
+                  onClick={() => {
+                    const created = blankProfile(accounts[0]?.id);
+                    upsertStrategy(created);
+                    setActiveStrategy(created.id);
+                  }}
+                >
+                  Create one
+                </button>
+                .
+              </>
+            )}
           </p>
         </CardBody>
       </Card>
@@ -143,7 +183,20 @@ export function StrategyWorkspace() {
       patch({ preset: "Custom" }, false);
       return;
     }
-    patch({ ...PRESETS[preset], preset }, false);
+    const base = PRESETS[preset];
+    patch(
+      {
+        ...base,
+        // The preset's own figure, unless the symbols this profile trades
+        // need a wider one. See spreadFloorFor.
+        spreadLimitPoints: Math.max(
+          base.spreadLimitPoints ?? 0,
+          spreadFloorFor(strategy.symbols),
+        ),
+        preset,
+      },
+      false,
+    );
     logEvent(
       "config.changed",
       "info",
@@ -587,7 +640,14 @@ function blankProfile(accountId?: string): StrategyProfile {
     customWindow: { enabled: false, start: "08:00", end: "17:00" },
     trendFilter: true,
     volatilityFilter: true,
-    spreadLimitPoints: 28,
+    // Set from the symbol this profile ships trading, not from a flat number.
+    // A new profile trades gold, and gold does not quote at the Balanced
+    // preset's 28: it runs 40-46 on a live feed. Left at 28 the profile would
+    // reject every entry it generated and read as a bot that never trades -
+    // exactly how the seeded gold strategy behaved until its spread tier was
+    // raised. A profile that cannot trade its own default symbol is not a
+    // starting point.
+    spreadLimitPoints: spreadFloorFor(["XAUUSD"]),
     cooldownSeconds: 240,
     newsBlackout: true,
     entrySensitivity: 5,

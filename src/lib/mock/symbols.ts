@@ -7,7 +7,13 @@ export const SYMBOLS: SymbolMeta[] = [
     display: "Gold / USD",
     pipSize: 0.1,
     digits: 2,
-    typicalSpreadPoints: 24,
+    // 44, measured against a live OANDA practice feed, where gold sits around
+    // 40 points and reaches 46. It read 24 - a modelled figure from before
+    // there was a feed to check it against - which made gold look like a
+    // tighter instrument than it is everywhere this table is consulted: the
+    // simulated spread when no feed is reachable, and the spread floor a
+    // strategy preset is held to.
+    typicalSpreadPoints: 44,
     basePrice: 2418.6,
     category: "Metals",
   },
