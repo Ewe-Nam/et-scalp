@@ -1,0 +1,384 @@
+import { describe, expect, it } from "vitest";
+import { advance, applyCommand, seedDeskData } from "./reduce";
+import type { DeskData } from "./types";
+import type {
+  BrokerAccount,
+  ComplianceRule,
+  RiskRuleSet,
+  SimulatedPosition,
+  StrategyProfile,
+} from "../types";
+
+/**
+ * The desk, away from the browser.
+ *
+ * These reducers used to be the bodies of zustand actions, which meant the
+ * only way to exercise them was to mount a store. They are plain functions
+ * now, and the reason that matters is not tidiness: the same functions run
+ * inside the Durable Object with no page attached, so what is tested here is
+ * what the bot actually does when nobody is watching.
+ *
+ * The engine and the signal generator have their own suites. What is pinned
+ * here is the layer above them — which commands change what, and that the
+ * loop reads its instructions from the desk rather than from a screen.
+ */
+
+const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
+
+/** Always passes the symbol pick and the entry roll. */
+const ALWAYS = () => 0;
+/** Never passes the entry roll, and leaves the price walk flat-ish. */
+const NEVER = () => 1;
+
+const RULES: RiskRuleSet = {
+  ...seedDeskData().defaults,
+  sizingMode: "fixed-lot",
+  baseLotSize: 0.5,
+  positionsPerSetup: 1,
+  partials: [],
+  breakEven: { enabled: false, triggerPips: 0, offsetPips: 0 },
+  trailing: { enabled: false, startPips: 0, distancePips: 0 },
+  maxAccountExposurePct: 0,
+  maxHoldingMinutes: 0,
+  dailyLossLimit: 0,
+  maxDrawdownPct: 0,
+  maxConsecutiveLosses: 0,
+  maxSpreadPoints: 0,
+  maxSlippagePoints: 0,
+  minHoldingSeconds: 0,
+  maxTradesPerHour: 0,
+  maxOrdersPerMinute: 0,
+  maxConcurrentExposurePct: 0,
+};
+
+const ACCOUNT: BrokerAccount = {
+  id: "acc-1",
+  kind: "broker",
+  providerId: null,
+  broker: "Test Broker",
+  platform: "MT5",
+  label: "Test Account",
+  mode: "Paper",
+  status: "Connected",
+  server: "test-server",
+  accountId: "0000",
+  currency: "USD",
+  balance: 10_000,
+  equity: 10_000,
+  freeMargin: 10_000,
+  leverage: 500,
+  symbolMap: [],
+  enabled: true,
+  automationEnabled: true,
+  lastUpdate: new Date(NOW).toISOString(),
+};
+
+const STRATEGY: StrategyProfile = {
+  id: "str-1",
+  name: "Test Strategy",
+  preset: "Balanced",
+  kind: "momentum-pullback",
+  accountIds: ["acc-1"],
+  symbols: ["XAUUSD"],
+  direction: "both",
+  timeframe: "5m",
+  sessions: ["London"],
+  customWindow: { enabled: false, start: "08:00", end: "17:00" },
+  trendFilter: true,
+  volatilityFilter: true,
+  spreadLimitPoints: 0,
+  cooldownSeconds: 0,
+  newsBlackout: false,
+  entrySensitivity: 10,
+  updatedAt: new Date(NOW).toISOString(),
+};
+
+const POSITION: SimulatedPosition = {
+  id: "pos-1",
+  ticket: "T-1",
+  accountId: "acc-1",
+  strategyId: "str-1",
+  symbol: "XAUUSD",
+  direction: "long",
+  lots: 0.5,
+  initialLots: 0.5,
+  entryPrice: 3750,
+  currentPrice: 3760,
+  stopLoss: 3740,
+  takeProfits: [],
+  pipSize: 0.1,
+  pipValue: 1,
+  openedAt: new Date(NOW - 60_000).toISOString(),
+  status: "Open",
+  orderType: "Market",
+  spreadPoints: 20,
+  slippagePoints: 0,
+  markedToMarket: false,
+};
+
+/** A desk with one account, one strategy and whatever else a case needs. */
+function desk(over: Partial<DeskData> = {}): DeskData {
+  return {
+    ...seedDeskData(),
+    accounts: [ACCOUNT],
+    strategies: [STRATEGY],
+    defaults: RULES,
+    activeStrategyId: STRATEGY.id,
+    selectedAccountId: ACCOUNT.id,
+    ...over,
+  };
+}
+
+/** The desk with its prices coming from a feed rather than modelled. */
+function live(data: DeskData, prices: Record<string, number>): DeskData {
+  return {
+    ...data,
+    feed: {
+      status: "live",
+      source: "test",
+      fetchedAt: NOW,
+      unsupported: [],
+      quotes: Object.fromEntries(
+        Object.entries(prices).map(([symbol, mid]) => [
+          symbol,
+          {
+            symbol,
+            instrument: symbol,
+            bid: mid,
+            ask: mid,
+            mid,
+            spread: 0,
+            quotedAt: NOW,
+            tradeable: true,
+          },
+        ]),
+      ),
+      failure: null,
+    },
+  };
+}
+
+describe("a new desk", () => {
+  it("ships no accounts, no strategies and no trades", () => {
+    const data = seedDeskData();
+    expect(data.accounts).toHaveLength(0);
+    expect(data.strategies).toHaveLength(0);
+    expect(data.positions).toHaveLength(0);
+    expect(data.closedTrades).toHaveLength(0);
+  });
+
+  it("starts paused", () => {
+    expect(seedDeskData().botState).toBe("Paused");
+  });
+});
+
+describe("the loop with nobody watching", () => {
+  it("trades the strategy and account the desk holds, not a page's selection", () => {
+    const data = live(desk({ botState: "Running" }), { XAUUSD: 3750 });
+    const { data: next } = advance(data, NOW, ALWAYS);
+    expect(next.positions.length).toBeGreaterThan(0);
+    expect(next.positions[0]?.accountId).toBe(ACCOUNT.id);
+    expect(next.positions[0]?.strategyId).toBe(STRATEGY.id);
+  });
+
+  it("opens nothing when the desk has no strategy selected", () => {
+    const data = live(desk({ botState: "Running", activeStrategyId: "" }), { XAUUSD: 3750 });
+    expect(advance(data, NOW, ALWAYS).data.positions).toHaveLength(0);
+  });
+
+  it("opens nothing while paused", () => {
+    const data = live(desk(), { XAUUSD: 3750 });
+    expect(advance(data, NOW, ALWAYS).data.positions).toHaveLength(0);
+  });
+
+  it("does nothing at all on a stale feed", () => {
+    const data = {
+      ...desk({ botState: "Running", positions: [POSITION] }),
+      feed: { ...seedDeskData().feed, status: "stale" as const },
+    };
+    const { data: next, events } = advance(data, NOW, ALWAYS);
+    expect(next.positions).toEqual([POSITION]);
+    expect(next.closedTrades).toHaveLength(0);
+    expect(events).toHaveLength(0);
+  });
+
+  it("walks its own prices when no feed is configured", () => {
+    const data = desk();
+    const { data: next } = advance(data, NOW, () => 0.9);
+    expect(next.simPrices.XAUUSD).not.toBe(data.simPrices.XAUUSD);
+  });
+
+  it("moves the heartbeat even when nothing happened", () => {
+    const { data: next } = advance(desk(), NOW, NEVER);
+    expect(next.lastHeartbeat).toBe(NOW);
+  });
+});
+
+describe("accounts", () => {
+  it("takes its positions, overrides and selection with it when removed", () => {
+    const data = desk({
+      positions: [POSITION],
+      overrides: { "account:acc-1": { stopLossPips: 10 } },
+    });
+    const { data: next } = applyCommand(data, { type: "removeAccount", id: "acc-1" });
+    expect(next.accounts).toHaveLength(0);
+    expect(next.positions).toHaveLength(0);
+    expect(next.overrides["account:acc-1"]).toBeUndefined();
+    expect(next.selectedAccountId).toBe("");
+  });
+
+  it("leaves another account's positions alone", () => {
+    const other = { ...POSITION, id: "pos-2", accountId: "acc-2" };
+    const data = desk({ positions: [POSITION, other] });
+    const { data: next } = applyCommand(data, { type: "removeAccount", id: "acc-1" });
+    expect(next.positions).toEqual([other]);
+  });
+});
+
+describe("the locked paper-trading rule", () => {
+  const locked = (): ComplianceRule[] =>
+    seedDeskData().rules.filter((r) => r.locked);
+
+  it("ships locked", () => {
+    expect(locked().length).toBeGreaterThan(0);
+  });
+
+  it("cannot be switched off, even by a command sent by hand", () => {
+    const rule = locked()[0]!;
+    const { data } = applyCommand(seedDeskData(), {
+      type: "toggleRule",
+      id: rule.id,
+      enabled: false,
+    });
+    expect(data.rules.find((r) => r.id === rule.id)?.enabled).toBe(rule.enabled);
+  });
+
+  it("cannot be edited", () => {
+    const rule = locked()[0]!;
+    const { data } = applyCommand(seedDeskData(), {
+      type: "setRuleValue",
+      id: rule.id,
+      patch: { name: "Something else" },
+    });
+    expect(data.rules.find((r) => r.id === rule.id)?.name).toBe(rule.name);
+  });
+
+  it("cannot be removed", () => {
+    const rule = locked()[0]!;
+    const { data } = applyCommand(seedDeskData(), { type: "removeRule", id: rule.id });
+    expect(data.rules.some((r) => r.id === rule.id)).toBe(true);
+  });
+});
+
+describe("closing by hand", () => {
+  it("books the trade at the current price and journals it once", () => {
+    const data = desk({ positions: [POSITION] });
+    const { data: next, events } = applyCommand(data, { type: "closePosition", id: "pos-1" });
+    expect(next.positions).toHaveLength(0);
+    expect(next.closedTrades).toHaveLength(1);
+    expect(next.closedTrades[0]?.exitPrice).toBe(POSITION.currentPrice);
+    expect(next.closedTrades[0]?.exitReason).toBe("Manual close");
+    expect(events).toHaveLength(1);
+  });
+
+  it("closes one account's book without touching another's", () => {
+    const other = { ...POSITION, id: "pos-2", accountId: "acc-2" };
+    const data = desk({ positions: [POSITION, other] });
+    const { data: next } = applyCommand(data, {
+      type: "closeAllPositions",
+      accountId: "acc-1",
+    });
+    expect(next.positions).toEqual([other]);
+    expect(next.closedTrades).toHaveLength(1);
+  });
+
+  it("does nothing, and says nothing, on a flat book", () => {
+    const { data, events } = applyCommand(desk(), { type: "closeAllPositions" });
+    expect(data.positions).toHaveLength(0);
+    expect(events).toHaveLength(0);
+  });
+});
+
+describe("the bot switch", () => {
+  it("records every change in the journal", () => {
+    const { data, events } = applyCommand(desk(), { type: "setBotState", state: "Running" });
+    expect(data.botState).toBe("Running");
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("bot.start");
+    expect(events[0]?.details?.realExecution).toBe(false);
+  });
+});
+
+describe("resetting the desk", () => {
+  it("clears the book and the accounts", () => {
+    const data = desk({ positions: [POSITION], botState: "Running" });
+    const { data: next } = applyCommand(data, { type: "resetDesk" });
+    expect(next.positions).toHaveLength(0);
+    expect(next.accounts).toHaveLength(0);
+    expect(next.botState).toBe("Paused");
+  });
+});
+
+describe("compliance breaches", () => {
+  const breach = {
+    ruleKey: "daily-loss-cap" as const,
+    name: "Daily loss",
+    detail: "over the limit",
+    blocking: true,
+  };
+  const context = {
+    accountLabel: "Test Account",
+    status: "Review Required" as const,
+    providerId: null,
+    phase: null,
+  };
+
+  it("journals a breach the first time it appears", () => {
+    const { data, events } = applyCommand(desk(), {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [breach],
+      context,
+    });
+    expect(events).toHaveLength(1);
+    expect(data.loggedBreaches).toContain("acc-1:daily-loss-cap");
+  });
+
+  it("stays silent while the same breach persists", () => {
+    const first = applyCommand(desk(), {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [breach],
+      context,
+    });
+    const second = applyCommand(first.data, {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [breach],
+      context,
+    });
+    expect(second.events).toHaveLength(0);
+  });
+
+  it("logs it again after it clears and comes back", () => {
+    const first = applyCommand(desk(), {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [breach],
+      context,
+    });
+    const cleared = applyCommand(first.data, {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [],
+      context,
+    });
+    const again = applyCommand(cleared.data, {
+      type: "syncComplianceBreaches",
+      accountId: "acc-1",
+      active: [breach],
+      context,
+    });
+    expect(again.events).toHaveLength(1);
+  });
+});

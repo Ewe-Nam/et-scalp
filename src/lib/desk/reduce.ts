@@ -1,0 +1,727 @@
+import type {
+  BrokerAccount,
+  ClosedTrade,
+  JournalEvent,
+  JournalEventType,
+  Severity,
+  SimulatedPosition,
+} from "../types";
+import type { FeedStatus, QuoteFailureKind, QuoteSnapshot } from "../quotes/types";
+import {
+  DEFAULT_RULES,
+  SEED_ACCOUNTS,
+  SEED_NOW_MS,
+  SEED_OVERRIDES,
+  SEED_STRATEGIES,
+} from "../mock/seed";
+import { SYMBOLS } from "../mock/symbols";
+import { SEED_PROVIDERS } from "../compliance/providers";
+import { SEED_RULES } from "../compliance/rules";
+import { resolveRules, scopeKey } from "../risk/resolve";
+import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
+import { generateSignals } from "../sim/signals";
+import type { CommandResult, DeskCommand, DeskData, FeedState } from "./types";
+
+/**
+ * The desk's rules, written once and run in two places.
+ *
+ * Every function here is pure: state in, state out, no clock of its own and no
+ * storage. The Durable Object calls them to move the real desk forward; the
+ * browser calls the same ones to show the result of a click before the round
+ * trip lands. That symmetry is the point — the previous design had the logic
+ * inside a zustand store, which meant the only way to run it on a server was
+ * to write it a second time.
+ *
+ * `now` is always passed in rather than read, which is also what makes the
+ * whole thing testable without faking a clock.
+ */
+
+export const INITIAL_FEED: FeedState = {
+  status: "simulated",
+  source: null,
+  fetchedAt: null,
+  unsupported: [],
+  quotes: {},
+  failure: null,
+};
+
+/** How old a quote may be before the desk stops calling the feed live. */
+export const FEED_STALE_MS = 20_000;
+
+/** The journal keeps this many events. Older ones fall off the end. */
+export const JOURNAL_LIMIT = 400;
+
+let idCounter = 0;
+
+export function newId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idCounter}`;
+}
+
+export function makeEvent(
+  type: JournalEventType,
+  severity: Severity,
+  message: string,
+  details: JournalEvent["details"],
+  accountId: string | null,
+  symbol: string | null,
+  compliance?: JournalEvent["compliance"],
+): JournalEvent {
+  return {
+    id: newId("jr"),
+    timestamp: new Date().toISOString(),
+    accountId,
+    symbol,
+    type,
+    severity,
+    message,
+    details,
+    compliance,
+  };
+}
+
+/**
+ * The desk a new operator gets: the default risk rule set, the compliance
+ * rules, and nothing invented. No accounts, no strategies, no trades.
+ */
+export function seedDeskData(): DeskData {
+  return {
+    accounts: [...SEED_ACCOUNTS],
+    strategies: [...SEED_STRATEGIES],
+    defaults: DEFAULT_RULES,
+    overrides: SEED_OVERRIDES,
+    positions: [],
+    closedTrades: [],
+    alerts: [],
+    rules: SEED_RULES,
+    providers: SEED_PROVIDERS,
+    botState: "Paused",
+    // Empty string is this state's "nothing selected", the same value
+    // removeAccount falls back to when the last account goes. The desk ships
+    // with no accounts and no strategies, so that is where it starts.
+    activeStrategyId: SEED_STRATEGIES[0]?.id ?? "",
+    selectedAccountId: SEED_ACCOUNTS[0]?.id ?? "",
+    simPrices: Object.fromEntries(SYMBOLS.map((s) => [s.canonical, s.basePrice])),
+    lastHeartbeat: SEED_NOW_MS,
+    feed: INITIAL_FEED,
+    dataEpoch: SEED_NOW_MS,
+    loggedBreaches: [],
+  };
+}
+
+const none = (data: DeskData): CommandResult => ({ data, events: [] });
+
+/** Closes one position at its current price and returns the trade record. */
+function closeOut(p: SimulatedPosition, closedAt: string): ClosedTrade {
+  const dir = p.direction === "long" ? 1 : -1;
+  const pips = ((p.currentPrice - p.entryPrice) / p.pipSize) * dir;
+  return {
+    id: newId("ct"),
+    ticket: p.ticket,
+    accountId: p.accountId,
+    symbol: p.symbol,
+    direction: p.direction,
+    lots: p.lots,
+    entryPrice: p.entryPrice,
+    exitPrice: p.currentPrice,
+    openedAt: p.openedAt,
+    closedAt,
+    pnl: Number((pips * p.pipValue * p.lots).toFixed(2)),
+    rMultiple: Number((pips / 35).toFixed(2)),
+    strategyId: p.strategyId,
+    exitReason: "Manual close",
+  };
+}
+
+/**
+ * Applies one operator command.
+ *
+ * Commands that only move a selection or a preference are not here — those
+ * never left the browser. What is here is everything that changes what the bot
+ * would do if nobody were watching.
+ */
+export function applyCommand(data: DeskData, command: DeskCommand): CommandResult {
+  switch (command.type) {
+    case "upsertAccount": {
+      const { account } = command;
+      const exists = data.accounts.some((a) => a.id === account.id);
+      return none({
+        ...data,
+        accounts: exists
+          ? data.accounts.map((a) => (a.id === account.id ? account : a))
+          : [...data.accounts, account],
+      });
+    }
+
+    case "removeAccount": {
+      const overrides = { ...data.overrides };
+      delete overrides[scopeKey("account", command.id)];
+      const accounts = data.accounts.filter((a) => a.id !== command.id);
+      return none({
+        ...data,
+        accounts,
+        overrides,
+        positions: data.positions.filter((p) => p.accountId !== command.id),
+        alerts: data.alerts.filter((a) => a.accountId !== command.id),
+        // The bot cannot be left pointing at an account that no longer exists.
+        selectedAccountId:
+          data.selectedAccountId === command.id ? (accounts[0]?.id ?? "") : data.selectedAccountId,
+      });
+    }
+
+    case "toggleAccount":
+      return none({
+        ...data,
+        accounts: data.accounts.map((a) =>
+          a.id === command.id ? { ...a, enabled: command.enabled } : a,
+        ),
+      });
+
+    case "setAccountCompliance":
+      return none({
+        ...data,
+        accounts: data.accounts.map((a) =>
+          a.id === command.id ? { ...a, compliance: command.compliance } : a,
+        ),
+      });
+
+    case "setAutomationEnabled":
+      return none({
+        ...data,
+        accounts: data.accounts.map((a) =>
+          a.id === command.id ? { ...a, automationEnabled: command.enabled } : a,
+        ),
+      });
+
+    case "upsertRule": {
+      const { rule } = command;
+      const exists = data.rules.some((r) => r.id === rule.id);
+      return none({
+        ...data,
+        rules: exists ? data.rules.map((r) => (r.id === rule.id ? rule : r)) : [...data.rules, rule],
+      });
+    }
+
+    // Locked rules are safety properties of this build and are never toggled,
+    // edited or removed. The check lives here rather than in the UI, so a
+    // command sent by hand cannot do what a button refuses to.
+    case "toggleRule":
+      return none({
+        ...data,
+        rules: data.rules.map((r) =>
+          r.id === command.id && !r.locked ? { ...r, enabled: command.enabled } : r,
+        ),
+      });
+
+    case "setRuleValue":
+      return none({
+        ...data,
+        rules: data.rules.map((r) =>
+          r.id === command.id && !r.locked ? { ...r, ...command.patch } : r,
+        ),
+      });
+
+    case "removeRule":
+      return none({ ...data, rules: data.rules.filter((r) => r.id !== command.id || r.locked) });
+
+    case "resetRules":
+      return none({ ...data, rules: SEED_RULES });
+
+    case "setPlatformPolicy":
+      return none({
+        ...data,
+        providers: data.providers.map((p) =>
+          p.id === command.providerId
+            ? {
+                ...p,
+                platforms: {
+                  ...p.platforms,
+                  [command.platform]: {
+                    ...p.platforms[command.platform],
+                    automation: command.automation,
+                    userOverridden: true,
+                    updatedAt: new Date().toISOString(),
+                  },
+                },
+              }
+            : p,
+        ),
+      });
+
+    case "upsertStrategy": {
+      const { strategy } = command;
+      const exists = data.strategies.some((x) => x.id === strategy.id);
+      return none({
+        ...data,
+        strategies: exists
+          ? data.strategies.map((x) => (x.id === strategy.id ? strategy : x))
+          : [...data.strategies, strategy],
+      });
+    }
+
+    case "renameStrategy":
+      return none({
+        ...data,
+        strategies: data.strategies.map((x) =>
+          x.id === command.id
+            ? { ...x, name: command.name, updatedAt: new Date().toISOString() }
+            : x,
+        ),
+      });
+
+    case "removeStrategy": {
+      const overrides = { ...data.overrides };
+      delete overrides[scopeKey("strategy", command.id)];
+      const strategies = data.strategies.filter((x) => x.id !== command.id);
+      return none({
+        ...data,
+        strategies,
+        overrides,
+        activeStrategyId:
+          data.activeStrategyId === command.id
+            ? (strategies[0]?.id ?? "")
+            : data.activeStrategyId,
+      });
+    }
+
+    case "setActiveStrategy":
+      return none({ ...data, activeStrategyId: command.id });
+
+    case "selectAccount":
+      return none({ ...data, selectedAccountId: command.id });
+
+    case "setDefaults":
+      return none({ ...data, defaults: { ...data.defaults, ...command.patch } });
+
+    case "setOverride": {
+      if (command.kind === "global") {
+        return none({ ...data, defaults: { ...data.defaults, ...command.patch } });
+      }
+      const k = scopeKey(command.kind, command.key);
+      return none({
+        ...data,
+        overrides: { ...data.overrides, [k]: { ...(data.overrides[k] ?? {}), ...command.patch } },
+      });
+    }
+
+    case "clearOverrideField": {
+      if (command.kind === "global") return none(data);
+      const k = scopeKey(command.kind, command.key);
+      const current = { ...(data.overrides[k] ?? {}) };
+      delete current[command.field];
+      const overrides = { ...data.overrides };
+      if (Object.keys(current).length === 0) delete overrides[k];
+      else overrides[k] = current;
+      return none({ ...data, overrides });
+    }
+
+    case "clearScope": {
+      if (command.kind === "global") return none(data);
+      const overrides = { ...data.overrides };
+      delete overrides[scopeKey(command.kind, command.key)];
+      return none({ ...data, overrides });
+    }
+
+    case "closePosition": {
+      const p = data.positions.find((x) => x.id === command.id);
+      if (!p) return none(data);
+      const closed = closeOut(p, new Date().toISOString());
+      return {
+        data: {
+          ...data,
+          positions: data.positions.filter((x) => x.id !== command.id),
+          closedTrades: [closed, ...data.closedTrades],
+        },
+        events: [
+          makeEvent(
+            "order.filled",
+            closed.pnl >= 0 ? "success" : "warning",
+            `Simulated position ${p.ticket} on ${p.symbol} closed manually for ${
+              closed.pnl >= 0 ? "a gain" : "a loss"
+            }.`,
+            { ticket: p.ticket, exit: p.currentPrice, pnl: closed.pnl, simulated: true },
+            p.accountId,
+            p.symbol,
+          ),
+        ],
+      };
+    }
+
+    case "closeAllPositions": {
+      const { accountId } = command;
+      const target = data.positions.filter((p) => !accountId || p.accountId === accountId);
+      if (target.length === 0) return none(data);
+      const at = new Date().toISOString();
+      const closed = target.filter((p) => p.status !== "Pending").map((p) => closeOut(p, at));
+      const ids = new Set(target.map((p) => p.id));
+      return {
+        data: {
+          ...data,
+          positions: data.positions.filter((p) => !ids.has(p.id)),
+          closedTrades: [...closed, ...data.closedTrades],
+        },
+        events: [
+          makeEvent(
+            "bot.emergency-stop",
+            "warning",
+            `All simulated positions closed${
+              accountId ? " for the selected account" : ""
+            } (${target.length} ticket(s)).`,
+            { tickets: target.length, simulated: true },
+            accountId ?? null,
+            null,
+          ),
+        ],
+      };
+    }
+
+    case "modifyPosition": {
+      const p = data.positions.find((x) => x.id === command.id);
+      if (!p) return none(data);
+      return {
+        data: {
+          ...data,
+          positions: data.positions.map((x) =>
+            x.id === command.id ? { ...x, ...command.patch } : x,
+          ),
+        },
+        events: [
+          makeEvent(
+            "stop.moved",
+            "info",
+            `Simulated ticket ${p.ticket} was modified by the operator.`,
+            { ...command.patch, simulated: true },
+            p.accountId,
+            p.symbol,
+          ),
+        ],
+      };
+    }
+
+    case "setBotState": {
+      const typeMap: Record<string, JournalEventType> = {
+        Running: "bot.start",
+        Paused: "bot.pause",
+        Stopped: "bot.stop",
+        Error: "connection.error",
+      };
+      const { state } = command;
+      return {
+        data: { ...data, botState: state },
+        events: [
+          makeEvent(
+            typeMap[state] ?? "bot.pause",
+            state === "Running" ? "success" : state === "Error" ? "error" : "warning",
+            command.note ?? `Bot state changed to ${state} (paper trading).`,
+            { state, realExecution: false },
+            command.accountId ?? null,
+            null,
+          ),
+        ],
+      };
+    }
+
+    case "logEvent":
+      return {
+        data,
+        events: [
+          makeEvent(
+            command.eventType,
+            command.severity,
+            command.message,
+            command.details ?? {},
+            command.accountId ?? null,
+            command.symbol ?? null,
+            command.compliance,
+          ),
+        ],
+      };
+
+    case "acknowledgeAlert":
+      return none({
+        ...data,
+        alerts: data.alerts.map((a) => (a.id === command.id ? { ...a, acknowledged: true } : a)),
+      });
+
+    case "syncComplianceBreaches": {
+      const { accountId, active, context } = command;
+      const prefix = `${accountId}:`;
+      const activeKeys = active.map((b) => `${prefix}${b.ruleKey}`);
+      const previous = data.loggedBreaches.filter((k) => k.startsWith(prefix));
+
+      // Nothing appeared and nothing cleared — leave the state untouched so
+      // this never causes a write or a render.
+      const unchanged =
+        previous.length === activeKeys.length &&
+        [...previous].sort().join("|") === [...activeKeys].sort().join("|");
+      if (unchanged) return none(data);
+
+      const fresh = active.filter((b) => !data.loggedBreaches.includes(`${prefix}${b.ruleKey}`));
+      const events = fresh.map((b) =>
+        makeEvent(
+          "compliance.rule-breach",
+          b.blocking ? "error" : "warning",
+          `Simulated activity on ${context.accountLabel} breached "${b.name}" — ${b.detail}`,
+          {
+            rule: b.name,
+            ruleKey: b.ruleKey,
+            observed: b.evidence ?? "",
+            blocking: b.blocking,
+            simulated: true,
+          },
+          accountId,
+          null,
+          {
+            providerId: context.providerId,
+            phase: context.phase,
+            status: context.status,
+            ruleKey: b.ruleKey,
+          },
+        ),
+      );
+
+      return {
+        data: {
+          ...data,
+          loggedBreaches: [
+            ...data.loggedBreaches.filter((k) => !k.startsWith(prefix)),
+            ...activeKeys,
+          ],
+        },
+        events,
+      };
+    }
+
+    case "resetDesk": {
+      const now = Date.now();
+      return none({ ...seedDeskData(), dataEpoch: now, lastHeartbeat: now });
+    }
+  }
+}
+
+/** Re-marks balances and equity from the open book. */
+function markAccounts(
+  accounts: BrokerAccount[],
+  positions: SimulatedPosition[],
+  now: number,
+  realizedFor?: (accountId: string) => number,
+): BrokerAccount[] {
+  return accounts.map((a) => {
+    if (a.status === "Disconnected" || !a.enabled) return a;
+    const balance = realizedFor
+      ? Number((a.balance + realizedFor(a.id)).toFixed(2))
+      : a.balance;
+    const openPnl = positions
+      .filter((p) => p.accountId === a.id && p.status !== "Pending")
+      .reduce((sum, p) => {
+        const dir = p.direction === "long" ? 1 : -1;
+        return sum + ((p.currentPrice - p.entryPrice) / p.pipSize) * dir * p.pipValue * p.lots;
+      }, 0);
+    return {
+      ...a,
+      balance,
+      equity: Number((balance + openPnl).toFixed(2)),
+      lastUpdate: a.status === "Connected" ? new Date(now).toISOString() : a.lastUpdate,
+    };
+  });
+}
+
+/**
+ * Marks every open position against a fresh quote snapshot.
+ *
+ * Positions are marked at the mid rather than at the side they would close on.
+ * That is the conservative choice for a desk that is not executing: it keeps
+ * an untouched position from showing a loss the instant it opens, purely
+ * because of the spread. The spread is kept on the quote, so a later build
+ * that simulates fills has it to hand.
+ *
+ * A symbol the feed cannot price is left exactly as it was rather than nudged,
+ * so an unpriced position visibly stops moving instead of blending in with the
+ * priced ones.
+ */
+export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now: number): DeskData {
+  const positions = data.positions.map((p) => {
+    const quote = snapshot.quotes[p.symbol];
+    if (!quote) return p;
+    const mid = Number(quote.mid.toFixed(6));
+
+    // Already marked once: just move the current price.
+    if (p.markedToMarket) return { ...p, currentPrice: mid };
+
+    // First real price for this symbol. Slide the whole position onto current
+    // levels by one offset, so entry, stop and targets keep the exact
+    // distances the simulation gave them.
+    const shift = mid - p.currentPrice;
+    const move = (v: number) => Number((v + shift).toFixed(6));
+    return {
+      ...p,
+      entryPrice: move(p.entryPrice),
+      stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
+      takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
+      currentPrice: mid,
+      markedToMarket: true,
+    };
+  });
+
+  return {
+    ...data,
+    positions,
+    accounts: markAccounts(data.accounts, positions, now),
+    lastHeartbeat: now,
+    feed: {
+      status: "live",
+      source: snapshot.source,
+      fetchedAt: snapshot.fetchedAt,
+      unsupported: snapshot.unsupported,
+      quotes: snapshot.quotes,
+      failure: null,
+    },
+  };
+}
+
+/**
+ * Records that the feed could not be read.
+ *
+ * A feed that was never configured is a different thing from one that broke:
+ * the first is simulated and may drift, the second is stale and must freeze.
+ * Collapsing them would let a desk with expired credentials carry on showing
+ * lively, meaningless numbers.
+ */
+export function markFeedFailure(data: DeskData, kind: QuoteFailureKind, now: number): DeskData {
+  return {
+    ...data,
+    lastHeartbeat: now,
+    feed: {
+      ...data.feed,
+      status: kind === "not-configured" ? ("simulated" as FeedStatus) : ("stale" as FeedStatus),
+      source: kind === "not-configured" ? null : data.feed.source,
+      failure: kind,
+    },
+  };
+}
+
+/**
+ * One step of the desk: prices, then the order lifecycle, then entries.
+ *
+ * Where the prices come from decides what may happen:
+ *
+ *   live      — the feed's own quotes, for the symbols it prices. A symbol it
+ *               cannot price is not advanced at all.
+ *   simulated — a modelled walk, one price per symbol.
+ *   stale     — nothing. No prices means no fills, no stops and no entries,
+ *               which is the only honest answer when the desk cannot see the
+ *               market.
+ *
+ * `random` is injectable so a test can drive the simulated walk.
+ */
+export function advance(
+  data: DeskData,
+  now: number,
+  random: () => number = Math.random,
+): CommandResult {
+  /* --- 1. prices ------------------------------------------------- */
+  let simPrices = data.simPrices;
+  let prices: PriceMap = {};
+  const spreads: Record<string, number> = {};
+
+  if (data.feed.status === "live") {
+    const live: Record<string, number> = {};
+    for (const [symbol, q] of Object.entries(data.feed.quotes)) {
+      live[symbol] = q.mid;
+      if (q.spread !== null) {
+        const meta = SYMBOLS.find((m) => m.canonical === symbol);
+        if (meta) spreads[symbol] = Math.round(q.spread / (meta.pipSize / 10));
+      }
+    }
+    prices = live;
+  } else if (data.feed.status === "simulated") {
+    const walked: Record<string, number> = {};
+    for (const meta of SYMBOLS) {
+      const base = simPrices[meta.canonical] ?? meta.basePrice;
+      const drift = (random() - 0.5) * meta.pipSize * 2.4;
+      walked[meta.canonical] = Number((base + drift).toFixed(6));
+      spreads[meta.canonical] = meta.typicalSpreadPoints;
+    }
+    simPrices = walked;
+    prices = walked;
+  }
+
+  /* --- 2. the order lifecycle ------------------------------------ */
+  const rulesFor = (p: SimulatedPosition) =>
+    resolveRules(data.defaults, data.overrides, {
+      accountId: p.accountId,
+      symbol: p.symbol,
+      strategyId: p.strategyId,
+      accounts: data.accounts,
+      strategies: data.strategies,
+    }).rules;
+
+  const result = runEngine({ positions: data.positions, prices, rulesFor, now });
+  let positions = result.positions;
+  const closed = result.closed;
+  const simEvents: SimEvent[] = [...result.events];
+  let botState = data.botState;
+
+  /* --- 3. entries ------------------------------------------------ */
+  if (botState === "Running") {
+    const signal = generateSignals({
+      accounts: data.accounts,
+      strategies: data.strategies,
+      positions,
+      closedTrades: [...closed, ...data.closedTrades],
+      defaults: data.defaults,
+      overrides: data.overrides,
+      prices,
+      spreads,
+      // What the bot trades, which is the desk's own state rather than a
+      // browser's. With nobody watching there is no "on screen" to read.
+      activeStrategyId: data.activeStrategyId,
+      selectedAccountId: data.selectedAccountId,
+      now,
+      // Threaded through rather than left to default, so a test can decide
+      // whether an entry appears and pin which gate refused it.
+      random,
+    });
+
+    if (signal.halt) {
+      // A day-stopping limit pauses the bot outright rather than silently
+      // declining each entry. An operator who configured a loss limit should
+      // see it act, not infer it from a quiet desk.
+      botState = "Paused";
+      simEvents.push({
+        type: "risk.circuit-breaker",
+        severity: "warning",
+        message: signal.halt.message,
+        details: { reason: signal.halt.reason, simulated: true, realExecution: false },
+        accountId: signal.halt.accountId,
+        symbol: null,
+      });
+    } else if (signal.opened.length > 0) {
+      positions = [...signal.opened, ...positions];
+      simEvents.push(...signal.events);
+    }
+  }
+
+  if (!result.changed && simEvents.length === 0 && botState === data.botState) {
+    return none({ ...data, lastHeartbeat: now, simPrices });
+  }
+
+  /* --- 4. balances and equity ------------------------------------ */
+  const realizedFor = (accountId: string) =>
+    closed.filter((t) => t.accountId === accountId).reduce((sum, t) => sum + t.pnl, 0);
+
+  return {
+    data: {
+      ...data,
+      positions,
+      closedTrades: closed.length ? [...closed, ...data.closedTrades] : data.closedTrades,
+      accounts: markAccounts(data.accounts, positions, now, realizedFor),
+      botState,
+      simPrices,
+      lastHeartbeat: now,
+    },
+    events: simEvents.map((e) =>
+      makeEvent(e.type, e.severity, e.message, e.details, e.accountId, e.symbol),
+    ),
+  };
+}

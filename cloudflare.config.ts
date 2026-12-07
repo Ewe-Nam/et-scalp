@@ -1,9 +1,15 @@
-import { bindings, defineConfig, defineWorker } from "cf/config";
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+
+const WORKER_NAME = "et-scalp";
 
 export default defineConfig({
   worker: defineWorker({
-    name: "et-scalp",
-    entrypoint: "vinext/server/fetch-handler",
+    name: WORKER_NAME,
+    // Not `vinext/server/fetch-handler` directly any more. The desk's Durable
+    // Object class has to be exported by the Worker that defines it, and a
+    // class cannot be added to a module inside a package, so `src/worker.ts`
+    // is the entry and re-exports vinext's handler unchanged.
+    entrypoint: "./src/worker.ts",
     compatibilityDate: "2026-12-02",
     // Better Auth relies on node:crypto and AsyncLocalStorage. The
     // compatibility date above already enables Node.js compat, but the flag
@@ -15,11 +21,23 @@ export default defineConfig({
       notFoundHandling: "none",
       runWorkerFirst: ["/*", "!/_next/static/*", "!/*/_next/static/*"],
     },
+    exports: {
+      // The desk itself: one instance per operator, holding the accounts,
+      // strategies, positions and bot state that used to live in a browser's
+      // localStorage, and stepping forward on an alarm rather than on a
+      // setInterval in an open tab.
+      //
+      // SQLite-backed, which is the storage engine to use for new classes.
+      DeskBot: exports.durableObject({ storage: "sqlite" }),
+    },
     env: {
       ASSETS: bindings.assets(),
-      // Holds the operator account and session rows for Better Auth.
-      // No simulated trading data is stored here — that stays in the
-      // browser, in the zustand store.
+      // Same Worker, so `worker` is this Worker's own name.
+      DESK: bindings.durableObject({ worker: WORKER_NAME, exportName: "DeskBot" }),
+      // Holds the operator account and session rows for Better Auth, and the
+      // desk journal. The journal is here rather than in Durable Object
+      // storage because it is append-only and grows without bound, while the
+      // rest of the desk's state is one bounded blob rewritten on every tick.
       DB: bindings.d1({ name: "et-scalp-auth" }),
 
       // Declared so the local loader will read them out of `.dev.vars`; keys

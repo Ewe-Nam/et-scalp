@@ -18,15 +18,15 @@ Going live is not "add an order-send function to the engine". Three
 assumptions are baked into the current build, and real money breaks all
 three:
 
-| Today | Why it fails live |
-|---|---|
-| The bot runs in a browser tab — `AppShell.tsx:64`, a 2.5s `setInterval` | Close the tab and the bot stops. A position can be left open with a stop nothing is watching. |
-| Trading state lives in `localStorage` — zustand `persist` under `et-scalp` | With a broker involved, the broker is the source of truth. Two records that disagree is the bug that costs money. |
-| The desk is a stateless Cloudflare Worker | Nothing runs between requests, so there is nowhere for a trading loop to live. |
+| Was | Why it would have failed live | Now |
+|---|---|---|
+| The bot ran in a browser tab — a 2.5s `setInterval` in `AppShell` | Close the tab and the bot stops. A position can be left open with a stop nothing is watching. | **Fixed in phase A.** A Durable Object with an alarm, `src/lib/desk/bot.ts`. |
+| Trading state lived in `localStorage` — zustand `persist` under `et-scalp` | With a broker involved, the broker is the source of truth. Two records that disagree is the bug that costs money. | **Fixed in phase A.** Durable Object storage, with the journal in D1. |
+| The desk was a stateless Cloudflare Worker | Nothing runs between requests, so there is nowhere for a trading loop to live. | **Fixed in phase A.** The Durable Object is also where an Exness WebSocket would live. |
 
-So the first piece of work is not about orders at all. It is moving the
-bot out of the browser and giving it somewhere durable to keep its
-state. Everything else depends on that.
+The first piece of work was not about orders at all, and it is done. The
+bot now runs on the server whether or not anyone is looking at it, which
+is what everything below depends on.
 
 ---
 
@@ -151,17 +151,28 @@ check: see section 6.
 
 ## 3. The work, in order
 
-**Phase A — move the bot.**
-Lift the loop out of `AppShell` into a Durable Object with an alarm. A
-Durable Object is also where the Exness WebSocket connection would live,
-which is the thing a plain Worker cannot do. State moves from
-`localStorage` to DO storage, with D1 for the journal. The browser
-becomes a view of that state rather than the owner of it.
+**Phase A — move the bot. Done.**
+The loop is out of `AppShell` and inside a Durable Object with an alarm
+(`src/lib/desk/bot.ts`), one per operator. A Durable Object is also
+where the Exness WebSocket connection would live, which is the thing a
+plain Worker cannot do. State moved from `localStorage` to DO storage,
+with the journal in D1 because it is append-only and the rest is one
+bounded blob rewritten every tick. The browser is a view of that state
+now rather than the owner of it: it polls `/api/desk` and sends
+commands, and both sides run the same reducers in `src/lib/desk/reduce.ts`.
 
-This phase changes no trading behaviour and ships against the simulator,
-with the existing 59 tests still passing. It is worth doing on its own
-merits even if live execution never happens — a bot that stops when you
-close a tab is a limitation of the current design, not a feature of it.
+Two things fell out of the move that are worth recording. The signal
+generator read "the strategy on screen" and "the account on screen",
+which worked only because the loop and the screen were the same thing —
+with nobody watching that means a bot that never trades, so what the bot
+trades is now the desk's own state. And the price feed moved server-side
+with the loop, because the bot has to mark its own positions with no tab
+open; `/api/quotes` is still there for the chart, now a thin wrapper
+around the same loader.
+
+The trading behaviour is unchanged — same engine, same signal generator,
+same risk resolution, moved rather than rewritten — and the 59 existing
+tests still pass, with 22 more over the new reducers.
 
 **Phase B — read-only connection.**
 A key with the Trading read-only scope, which is a documented product
@@ -313,9 +324,11 @@ error.
 
 ---
 
-## 6. Before phase A
+## 6. Before phase B
 
-Three of these are things only you can check, and all three are quick.
+Phase A is done, so what is left here is the four items that gate the
+broker work. Three are things only you can check, and all three are
+quick.
 
 The public docs have been read as far as they go. Two of the four gaps
 in section 2 are closed; these are the ones only your account can

@@ -10,15 +10,7 @@ import { BottomNav } from "./BottomNav";
 import { DisclaimerBar } from "./DisclaimerBar";
 import { MobileContextBar } from "./MobileContextBar";
 import { ComplianceBreachLogger } from "@/components/compliance/ComplianceBreachLogger";
-import { useQuoteFeed } from "@/lib/quotes/useQuoteFeed";
-
-/**
- * Interval for the simulated price ticker.
- *
- * This now only does anything when no feed is configured — `advanceSimulation` is a
- * no-op in any other state. The real prices arrive through `useQuoteFeed`.
- */
-const TICK_MS = 2500;
+import { useDeskSync } from "@/lib/store/useDeskSync";
 
 /**
  * Routes where the risk rail earns its width.
@@ -42,7 +34,6 @@ export function AppShell({
 }) {
   const theme = useDesk((s) => s.theme);
   const rightPanelOpen = useDesk((s) => s.rightPanelOpen);
-  const advanceSimulation = useDesk((s) => s.advanceSimulation);
   const [navOpen, setNavOpen] = useState(false);
   const [panelDrawerOpen, setPanelDrawerOpen] = useState(false);
   const pathname = usePathname();
@@ -55,15 +46,10 @@ export function AppShell({
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
-  // Real prices, when a feed is configured. Mounted here rather than on the
-  // bot page so that equity and open P&L are marked against the market
-  // wherever the operator happens to be standing.
-  useQuoteFeed();
-
-  useEffect(() => {
-    const id = window.setInterval(() => advanceSimulation(Date.now()), TICK_MS);
-    return () => window.clearInterval(id);
-  }, [advanceSimulation]);
+  // The desk runs on the server. This reads it, mounted here rather than on
+  // the bot page so that equity and open P&L are current wherever the
+  // operator happens to be standing.
+  useDeskSync();
 
   useEffect(() => {
     setNavOpen(false);

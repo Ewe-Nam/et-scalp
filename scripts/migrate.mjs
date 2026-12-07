@@ -40,7 +40,10 @@ function parseArgs(argv) {
 }
 
 function runSql(databaseId, remote, sql) {
-  const argv = ["d1", "raw", databaseId, "--sql", sql];
+  // `--sql=<value>` rather than `--sql <value>`: a statement that opens with a
+  // `--` SQL comment is otherwise read by the CLI's parser as another flag,
+  // and the migration fails with "Unknown argument" naming the comment text.
+  const argv = ["d1", "raw", databaseId, `--sql=${sql}`];
   if (!remote) argv.push("--local");
 
   // node directly rather than the npx .cmd shim — see scripts/create-operator.mjs.
