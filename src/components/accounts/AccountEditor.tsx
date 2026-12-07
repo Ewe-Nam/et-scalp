@@ -85,11 +85,11 @@ export function emptyAccount(): BrokerAccount {
     server: "FBS-Demo-03",
     accountId: "",
     currency: "USD",
-    // Zero, not a round 10,000. A new account used to arrive carrying a
-    // balance nobody had entered, which is a number on screen that looks like
-    // a fact and is not one. The operator fills these in from their own
-    // account. Every percentage-of-equity figure already guards against a
-    // zero base and reads 0% until there is something to divide by.
+    // Zero, not a round 10,000: a balance nobody entered is a number on
+    // screen that looks like a fact and is not one. Zero is not a usable
+    // value either, though - percent-risk sizing falls through to the
+    // minimum lot and the drawdown and exposure limits read 0% forever - so
+    // the form requires one rather than quietly accepting this.
     balance: 0,
     equity: 0,
     freeMargin: 0,
@@ -198,11 +198,20 @@ export function AccountEditor({
   const mappingError = draft.symbolMap.some((m) => !m.canonical.trim() || !m.brokerSymbol.trim())
     ? "Every symbol mapping needs both a desk symbol and a broker symbol."
     : undefined;
+  // Required rather than defaulted. A balance nobody entered is a number on
+  // screen that looks like a fact, and this one decides the size of every
+  // trade the bot takes.
+  const balanceError =
+    touched && !(draft.balance > 0)
+      ? "Enter the balance the simulation should start from."
+      : undefined;
+  const leverageError = draft.leverage < 1 ? "Leverage must be at least 1." : undefined;
   const invalid =
     !draft.label.trim() ||
     !/^\d{4,12}$/.test(draft.accountId) ||
     !!mappingError ||
-    draft.leverage < 1 ||
+    !(draft.balance > 0) ||
+    !!leverageError ||
     (isProp && (!profile || profileIncomplete(profile)));
 
   /** Moving an existing account from evaluation to funded is confirmed explicitly. */
@@ -339,26 +348,25 @@ export function AccountEditor({
           />
         ) : null}
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <NumberField
-            label="Balance"
-            value={draft.balance}
-            onValueChange={(balance) => patch({ balance })}
-            min={0}
-            step={100}
-            suffix={draft.currency}
-          />
-          <NumberField
-            label="Leverage"
-            value={draft.leverage}
-            onValueChange={(leverage) => patch({ leverage })}
-            min={1}
-            max={2000}
-            step={50}
-            suffix=": 1"
-            error={draft.leverage < 1 ? "Leverage must be at least 1." : undefined}
-          />
-        </div>
+        {/*
+          Balance stays, and is required, because three things divide by it:
+          percent-risk sizing, the drawdown limit and the exposure cap. Left at
+          zero the sizing falls through to the 0.01 minimum lot and all three
+          limits read 0% forever - a desk that looks protected, trading the
+          smallest size it can, with nothing able to stop it. A connected
+          account would report this; nothing in this build connects to
+          anything, so it is asked for once here.
+        */}
+        <NumberField
+          label="Starting balance"
+          value={draft.balance}
+          onValueChange={(balance) => patch({ balance })}
+          min={0}
+          step={100}
+          suffix={draft.currency}
+          hint="What the simulation starts with. Risk per trade, the drawdown limit and the exposure cap are all percentages of this."
+          error={balanceError}
+        />
 
         {/*
           Everything below is correct by default and almost never edited: the
@@ -375,19 +383,37 @@ export function AccountEditor({
           click out of sight.
         */}
         <details
-          open={advancedOpen || !!mappingError}
+          open={advancedOpen || !!mappingError || !!leverageError}
           onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
           className="group rounded-lg border border-line bg-surface-2/40"
         >
           <summary className="cursor-pointer list-none px-3 py-2 text-[11.5px] font-medium text-muted hover:text-fg">
             <span className="inline-block w-3 transition group-open:rotate-90">›</span>
-            Server and symbol names
+            Leverage, server and symbol names
             <span className="ml-1 font-normal text-subtle">
               — set from the broker you picked; change only if yours differ
             </span>
           </summary>
 
           <div className="space-y-4 border-t border-line px-3 py-3">
+            {/*
+              Leverage is the broker's, not the operator's: it comes with the
+              account and is never chosen on this form. It is still here
+              because the margin an open position commits is derived from it,
+              and that is what the exposure caps measure - so it needs a value,
+              not a question.
+            */}
+            <NumberField
+              label="Leverage"
+              value={draft.leverage}
+              onValueChange={(leverage) => patch({ leverage })}
+              min={1}
+              max={2000}
+              step={50}
+              suffix=": 1"
+              hint="Your broker sets this. It decides the margin an open position commits, which is what the exposure caps are measured against."
+              error={leverageError}
+            />
             <TextField
               label="Server name"
               value={draft.server}
