@@ -6,6 +6,10 @@ before any of it is built so the size of the thing is visible up front.
 Nothing here is implemented. The desk remains paper-trading only until a
 decision is made against this document.
 
+**Target broker: Exness.** That was an open question in the first draft
+of this file and it has been answered, which changed the recommendation
+substantially — see section 2.
+
 ---
 
 ## 1. The short version
@@ -18,7 +22,7 @@ three:
 |---|---|
 | The bot runs in a browser tab — `AppShell.tsx:64`, a 2.5s `setInterval` | Close the tab and the bot stops. A position can be left open with a stop nothing is watching. |
 | Trading state lives in `localStorage` — zustand `persist` under `et-scalp` | With a broker involved, the broker is the source of truth. Two records that disagree is the bug that costs money. |
-| The desk is a stateless Cloudflare Worker | A Worker cannot hold a session to an MT5 terminal, and cannot run a loop between requests. |
+| The desk is a stateless Cloudflare Worker | Nothing runs between requests, so there is nowhere for a trading loop to live. |
 
 So the first piece of work is not about orders at all. It is moving the
 bot out of the browser and giving it somewhere durable to keep its
@@ -26,86 +30,122 @@ state. Everything else depends on that.
 
 ---
 
-## 2. Where the bot has to live
+## 2. Exness has a real API, and that is the good news
 
-This is the decision that shapes the rest. Three honest options.
+The first draft of this document assumed Exness meant MT5, and MT5 means
+a Windows machine running the terminal with a local bridge beside it,
+reachable from the cloud through a tunnel. That would have roughly
+doubled the work.
 
-### (a) OANDA REST — cheapest path by a distance
+It appears not to be necessary. Exness publishes a REST and WebSocket
+trading API with its own key management, and it is cloud-native: there
+is no terminal to sit next to and no tunnel to maintain. A Cloudflare
+Durable Object can talk to it directly.
 
-The desk already makes authenticated OANDA calls for prices and candles
-(`src/lib/quotes/providers/oanda.ts`). The live host is the same v3 API
-as the practice one already in use, with order endpoints alongside the
-pricing endpoints we already call. The token swaps, the shape does not.
+### How this was established, and how far to trust it
 
-- No local agent, no Windows machine, no bridge.
-- A Cloudflare Durable Object with an alarm can run the loop and hold
-  state, which is roughly what a Durable Object is for.
-- Works with the account already configured.
+Exness's own API documentation sits behind the Personal Area sign-in,
+so it has **not** been read. What is below comes from two public,
+unofficial SDKs — a TypeScript client and a Python one — both of which
+appeared within the last few weeks and are generated against what one of
+them calls a public OpenAPI specification at `www.exness-api.com`.
 
-Against it: OANDA only. No MT4/MT5, so no FundedNext or any other
-prop-firm account — those are the whole reason the compliance layer
-exists.
+Treat this section as a strong indication of shape, not as a contract.
+Everything in it needs confirming against the real documentation before
+a line is written, and the Python SDK says plainly that its "live
+interoperability remains unverified."
 
-### (b) A local agent beside MT5
+### What the API appears to offer
 
-MT5 has no public REST API. Integration means a program running on the
-same Windows machine as the terminal, usually the `MetaTrader5` Python
-package, exposing a small local HTTP API the desk talks to.
+- **Order placement, modification and cancellation**, plus opening and
+  closing positions:
+  `POST /v1/trading/accounts/{id}/orders`,
+  `PATCH .../orders/{orderId}`, `DELETE .../orders/{orderId}`,
+  `POST .../positions`, `DELETE .../positions/{positionId}`.
+- **Broker-side stop loss and take profit.** Both SDKs model SL/TP as
+  fields on the order, with explicit semantics for changing them —
+  omitting a level leaves it alone, passing null clears it. This matters
+  more than anything else here; see section 4.
+- **A full account snapshot** — `GET .../snapshot` — which is what
+  reconciliation reads.
+- **WebSocket streams** for ticks and for trading events, including
+  transaction events and a periodic account-state event carrying equity.
+- **Ed25519 request signing** with scoped keys created in Exness Key
+  Management, where a key can be issued with trading *read* access
+  separately from trading *write*. No password, no bearer token that
+  does everything.
+- **Idempotency as a first-class header** — `EXN-IDEMPOTENCY-KEY`, also
+  covered by the signature. One of the hard problems in section 4 is
+  solved by the API itself rather than by us.
 
-- Works with any MT5 broker, prop firms included.
-- Credentials never leave the machine, which is what the README has
-  always promised.
+### What this does not tell us
 
-Against it: the machine has to stay awake, or it becomes a VPS to rent
-and maintain. It is a second deployable with its own update path. And
-the desk in the cloud now needs a way to reach an agent behind a home
-router — a reverse tunnel or an outbound-polling design, neither free.
+- **Which account types qualify.** Neither SDK mentions MT4, MT5,
+  Exness Terminal, or standard/pro/cent accounts. This is the gating
+  question: if API access does not cover the account type you hold, the
+  whole plan reverts to a local MT5 agent.
+- **Rate limits.** There is an error code for exceeding them and a
+  `limits` endpoint to query them, but no published numbers. A
+  tick-driven scalper is exactly the workload that finds them.
+- **Whether a Cloudflare Worker can sign the requests.** WebCrypto in
+  workerd needs to support Ed25519, which is likely but unverified.
 
-### (c) cTrader Open API
+### Jurisdiction — check this before anything else
 
-OAuth, protobuf over websocket, cloud-friendly, and supported by a
-number of prop firms. Middle ground: no local agent, broader broker
-coverage than OANDA, more integration work than either.
+The Exness sign-in page carries this notice:
 
-### Recommendation
+> Exness does not offer services to residents of certain jurisdictions
+> including the USA, Iran, North Korea, the European Union, the United
+> Kingdom and others.
 
-**Start with (a).** Not because it is the end state, but because it
-isolates the hard parts. Every problem in section 4 — reconciliation,
-idempotency, broker-side stops, costs, the kill switch — is a problem
-whatever the broker is, and (a) lets us solve them without also building
-a Windows agent and a tunnel at the same time. If prop-firm accounts are
-the real goal, (b) follows once the execution layer is proven, and it
-inherits a working design rather than inventing one.
+The OANDA practice account this desk is configured against
+(`101-004-…`) is on OANDA's UK division. If that reflects where you
+actually are, Exness cannot onboard you and the broker question is open
+again. It may be that the UK account is incidental. Worth settling
+before any of the rest of this matters.
 
 ---
 
 ## 3. The work, in order
 
 **Phase A — move the bot.**
-Lift the loop out of `AppShell` into a Durable Object with an alarm.
-State moves from `localStorage` to DO storage, with D1 for the journal.
-The browser becomes a view of that state rather than the owner of it.
-This phase changes no trading behaviour and should be shipped against
-the simulator first, with the same 59 tests passing.
+Lift the loop out of `AppShell` into a Durable Object with an alarm. A
+Durable Object is also where the Exness WebSocket connection would live,
+which is the thing a Worker cannot do. State moves from `localStorage`
+to DO storage, with D1 for the journal. The browser becomes a view of
+that state rather than the owner of it.
 
-**Phase B — read-only broker connection.**
-Authenticate against the live account. Pull balance, equity, margin and
-open positions. Display them beside the simulated ones. Place nothing.
+This phase changes no trading behaviour and ships against the simulator,
+with the existing 59 tests still passing. It is worth doing on its own
+merits even if live execution never happens — a bot that stops when you
+close a tab is a limitation of the current design, not a feature of it.
+
+**Phase B — read-only connection.**
+Issue an Exness key with trading *read* access only, which the key
+system appears to support directly. Pull the account snapshot, the
+instrument list and the tick stream. Display live balance, equity and
+positions beside the simulated ones. Place nothing.
+
 This is where reconciliation gets written and tested while the cost of
-being wrong is zero.
+being wrong is zero, and where the symbol mapping finally earns its
+keep — Exness suffixes instrument names by account type (`XAUUSDm` on
+Standard, `XAUUSDc` on Cent, bare on Pro), which the broker presets in
+`AccountEditor.tsx` already know about.
 
 **Phase C — one order, by hand.**
-A single manual order with a broker-side stop attached, placed from the
-UI, confirmed, reconciled, closed. No bot. Everything in section 4 has
-to work before anything is automated.
+A key with write access. A single manual order with a broker-side stop
+attached, placed from the UI, confirmed through the operation status,
+reconciled against the snapshot, closed. No bot. Everything in section 4
+has to work before anything is automated.
 
 **Phase D — the bot places orders.**
-Only now. Behind a per-account switch that defaults off, with a hard
-cap on size and count that the server enforces.
+Only now. Behind a per-account switch that defaults off, with a hard cap
+on size and count that the server enforces.
 
 **Phase E — costs and reporting.**
-Spread on exit, commission, swap. The simulator should be corrected at
-the same time so paper and live results can be compared honestly.
+Spread on exit, commission, swap. The simulator gets corrected at the
+same time, so paper and live results can be compared honestly rather
+than the paper side always looking better.
 
 ---
 
@@ -115,24 +155,36 @@ the same time so paper and live results can be compared honestly.
 `engine.ts` currently implements the stop loss itself: it watches price
 and closes the position when it crosses. That is correct for a
 simulation and dangerous live. The stop has to be an order sitting at
-the broker, so it still protects the account when the bot is down, the
-Worker is redeploying, or the network is gone. The engine's stop logic
-becomes a *monitor* that checks the broker's stop is still where it
-should be, not the thing enforcing it.
+Exness, so it still protects the account when the bot is down, the
+Worker is redeploying, or the connection is gone. The engine's stop
+logic becomes a *monitor* that checks the broker's stop is still where
+it should be, not the thing enforcing it.
 
-**Idempotency.**
-A request that times out may or may not have placed an order. Retrying
-blindly double-fills. Every order needs a client-generated id the broker
-will reject as a duplicate, and the send path needs to be safe to
-repeat.
+The API supports this directly, so this is a design decision rather than
+a constraint — which means it is also a decision that could be got
+wrong quietly. It should be written down as a rule: **every position
+carries its stop at the broker from the moment it opens.**
+
+**Order placement is not request/response.**
+Mutations return an acknowledgement with an `operation_id`; the actual
+outcome arrives later on the events stream, or by polling the operation
+status. So there is a window where an order has been accepted but not
+filled, rejected or confirmed. The desk needs a state for that, and the
+engine needs to not place a second order while the first is in it.
+
+**The streams are not durable.**
+Both SDKs say there is no resume token, no replay and no exactly-once
+guarantee. A dropped WebSocket means missed events, and a missed
+transaction event means the desk's view silently diverges. This makes
+periodic reconciliation against the snapshot endpoint mandatory rather
+than a nicety — the stream is an optimisation, the snapshot is the
+truth.
 
 **Reconciliation, and who wins.**
-The desk's view and the broker's view will diverge — on partial fills,
-on rejections, on anything placed from the broker's own app. There has
-to be one rule, written down and enforced: *the broker is right.* The
-desk reconciles to it and logs the difference. Any design where local
-state can quietly win is a design that will eventually report a position
-that does not exist.
+There has to be one rule, written down and enforced: *the broker is
+right.* The desk reconciles to the snapshot and logs the difference. Any
+design where local state can quietly win is a design that will
+eventually report a position that does not exist.
 
 **Fills are not the price you asked for.**
 `SimulatedPosition.entryPrice` is currently the price the signal fired
@@ -143,44 +195,60 @@ either.
 
 **The kill switch has to work when nothing is watching.**
 Today emergency stop halts a loop in a browser tab. Live, it has to
-flatten at the broker and keep trying until it has confirmation,
+flatten at the broker and keep retrying until it has confirmation,
 independently of whether any UI is open.
 
 **Risk limits move server-side.**
 Every limit in the risk rule set is currently enforced in the browser,
-against state in `localStorage`, both of which the operator can edit
-with devtools. That is fine when the stake is imaginary. Live, the
-limits have to be checked where the order is sent.
+against state in `localStorage`, both of which can be edited with
+devtools. Fine when the stake is imaginary. Live, the limits have to be
+checked where the order is sent.
 
-**Credentials change character.**
-A practice token leaking is an inconvenience. A live trading token is
-bearer access to real money. On path (a) it is a Worker secret, which
-means anyone who can deploy can trade. On path (b) it never leaves the
-operator's machine, which is the stronger story and part of why (b)
-exists.
+**Rate limits versus a scalper.**
+This bot ticks every 2.5 seconds today and would want tick-driven
+entries live. That is the workload most likely to hit an undocumented
+quota, and hitting it mid-position is worse than hitting it at entry.
+The `limits` endpoint should be read at startup and respected, not
+discovered through 429s.
+
+**The signing key is the account.**
+An Ed25519 private key with trading write permission is the ability to
+move real money. On a Worker it is a secret, which means anyone who can
+deploy can trade. Scoped keys help — read-only for phases A and B — but
+the write key needs a decision about where it lives and who can reach
+it, made before it exists rather than after.
 
 ---
 
 ## 5. Out of scope for a first live build
 
-- Prop-firm accounts. They add MT5, the compliance burden, and rules
-  that differ by program and change without notice. One retail account
-  first.
+- Prop-firm accounts. Different platform, different rules, and the
+  compliance layer would have to be trusted rather than advisory. One
+  retail Exness account first.
 - More than one account trading at once.
 - More than one strategy running at once.
 - Anything that copies, mirrors or forwards trades between accounts.
 
 ---
 
-## 6. Open questions
+## 6. Before phase A
 
-1. Which broker is the real target — OANDA, or an MT5 prop firm? The
-   answer decides section 2 and roughly doubles the work if it is the
-   second.
-2. Is there a machine that can stay on, if it is MT5?
-3. What is the largest loss, in money, that this is allowed to produce
-   before it stops on its own? That number belongs in the design, not
-   in a settings page added afterwards.
+1. **Confirm jurisdiction.** Section 2. If Exness cannot onboard you,
+   nothing else here applies.
+2. **Confirm your account type is API-eligible**, in the Personal Area
+   under Key Management. If there is no API page, that is the answer.
+3. **Read the real documentation** at the developer portal and check
+   this file against it. Everything in section 2 came from unofficial
+   libraries written by strangers in the last month.
+4. **Decide the loss limit.** What is the largest loss, in money, that
+   this is allowed to produce before it stops on its own? That number
+   belongs in the design, not in a settings page added afterwards.
+
+A sensible first move that costs nothing: issue a **read-only** key and
+let phase B run against the live account for a while with the bot still
+simulated. It proves the integration, proves the symbol mapping, and
+shows the real spreads and real costs beside the simulated ones — which
+is the comparison that tells you whether any of this is worth doing.
 
 ---
 
