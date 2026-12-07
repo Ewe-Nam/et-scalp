@@ -7,7 +7,6 @@ import type {
   ComplianceProfile,
   Platform,
   SymbolMapping,
-  TradingMode,
 } from "@/lib/types";
 import { PLATFORMS } from "@/lib/types";
 import { newId, useDesk } from "@/lib/store/useDesk";
@@ -77,7 +76,13 @@ export function emptyAccount(): BrokerAccount {
     platform: "MT5",
     label: "",
     mode: "Paper",
-    status: "Disconnected",
+    // Connected, because the entry gate refuses an account that is not, and
+    // the form no longer offers the operator a way to change it. The field
+    // simulates what a broker adapter would report; nothing in this build
+    // connects to anything, so asking someone to pick their own connection
+    // state was asking them to invent one - and picking the wrong value left
+    // an account that silently could not trade.
+    status: "Connected",
     server: "FBS-Demo-03",
     accountId: "",
     currency: "USD",
@@ -115,6 +120,7 @@ export function AccountEditor({
   const [draft, setDraft] = useState<BrokerAccount>(initial ?? emptyAccount());
   const [touched, setTouched] = useState(false);
   const [phaseConfirm, setPhaseConfirm] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -176,7 +182,12 @@ export function AccountEditor({
     !pr.lastVerified;
 
   const commit = () => {
-    onSave({ ...draft, equity: draft.balance, freeMargin: draft.freeMargin });
+    // Equity and free margin follow the balance on a fresh paper account.
+    // They diverge the moment a position is open, which the engine works out
+    // for itself - there was never anything for the operator to tell us here,
+    // and two more fields asking for the same number three ways invited
+    // three numbers that disagreed.
+    onSave({ ...draft, equity: draft.balance, freeMargin: draft.balance });
     onClose();
   };
 
@@ -298,30 +309,6 @@ export function AccountEditor({
             }}
             options={PLATFORMS.map((x) => ({ value: x, label: x }))}
           />
-          <div className="flex flex-col gap-1">
-            <span className="text-[11.5px] font-medium text-muted">Mode</span>
-            <SegmentedControl<TradingMode>
-              value={draft.mode}
-              onChange={(mode) => patch({ mode })}
-              options={[
-                { value: "Paper", label: "Paper" },
-                { value: "Live", label: "Live (disabled)", disabled: true },
-              ]}
-            />
-            <p className="text-[11px] text-subtle">
-              Live mode is not selectable in this release.
-            </p>
-          </div>
-          <TextField
-            label="Server name"
-            value={draft.server}
-            onValueChange={(server) => patch({ server })}
-            placeholder="Broker-Demo-01"
-            hint={
-              BROKER_PRESETS.find((b) => b.value === draft.broker)?.hint ??
-              "Taken from your platform's account details."
-            }
-          />
           <TextField
             label="Account number"
             value={draft.accountId}
@@ -330,17 +317,6 @@ export function AccountEditor({
             hint="Masked everywhere by default. Mock identifier only."
             error={idError}
             inputMode="numeric"
-          />
-          <SelectField
-            label="Connection status (simulated)"
-            value={draft.status}
-            onValueChange={(status) => patch({ status: status as BrokerAccount["status"] })}
-            options={[
-              { value: "Connected", label: "Connected" },
-              { value: "Delayed", label: "Delayed" },
-              { value: "Disconnected", label: "Disconnected" },
-            ]}
-            hint="Simulates what a broker adapter would report."
           />
           <SelectField
             label="Currency"
@@ -370,19 +346,11 @@ export function AccountEditor({
           />
         ) : null}
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <NumberField
             label="Balance"
             value={draft.balance}
             onValueChange={(balance) => patch({ balance })}
-            min={0}
-            step={100}
-            suffix={draft.currency}
-          />
-          <NumberField
-            label="Free margin"
-            value={draft.freeMargin}
-            onValueChange={(freeMargin) => patch({ freeMargin })}
             min={0}
             step={100}
             suffix={draft.currency}
@@ -399,59 +367,100 @@ export function AccountEditor({
           />
         </div>
 
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <SectionLabel>Symbol mapping</SectionLabel>
-            <Button
-              size="sm"
-              icon={<PlusIcon className="h-3.5 w-3.5" />}
-              onClick={() =>
-                patch({
-                  symbolMap: [
-                    ...draft.symbolMap,
-                    { id: newId("map"), canonical: "EURUSD", brokerSymbol: "EURUSD" },
-                  ],
-                })
+        {/*
+          Everything below is correct by default and almost never edited: the
+          broker preset fills the server name and the symbol names, and the
+          symbol map only decides which instrument name is DISPLAYED beside a
+          price. Nothing here gates an entry. It was sitting in the middle of
+          the form, between the fields that do matter and the save button,
+          where it read as more work to do.
+        */}
+        {/*
+          Forced open while a mapping is incomplete. That error blocks the save
+          button, so leaving it folded away would have produced the worst kind
+          of form: a button that does nothing, with the reason hidden one
+          click out of sight.
+        */}
+        <details
+          open={advancedOpen || !!mappingError}
+          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          className="group rounded-lg border border-line bg-surface-2/40"
+        >
+          <summary className="cursor-pointer list-none px-3 py-2 text-[11.5px] font-medium text-muted hover:text-fg">
+            <span className="inline-block w-3 transition group-open:rotate-90">›</span>
+            Server and symbol names
+            <span className="ml-1 font-normal text-subtle">
+              — set from the broker you picked; change only if yours differ
+            </span>
+          </summary>
+
+          <div className="space-y-4 border-t border-line px-3 py-3">
+            <TextField
+              label="Server name"
+              value={draft.server}
+              onValueChange={(server) => patch({ server })}
+              placeholder="Broker-Demo-01"
+              hint={
+                BROKER_PRESETS.find((b) => b.value === draft.broker)?.hint ??
+                "Taken from your platform's account details."
               }
-            >
-              Add mapping
-            </Button>
-          </div>
-          <p className="mb-2 text-[11px] text-subtle">
-            Maps the desk&apos;s canonical symbol to this broker&apos;s instrument name, e.g. XAUUSD
-            → XAUUSDm.
-          </p>
-          <div className="space-y-2">
-            {draft.symbolMap.map((m) => (
-              <div key={m.id} className="flex items-end gap-2">
-                <SelectField
-                  className="flex-1"
-                  label="Desk symbol"
-                  value={m.canonical}
-                  onValueChange={(canonical) => updateMapping(m.id, { canonical })}
-                  options={SYMBOLS.map((s) => ({ value: s.canonical, label: s.canonical }))}
-                />
-                <span className="pb-2 text-subtle">→</span>
-                <TextField
-                  className="flex-1"
-                  label="Broker symbol"
-                  value={m.brokerSymbol}
-                  onValueChange={(brokerSymbol) => updateMapping(m.id, { brokerSymbol })}
-                  placeholder="XAUUSDm"
-                />
-                <IconButton
-                  label="Remove mapping"
-                  className="mb-0.5"
-                  disabled={draft.symbolMap.length === 1}
-                  onClick={() => patch({ symbolMap: draft.symbolMap.filter((x) => x.id !== m.id) })}
+            />
+
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <SectionLabel>Symbol mapping</SectionLabel>
+                <Button
+                  size="sm"
+                  icon={<PlusIcon className="h-3.5 w-3.5" />}
+                  onClick={() =>
+                    patch({
+                      symbolMap: [
+                        ...draft.symbolMap,
+                        { id: newId("map"), canonical: "EURUSD", brokerSymbol: "EURUSD" },
+                      ],
+                    })
+                  }
                 >
-                  <TrashIcon className="h-3.5 w-3.5" />
-                </IconButton>
+                  Add mapping
+                </Button>
               </div>
-            ))}
+              <p className="mb-2 text-[11px] text-subtle">
+                Maps the desk&apos;s canonical symbol to this broker&apos;s instrument name, e.g. XAUUSD
+                → XAUUSDm.
+              </p>
+              <div className="space-y-2">
+                {draft.symbolMap.map((m) => (
+                  <div key={m.id} className="flex items-end gap-2">
+                    <SelectField
+                      className="flex-1"
+                      label="Desk symbol"
+                      value={m.canonical}
+                      onValueChange={(canonical) => updateMapping(m.id, { canonical })}
+                      options={SYMBOLS.map((s) => ({ value: s.canonical, label: s.canonical }))}
+                    />
+                    <span className="pb-2 text-subtle">→</span>
+                    <TextField
+                      className="flex-1"
+                      label="Broker symbol"
+                      value={m.brokerSymbol}
+                      onValueChange={(brokerSymbol) => updateMapping(m.id, { brokerSymbol })}
+                      placeholder="XAUUSDm"
+                    />
+                    <IconButton
+                      label="Remove mapping"
+                      className="mb-0.5"
+                      disabled={draft.symbolMap.length === 1}
+                      onClick={() => patch({ symbolMap: draft.symbolMap.filter((x) => x.id !== m.id) })}
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </IconButton>
+                  </div>
+                ))}
+              </div>
+              {mappingError ? <p className="mt-1.5 text-[11px] text-short">{mappingError}</p> : null}
+            </div>
           </div>
-          {mappingError ? <p className="mt-1.5 text-[11px] text-short">{mappingError}</p> : null}
-        </div>
+        </details>
 
         <TextField
           label="Notes"

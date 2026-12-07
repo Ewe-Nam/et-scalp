@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
+import { useId, useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { cn } from "@/lib/cn";
 
 const CONTROL =
@@ -65,6 +65,29 @@ export interface NumberFieldProps
   className?: string;
 }
 
+/**
+ * A number field you can actually type in.
+ *
+ * It used to be a `type="number"` input bound straight to the number, which
+ * made several ordinary edits impossible rather than merely awkward:
+ *
+ *   - Decimals. Typing "1.5" passes through the intermediate "1.", which a
+ *     number input reports as the empty string in Chrome and Safari. That
+ *     became NaN, the field blanked itself mid-keystroke, and the decimal
+ *     point was swallowed. There was no way to type a fractional lot size.
+ *   - Replacing a value. A field showing 0 that you type into reads "05000"
+ *     for a moment, and anything the browser considers an invalid
+ *     intermediate is handed back as "", wiping what you had typed.
+ *   - The scroll wheel over a focused number input silently changes it.
+ *
+ * It keeps the keystrokes now and converts separately: `text` is what you
+ * typed, and a number is emitted only when what you typed is one. The prop
+ * still wins whenever it disagrees with the committed text, so a value
+ * changed elsewhere - a preset applied, a draft reset - still lands here.
+ * `type="text"` with a decimal `inputMode` keeps the phone keypad numeric
+ * while losing the browser's own parsing, which is the part that was wrong.
+ * Blur tidies what is left behind, so "1." settles as "1".
+ */
 export function NumberField({
   label,
   value,
@@ -80,6 +103,26 @@ export function NumberField({
   ...rest
 }: NumberFieldProps) {
   const id = useId();
+  void step;
+
+  const asText = (n: number) => (Number.isFinite(n) ? String(n) : "");
+  const asNumber = (t: string) => (t.trim() === "" ? NaN : Number(t));
+
+  const [text, setText] = useState(() => asText(value));
+  const [lastProp, setLastProp] = useState(value);
+
+  // The prop wins whenever it says something the text does not already say -
+  // a preset applied, a draft reset, a value clamped by the parent. Comparing
+  // the parsed text rather than the strings is what keeps "1." and "1.0"
+  // alive while they are still being typed, and what stops this undoing the
+  // keystroke that caused the prop to change in the first place.
+  if (value !== lastProp) {
+    setLastProp(value);
+    const parsed = asNumber(text);
+    const agrees = Number.isNaN(parsed) ? !Number.isFinite(value) : parsed === value;
+    if (!agrees) setText(asText(value));
+  }
+
   const invalid =
     !!error ||
     (min !== undefined && value < min) ||
@@ -90,19 +133,28 @@ export function NumberField({
     <Field label={label} hint={hint} error={error} htmlFor={id} badge={badge} className={className}>
       <div className="relative">
         <input
+          {...rest}
           id={id}
-          type="number"
+          type="text"
           inputMode="decimal"
-          value={Number.isFinite(value) ? value : ""}
-          min={min}
-          max={max}
-          step={step}
+          autoComplete="off"
+          value={text}
           aria-invalid={invalid || undefined}
           onChange={(e) => {
-            const next = e.target.value === "" ? NaN : Number(e.target.value);
-            onValueChange(next);
+            // Digits, one leading minus and one decimal point. Anything else
+            // is not part of a number, so it is dropped rather than parsed.
+            const cleaned = e.target.value
+              .replace(/[^0-9.-]/g, "")
+              .replace(/(?!^)-/g, "")
+              .replace(/\.(?=[^.]*\.)/g, "");
+            setText(cleaned);
+            onValueChange(asNumber(cleaned));
           }}
-          {...rest}
+          onBlur={(e) => {
+            // Settles what is left over: "1." becomes "1", "" stays empty.
+            setText(asText(value));
+            rest.onBlur?.(e);
+          }}
           className={cn(
             CONTROL,
             "tabular pr-10",
