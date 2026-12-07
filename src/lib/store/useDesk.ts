@@ -218,11 +218,9 @@ export interface DeskState {
     },
   ) => void;
   resetDesk: () => void;
-  /** Shifts every seeded timestamp forward so demo data always reads as recent. */
+  /** Moves the desk's clock anchor and heartbeat to the given time. */
   rebaseTimestamps: (target: number) => void;
 }
-
-const shift = (iso: string, delta: number) => new Date(new Date(iso).getTime() + delta).toISOString();
 
 const seedState = () => ({
   accounts: SEED_ACCOUNTS,
@@ -255,15 +253,20 @@ export const useDesk = create<DeskState>()(
       ...seedState(),
 
       theme: "dark",
-      selectedAccountId: SEED_ACCOUNTS[0].id,
+      // Empty string is this store's "nothing selected", the same value
+      // removeAccount falls back to when the last account goes. The desk ships
+      // with no accounts and no strategies, so that is where it starts;
+      // useSelectedAccount already returns undefined and every screen reads it
+      // as such.
+      selectedAccountId: SEED_ACCOUNTS[0]?.id ?? "",
       selectedSymbol: "XAUUSD",
       timeframe: "5m",
-      activeStrategyId: SEED_STRATEGIES[0].id,
+      activeStrategyId: SEED_STRATEGIES[0]?.id ?? "",
       workspaceTab: "live",
       scopeKind: "global",
-      scopeTargetAccount: SEED_ACCOUNTS[0].id,
+      scopeTargetAccount: SEED_ACCOUNTS[0]?.id ?? "",
       scopeTargetSymbol: "XAUUSD",
-      scopeTargetStrategy: SEED_STRATEGIES[0].id,
+      scopeTargetStrategy: SEED_STRATEGIES[0]?.id ?? "",
       rightPanelOpen: true,
 
       setTheme: (theme) => set({ theme }),
@@ -861,35 +864,40 @@ export const useDesk = create<DeskState>()(
       },
 
       /**
-       * Drags the shipped CONFIGURATION fixtures forward to the current date.
+       * Moves the desk's clock anchor to the current time.
        *
-       * It used to shift the trading records too, which was right while they
-       * were fixtures and is wrong now that they are results. A position the
-       * engine opened ten minutes before the tab was closed would come back
-       * stamped "now" after a day away - rewriting its age, its holding-time
-       * limit and which day its P&L belongs to. Real timestamps are evidence
-       * and are left alone; only the seeded account and strategy dates, which
-       * exist to stop the UI looking abandoned, are moved.
+       * It used to drag the shipped accounts and strategies forward with it,
+       * so a demo desk never looked abandoned after a few days on the shelf.
+       * Nothing is shipped any more, so every account and strategy it would
+       * touch is one the operator made - and rewriting those dates is the
+       * same fault this function already refuses to commit against trading
+       * records: a strategy last edited on Tuesday would read as edited today,
+       * and "when did I last change this" is a question the operator needs a
+       * true answer to. Only the anchor and the heartbeat move now.
        */
       rebaseTimestamps: (target) =>
         set((s) => {
           const delta = target - s.dataEpoch;
           if (Math.abs(delta) < 60_000) return s;
-          return {
-            dataEpoch: target,
-            lastHeartbeat: target,
-            accounts: s.accounts.map((a) => ({ ...a, lastUpdate: shift(a.lastUpdate, delta) })),
-            strategies: s.strategies.map((x) => ({ ...x, updatedAt: shift(x.updatedAt, delta) })),
-          };
+          return { dataEpoch: target, lastHeartbeat: target };
         }),
     }),
     {
       name: "et-scalp",
-      // Bump when the seeded data model changes so stale local state is dropped.
+      // Bump when the seeded data model changes so stale local state is
+      // dropped. With no `migrate` function, zustand discards a store whose
+      // version does not match and falls back to the defaults - which is the
+      // whole point here, not an oversight.
+      //
       // 7: seeded positions and closed trades removed, and the order engine
       // added. A store persisted under 6 holds fixtures with no `initialLots`
-      // and no engine behind them, so it is discarded rather than migrated.
-      version: 7,
+      // and no engine behind them.
+      // 8: the seeded accounts and strategies removed. Taking them out of this
+      // file alone would not have taken them off anyone's desk - a browser
+      // that had already loaded the app held its own copy of all five
+      // accounts in localStorage and would have gone on showing them. The
+      // bump is what actually clears them.
+      version: 8,
       storage: createJSONStorage(() => localStorage),
       // The server render and the first client render both use the seed state.
       // Persisted settings are merged in after mount (see DeskProvider), which

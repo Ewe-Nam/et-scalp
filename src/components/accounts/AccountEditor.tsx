@@ -81,9 +81,14 @@ export function emptyAccount(): BrokerAccount {
     server: "FBS-Demo-03",
     accountId: "",
     currency: "USD",
-    balance: 10000,
-    equity: 10000,
-    freeMargin: 10000,
+    // Zero, not a round 10,000. A new account used to arrive carrying a
+    // balance nobody had entered, which is a number on screen that looks like
+    // a fact and is not one. The operator fills these in from their own
+    // account. Every percentage-of-equity figure already guards against a
+    // zero base and reads 0% until there is something to divide by.
+    balance: 0,
+    equity: 0,
+    freeMargin: 0,
     leverage: 500,
     symbolMap: [{ id: newId("map"), canonical: "XAUUSD", brokerSymbol: "XAUUSDm" }],
     enabled: true,

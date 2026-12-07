@@ -469,3 +469,29 @@ describe("what the opened position carries", () => {
     expect(new Set(r.opened.map((p) => p.openedAt)).size).toBe(1);
   });
 });
+
+/*
+ * The desk ships with no accounts and no strategies, so this is the state it
+ * is actually in the first time anyone opens it. The sim loop still runs on a
+ * timer against it, every tick, until the operator adds something - so "does
+ * nothing, quietly" is a behaviour worth pinning rather than assuming.
+ */
+describe("an empty desk", () => {
+  it("opens nothing when there are no accounts", () => {
+    const r = signal({ accounts: [] });
+    expect(r.opened).toHaveLength(0);
+    expect(r.events).toHaveLength(0);
+  });
+
+  it("opens nothing when there are no strategies", () => {
+    const r = signal({ strategies: [] });
+    expect(r.opened).toHaveLength(0);
+    expect(r.events).toHaveLength(0);
+  });
+
+  it("opens nothing when there is neither", () => {
+    const r = signal({ accounts: [], strategies: [] });
+    expect(r.opened).toHaveLength(0);
+    expect(r.events).toHaveLength(0);
+  });
+});
