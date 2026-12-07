@@ -5,12 +5,6 @@
       "name": "et-scalp-dev",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
-      "port": 3000
-    },
-    {
-      "name": "et-scalp-worker",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev:vinext"],
       "port": 3001
     }
   ]
