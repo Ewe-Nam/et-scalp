@@ -49,13 +49,22 @@ API that a Durable Object can talk to directly.
 signed REST operations." Pending orders, positions, a trading snapshot,
 and deals/orders history are all exposed.
 
-**Stop loss and take profit.** "Attach or modify Stop Loss and Take
-Profit through order workflows." The portal treats SLTP as an object in
-its own right — orders are "trading instructions, including pending
-orders and SLTP objects." It does not state in as many words that an
-attached stop rests server-side and survives the client going away,
-which is the property section 4 depends on. **Confirm this explicitly
-before phase D.**
+**Stop loss and take profit — an order object, not a client-side rule.**
+SLTP is one of the order types the API accepts: "Order type may be:
+limit, stop, sltp." It is created by `place-pending-order` — "Creates a
+new pending order or sets SL/TP for a position with a new SLTP order" —
+and there is a separate endpoint to cancel a pending *or SLTP* order.
+Most tellingly, the runtime restrictions say placement is "unavailable
+if `account_status` is `close_only`, **except for SLTP orders**", which
+only makes sense if an SLTP order is something the server holds and acts
+on.
+
+So it is an object living at Exness, and that is most of what section 4
+needs. What the portal never states outright is the trigger behaviour —
+that an SLTP order fires while the client is disconnected and never
+comes back. Everything points that way; nothing says it. **Verify it in
+phase C with a real order and a deliberately disconnected client before
+anything automated depends on it.**
 
 **Authentication.** Ed25519 signing, fully documented. `EXN-API-KEY`,
 `EXN-IDEMPOTENCY-KEY`, `EXN-TIMESTAMP`, `EXN-SIGN-VERSION`, `EXN-DATA`
@@ -135,9 +144,8 @@ check: see section 6.
   knowable from the docs.
 - **Full KYC is required** before API access is enabled — proof of
   identity and address.
-- **Whether the WebSocket streams can be resumed.** No mention of replay,
-  resume tokens, sequence numbers or gap recovery. Absent a guarantee,
-  assume there is none and reconcile (section 4).
+- Nothing further on the streams — that question is now answered, and
+  the answer is in section 4.
 
 ---
 
@@ -177,6 +185,11 @@ If there is no demo environment this is real money, so it should be the
 smallest size the account permits, on gold or a major, with the loss
 budget from section 6 already enforced in code.
 
+One deliberate test belongs here while a human is watching: place the
+order with a stop, kill the client, and confirm from the Exness app that
+the stop is still there and still fires. That is the assumption every
+later phase rests on, and this is the only cheap moment to check it.
+
 **Phase D — the bot places orders.**
 Only now. Behind a per-account switch that defaults off, with a hard cap
 on size and count that the server enforces.
@@ -203,18 +216,47 @@ Write it down as a rule: **every position carries its stop at the broker
 from the moment it opens.** And confirm the resting behaviour first —
 section 2 says the portal implies it without stating it.
 
-**There is a gap between sent and filled.**
-An ACK is not a fill. The outcome arrives later on the events stream or
-by polling operation status, and a rejection can arrive *after* a
-successful HTTP response. The desk needs a pending state, and the engine
-must not place a second order while the first is in it.
+**There is a gap between sent and filled, and the docs are blunt about it.**
+"The ACK means the request was accepted for processing, not that the
+final trading result is already available." The outcome arrives as a
+`transaction_event` with status success, rejected or failed — so a
+rejection lands *after* a successful HTTP response. The getting-started
+guide puts the rule plainly: "Update local state only after final
+result."
 
-**Assume the streams drop silently.**
-Nothing documents resume or replay. A dropped socket means missed
-transaction events, which means the desk's view diverges without
-anything looking wrong. Periodic reconciliation against the snapshot is
-mandatory, not prudent: **the stream is an optimisation, the snapshot is
-the truth.**
+Poll `GET .../operations/{operation_id}` "when the corresponding
+transaction_event is not received within the expected time window" — the
+portal gives no number for that window, so we pick one and write down
+why. Operations are retained for 24 hours.
+
+The desk needs a pending state, and the engine must not place a second
+order while the first is in it. The case the portal does not cover is an
+ACK whose outcome never resolves at all, in either the stream or the
+operation status. That is the one the reconciliation pass has to catch.
+
+**The streams are documented as lossy, in those words.**
+From the runtime-semantics guide: "If the client reconnects, it must
+resubscribe and rebuild local state from snapshots. WebSocket streams do
+not provide durable replay, resume tokens, or gap-fill." Transaction
+events "contain changed entities and must not be treated as a full
+account snapshot."
+
+The portal's own recovery procedure, triggered by a dropped connection,
+a missing `operation_id` or an unknown one: restart the subscription,
+take a fresh `trading_state_snapshot`, reconcile against open positions
+and pending orders, then resume processing events.
+
+So **the stream is an optimisation and the snapshot is the truth** is
+not our opinion, it is the documented contract.
+
+One thing we should do that the docs do *not* ask for: reconcile on a
+timer as well as on reconnect. The portal ties trading-state
+reconciliation to reconnects and to operation ids that do not line up —
+the only periodic reconciliation it suggests is equity against
+`account_state_event`, which arrives every two seconds. A socket that
+stays open while silently missing an event would not trip any of the
+documented triggers. The cost of a periodic snapshot is one request;
+the cost of not noticing is a position the desk does not know about.
 
 **Reconciliation, and who wins.**
 One rule, enforced: *the broker is right.* The desk reconciles to the
@@ -245,10 +287,16 @@ and finding it mid-position is worse than finding it at entry. Read the
 limits endpoint at startup and respect it; do not discover limits
 through 429s.
 
-**Idempotency keys expire.**
-Retention is "limited" and undocumented. A retry after a long outage may
-not be deduplicated, so the reconciliation pass — not the idempotency
-key — has to be what stops a duplicate position.
+**Idempotency keys expire, and the docs disagree with themselves.**
+Retention is described only as "limited". A retry after a long outage
+may not be deduplicated, so the reconciliation pass — not the
+idempotency key — has to be what stops a duplicate position.
+
+The two pages also do not match: the runtime-semantics guide says
+mutating methods "may accept Idempotency-Key", while the
+getting-started page says "Use a non-empty idempotency key for mutating
+requests." Send one always and treat the permissive wording as the
+error.
 
 ---
 
@@ -268,6 +316,10 @@ key — has to be what stops a duplicate position.
 ## 6. Before phase A
 
 Three of these are things only you can check, and all three are quick.
+
+The public docs have been read as far as they go. Two of the four gaps
+in section 2 are closed; these are the ones only your account can
+answer.
 
 1. **Is there an API page in your Personal Area?** Key Management is
    where keys are created. If there is no such page for your account,
