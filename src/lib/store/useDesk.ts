@@ -414,7 +414,13 @@ async function flush(): Promise<void> {
       cache: "no-store",
     });
     if (response.ok) {
-      useDesk.getState().applySnapshot((await response.json()) as DeskSnapshot);
+      const snapshot = (await response.json()) as DeskSnapshot;
+      // Only when nothing newer is already waiting. Typing into a field that
+      // emits a command per keystroke queues the next one before this reply
+      // lands, and this reply describes the desk one keystroke ago — applying
+      // it would put the older digit back under the cursor and eat the one
+      // just typed.
+      if (queue.length === 0) useDesk.getState().applySnapshot(snapshot);
     } else {
       console.warn(`[desk] command rejected (${response.status})`);
     }

@@ -23,10 +23,35 @@ export function Modal({
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
+  /**
+   * `onClose` held in a ref rather than listed as a dependency.
+   *
+   * Callers pass an inline arrow, so its identity changes on every render of
+   * the page behind the dialog. While this effect depended on it, every such
+   * render re-ran the effect — and the effect calls `focus()` on the dialog.
+   * That was invisible while the page only re-rendered when the operator did
+   * something. Once the desk moved to the server the page re-renders on every
+   * poll, so the dialog stole focus back from whatever field was being typed
+   * into, two or three times a sentence.
+   */
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  /**
+   * Whether the press that may become a click started on the backdrop.
+   *
+   * A native `<select>` renders its option list outside the dialog, so the
+   * click that dismisses it can land on the backdrop and take the whole form
+   * with it — the same way releasing a text selection dragged past the edge
+   * of the dialog would. Closing only when the press both started and ended
+   * on the backdrop makes "click away to dismiss" mean what it looks like.
+   */
+  const pressedBackdrop = useRef(false);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") closeRef.current();
     };
     document.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
@@ -36,7 +61,7 @@ export function Modal({
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -44,7 +69,13 @@ export function Modal({
     <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6">
       <div
         className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
-        onClick={onClose}
+        onPointerDown={(e) => {
+          pressedBackdrop.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && pressedBackdrop.current) onClose();
+          pressedBackdrop.current = false;
+        }}
         aria-hidden
       />
       <div
