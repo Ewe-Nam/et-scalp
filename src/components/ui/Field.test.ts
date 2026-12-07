@@ -7,9 +7,11 @@ import { syncFieldText } from "./Field";
  * It runs during render and sets state when it finds the prop and the box
  * disagreeing, which makes "do they disagree?" a question the whole page
  * depends on: an answer of "always" is a render loop, and React aborts a
- * render loop by throwing. This app has no error boundary, so that throw took
- * the page down to "This page couldn't load" the moment anyone cleared a
- * number field in order to type a new figure into it.
+ * render loop by throwing. The app had no error boundary at the time, so that
+ * throw took the page down to "This page couldn't load" the moment anyone
+ * cleared a number field in order to type a new figure into it. There is a
+ * boundary now, but it would only contain the damage; this keeps it from
+ * happening.
  *
  * An empty box is NaN, and NaN is not equal to itself. That is the whole bug,
  * and the first case below is the whole regression test.

@@ -97,8 +97,9 @@ export interface NumberFieldProps
  * render and sets state when it finds a difference. React does not apply its
  * `Object.is` bail-out to a render-phase update, so "always different" meant a
  * render loop, and React aborts at 25 with "Too many re-renders" — which this
- * app has no error boundary for, so the page died the moment anyone cleared a
- * number field to type a new figure into it.
+ * app had no error boundary for at the time, so the page died the moment
+ * anyone cleared a number field to type a new figure into it. `(desk)/error`
+ * would now catch it, but catching it still means losing the screen.
  *
  * `Object.is` rather than `!==` is the whole fix: it calls NaN equal to NaN,
  * so an empty box agrees with itself and the loop never starts.
