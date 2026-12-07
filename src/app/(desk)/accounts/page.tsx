@@ -8,14 +8,14 @@ import { money } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
-import { EmptyState, InlineNote } from "@/components/ui/Misc";
+import { EmptyState } from "@/components/ui/Misc";
 import { ConfirmDialog } from "@/components/ui/Modal";
 import { SegmentedControl } from "@/components/ui/Field";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { AccountEditor } from "@/components/accounts/AccountEditor";
 import { AccountDetailsDrawer } from "@/components/accounts/AccountDetailsDrawer";
 import { AccountBadges } from "@/components/compliance/AccountBadges";
-import { PlusIcon, ShieldIcon } from "@/components/shell/Icons";
+import { PlusIcon } from "@/components/shell/Icons";
 
 type View = "cards" | "rows";
 
@@ -90,13 +90,6 @@ export default function AccountsPage() {
           </>
         }
       />
-
-      <InlineNote tone="paper" className="mb-4" icon={<ShieldIcon className="mt-px h-3.5 w-3.5 shrink-0" />}>
-        <strong className="font-semibold">No credentials are collected.</strong> The desk never asks
-        for a broker password, investor password or API secret. When live connectivity arrives it
-        will run through a secure local MT5 agent on your own machine, or a broker-hosted
-        authorization flow — the dashboard will only ever hold a revocable token, never a password.
-      </InlineNote>
 
       {accounts.length === 0 ? (
         <EmptyState

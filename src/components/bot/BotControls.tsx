@@ -200,12 +200,7 @@ export function BotControls({
         <InlineNote tone="paper">
           Paper trading only — no order on this desk reaches a broker.
           {mode === "running" || mode === "error" ? (
-            <>
-              {" "}
-              Emergency stop halts the simulation loop and leaves simulated positions untouched
-              until you close them. In a later phase it would also send a flatten instruction to
-              the broker agent — that path does not exist in this build.
-            </>
+            <> Emergency stop halts the loop and leaves open positions as they are.</>
           ) : null}
         </InlineNote>
       </CardBody>

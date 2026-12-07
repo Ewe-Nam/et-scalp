@@ -18,7 +18,6 @@ import { SYMBOLS } from "@/lib/mock/symbols";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { Button, IconButton } from "@/components/ui/Button";
 import { NumberField, SegmentedControl, SelectField, TextField, Toggle } from "@/components/ui/Field";
-import { InlineNote } from "@/components/ui/Misc";
 import { SectionLabel } from "@/components/ui/Card";
 import { PlusIcon, TrashIcon } from "@/components/shell/Icons";
 
@@ -223,7 +222,7 @@ export function AccountEditor({
       onClose={onClose}
       width="lg"
       title={initial ? "Edit account" : "Add account"}
-      description="Connection details for a simulated broker account. No password or API secret is ever requested or stored."
+      description="Details for a simulated broker account. No password or API secret is requested."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -245,12 +244,6 @@ export function AccountEditor({
       }
     >
       <div className="space-y-5">
-        <InlineNote tone="paper">
-          This release never asks for broker passwords or investor credentials. A live connection
-          will later run through a secure local MT5 agent on your own machine, or a broker-hosted
-          authorization flow — neither of which is part of this phase.
-        </InlineNote>
-
         <div className="flex flex-col gap-1">
           <span className="text-[11.5px] font-medium text-muted">Account type</span>
           <SegmentedControl<AccountKind>

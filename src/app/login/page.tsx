@@ -46,8 +46,7 @@ export default async function LoginPage() {
           <InlineNote tone="paper">
             <span>
               <PaperBadge compact className="mr-1.5 align-middle" />
-              This desk simulates trading activity. No order it places reaches a broker, and it
-              holds no broker credentials.
+              Simulated trading. No order placed here reaches a broker.
             </span>
           </InlineNote>
 

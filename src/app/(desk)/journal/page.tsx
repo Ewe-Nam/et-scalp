@@ -10,7 +10,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { EmptyState, InlineNote, KeyValueGrid } from "@/components/ui/Misc";
+import { EmptyState, KeyValueGrid } from "@/components/ui/Misc";
 import { SelectField } from "@/components/ui/Field";
 import { toCsv, downloadCsv } from "@/lib/csv";
 
@@ -213,11 +213,6 @@ export default function JournalPage() {
           />
         </CardBody>
       </Card>
-
-      <InlineNote tone="paper" className="mb-4">
-        This timeline is immutable by design. In a later phase the same records would be written to
-        an append-only local store with a hash chain so an audit can prove nothing was altered.
-      </InlineNote>
 
       {rows.length === 0 ? (
         <EmptyState

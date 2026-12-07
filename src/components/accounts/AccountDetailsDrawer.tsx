@@ -154,9 +154,7 @@ export function AccountDetailsDrawer({
                 provider.
               </InlineNote>
             ) : (
-              <InlineNote tone="paper">
-                Standard broker account. Only the build-wide paper-trading restriction applies.
-              </InlineNote>
+              <InlineNote tone="paper">Standard broker account.</InlineNote>
             )}
 
             <ComplianceSummary account={account} evaluation={evaluation} providers={providers} />
