@@ -41,14 +41,39 @@ export type ExnessFailure =
 
 export type ExnessResult<T> = { ok: true; value: T } | { ok: false; failure: ExnessFailure };
 
-/** Reads the credentials from the environment, or reports none are set. */
-export function credentialsFrom(env: Partial<Env>): ExnessCredentials | null {
-  const apiKey = env.EXNESS_API_KEY;
-  const privateKey = env.EXNESS_PRIVATE_KEY;
-  const gatewayHost = env.EXNESS_GATEWAY_HOST;
-  const accountId = env.EXNESS_ACCOUNT_ID;
-  if (!apiKey || !privateKey || !gatewayHost || !accountId) return null;
-  return { apiKey, privateKey, gatewayHost, accountId };
+/** The four values, when they are set. All optional, because usually none is. */
+interface ExnessEnv {
+  EXNESS_API_KEY?: string;
+  EXNESS_PRIVATE_KEY?: string;
+  EXNESS_GATEWAY_HOST?: string;
+  EXNESS_ACCOUNT_ID?: string;
+}
+
+/**
+ * Reads the credentials from the environment, or reports that none are set.
+ *
+ * Typed against its own interface rather than `Env`, because these four are
+ * not declared in `cloudflare.config.ts`. That is deliberate and explained
+ * there: a declared secret is a *required* one, and the deploy refuses to
+ * go out while a declared secret is unset — so declaring credentials nobody
+ * holds yet would block every deploy of everything else.
+ *
+ * Partial credentials count as none. Three of four set is a misconfiguration,
+ * and it should read as "not connected" rather than fail later inside a
+ * signature.
+ */
+export function credentialsFrom(env: unknown): ExnessCredentials | null {
+  const { EXNESS_API_KEY, EXNESS_PRIVATE_KEY, EXNESS_GATEWAY_HOST, EXNESS_ACCOUNT_ID } =
+    (env ?? {}) as ExnessEnv;
+  if (!EXNESS_API_KEY || !EXNESS_PRIVATE_KEY || !EXNESS_GATEWAY_HOST || !EXNESS_ACCOUNT_ID) {
+    return null;
+  }
+  return {
+    apiKey: EXNESS_API_KEY,
+    privateKey: EXNESS_PRIVATE_KEY,
+    gatewayHost: EXNESS_GATEWAY_HOST,
+    accountId: EXNESS_ACCOUNT_ID,
+  };
 }
 
 function describeFailure(status: number, retryAfter: string | null, body: string): ExnessFailure {
