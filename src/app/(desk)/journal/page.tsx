@@ -21,6 +21,7 @@ const EVENT_LABEL: Record<JournalEventType, string> = {
   "bot.stop": "Bot stopped",
   "bot.restart": "Bot restarted",
   "bot.emergency-stop": "Emergency stop",
+  "bot.blocked": "Bot cannot trade",
   "signal.generated": "Strategy signal",
   "signal.rejected": "Signal rejected",
   "order.submitted": "Order submitted",

@@ -307,6 +307,47 @@ describe("the bot switch", () => {
     expect(events[0]?.type).toBe("bot.start");
     expect(events[0]?.details?.realExecution).toBe(false);
   });
+
+  /**
+   * A desk started with nothing for the loop to trade used to report
+   * "Running" and then go quiet, because declining to open a position and
+   * having no account to open one on produce exactly the same output:
+   * nothing. The warning is written at the moment start is pressed, which is
+   * the moment the operator is looking.
+   */
+  it("warns when it is started with no strategy to trade", () => {
+    const { events } = applyCommand(desk({ strategies: [], activeStrategyId: "" }), {
+      type: "setBotState",
+      state: "Running",
+    });
+
+    expect(events.map((e) => e.type)).toEqual(["bot.start", "bot.blocked"]);
+    expect(events[1]?.severity).toBe("warning");
+    expect(events[1]?.message).toContain("No strategy is active");
+  });
+
+  it("warns when the selected account is on no strategy", () => {
+    const { events } = applyCommand(desk({ strategies: [{ ...STRATEGY, accountIds: [] }] }), {
+      type: "setBotState",
+      state: "Running",
+    });
+
+    expect(events[1]?.type).toBe("bot.blocked");
+    expect(events[1]?.message).toContain(ACCOUNT.label);
+  });
+
+  it("says nothing extra when the desk is wired up", () => {
+    const { events } = applyCommand(desk(), { type: "setBotState", state: "Running" });
+    expect(events.map((e) => e.type)).toEqual(["bot.start"]);
+  });
+
+  it("does not warn when the bot is being stopped", () => {
+    const { events } = applyCommand(desk({ strategies: [], activeStrategyId: "" }), {
+      type: "setBotState",
+      state: "Stopped",
+    });
+    expect(events.map((e) => e.type)).toEqual(["bot.stop"]);
+  });
 });
 
 describe("resetting the desk", () => {

@@ -16,6 +16,7 @@ import type {
   DeskAlert,
   EffectiveRules,
   SimulatedPosition,
+  StrategyProfile,
   ValidationIssue,
 } from "../types";
 import { STALE_DATA_SECONDS } from "../risk/preflight";
@@ -145,6 +146,13 @@ export function useCompliance(now: number, accountId?: string): ComplianceEvalua
   }, [accounts, id, providers, rules, risk, activeStrategyId, selectedSymbol, now, activity]);
 }
 
+/** The strategy the bot trades, which is desk state rather than a page's. */
+export function useActiveStrategy(): StrategyProfile | undefined {
+  const strategies = useDesk((s) => s.strategies);
+  const id = useDesk((s) => s.activeStrategyId);
+  return useMemo(() => strategies.find((x) => x.id === id), [strategies, id]);
+}
+
 export function usePreflight(now: number): PreflightCheck[] {
   const account = useSelectedAccount();
   const { rules } = useEffectiveRules();
@@ -166,9 +174,10 @@ export function useReadiness(now: number): Readiness {
   const account = useSelectedAccount();
   const checks = usePreflight(now);
   const compliance = useCompliance(now);
+  const strategy = useActiveStrategy();
   return useMemo(
-    () => buildReadiness(checks, compliance, account),
-    [checks, compliance, account],
+    () => buildReadiness(checks, compliance, account, strategy),
+    [checks, compliance, account, strategy],
   );
 }
 

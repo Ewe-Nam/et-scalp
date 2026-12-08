@@ -429,6 +429,8 @@ export type JournalEventType =
   | "bot.stop"
   | "bot.restart"
   | "bot.emergency-stop"
+  /** Started, but wired such that no entry can ever be taken. */
+  | "bot.blocked"
   | "signal.generated"
   | "signal.rejected"
   | "order.submitted"

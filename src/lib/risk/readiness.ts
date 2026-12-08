@@ -11,13 +11,19 @@
  * of the operator's own recorded requirements are outstanding.
  */
 
-import type { BrokerAccount, ComplianceEvaluation } from "../types";
+import type { BrokerAccount, ComplianceEvaluation, StrategyProfile } from "../types";
+import { describeEntryBlock } from "../sim/signals";
 import type { PreflightCheck } from "./preflight";
 
 export type ReadinessKind = "operational" | "compliance" | "authorization";
 
 /** Where the operator goes to clear this row. */
-export type ReadinessTarget = "compliance" | "position-control" | "account" | "none";
+export type ReadinessTarget =
+  | "compliance"
+  | "position-control"
+  | "account"
+  | "strategy"
+  | "none";
 
 export interface ReadinessCheck extends PreflightCheck {
   kind: ReadinessKind;
@@ -56,6 +62,7 @@ export function buildReadiness(
   preflight: PreflightCheck[],
   compliance: ComplianceEvaluation,
   account: BrokerAccount | undefined,
+  strategy: StrategyProfile | undefined,
 ): Readiness {
   const operational: ReadinessCheck[] = preflight.map((c) => ({
     ...c,
@@ -105,7 +112,24 @@ export function buildReadiness(
     target: "account",
   };
 
-  const checks = [...operational, ...complianceRows, authorization];
+  // The wiring between the account and the strategy the bot trades. It had no
+  // row here, which is how a desk could show every check passing while the
+  // entry loop had no account it was allowed to touch.
+  const block = describeEntryBlock(account, strategy);
+  const assignment: ReadinessCheck = {
+    id: "strategy-assigned",
+    kind: "operational",
+    label: "Account assigned to the active strategy",
+    passed: !block,
+    detail: block
+      ? block.detail
+      : `${account?.label ?? "This account"} is traded by ${strategy?.name ?? "the active strategy"}.`,
+    remedy: block?.remedy,
+    action: block ? "Open strategies" : undefined,
+    target: "strategy",
+  };
+
+  const checks = [...operational, assignment, ...complianceRows, authorization];
   const failing = checks.filter((c) => !c.passed);
   const passed = checks.length - failing.length;
 

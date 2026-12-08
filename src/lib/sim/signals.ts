@@ -61,6 +61,50 @@ export interface SignalResult {
   halt: { accountId: string; reason: HaltReason; message: string } | null;
 }
 
+/**
+ * Why this account cannot be reached by the entry loop at all, if it cannot.
+ *
+ * The gates further down are limits: a cooldown, a loss cap, a spread too wide
+ * — each one is the desk doing its job, each one clears by itself or by the
+ * operator changing a number. The two conditions here are different in kind.
+ * They are wiring, they never clear on their own, and until one of them is
+ * dealt with the loop cannot open a position on this account no matter how
+ * long it runs.
+ *
+ * That distinction is the reason this is a named, exported function rather
+ * than two more `return none` lines. A desk with no strategy ran for 27 hours
+ * reporting "Running" and generating nothing, because an unconfigured gate and
+ * a satisfied one look identical from outside: both are silence. The readiness
+ * list and the bot's start event both call this, so what the operator reads on
+ * screen is the same test the loop actually applies.
+ *
+ * Returns null when nothing structural is in the way.
+ */
+export function describeEntryBlock(
+  account: BrokerAccount | undefined,
+  strategy: StrategyProfile | undefined,
+): { detail: string; remedy: string } | null {
+  if (!account) {
+    return {
+      detail: "No account is selected.",
+      remedy: "Add an account, or select one, before starting the bot.",
+    };
+  }
+  if (!strategy) {
+    return {
+      detail: "No strategy is active, so there is nothing for the bot to trade.",
+      remedy: "Create a strategy, assign this account to it, and make it the active one.",
+    };
+  }
+  if (!strategy.accountIds.includes(account.id)) {
+    return {
+      detail: `${account.label} is not assigned to ${strategy.name}.`,
+      remedy: `Open ${strategy.name} and tick ${account.label} under the accounts it trades.`,
+    };
+  }
+  return null;
+}
+
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
@@ -154,7 +198,13 @@ export function generateSignals(input: SignalInput): SignalResult {
   // that account's limits, exposure and P&L, so taking entries on a different
   // one would put the operator's numbers and the bot's behaviour out of step
   // with no indication which account the next trade would land in.
-  const eligible = (a: BrokerAccount) => strategy.accountIds.includes(a.id) && a.enabled;
+  //
+  // `automationEnabled` is part of the test because the readiness list shows
+  // it as a row that blocks a start. While the engine ignored it, that row was
+  // decoration: the operator could leave the opt-in off, read "blocked" on
+  // screen, and still have the bot trade the account.
+  const eligible = (a: BrokerAccount) =>
+    strategy.accountIds.includes(a.id) && a.enabled && a.automationEnabled;
   const account =
     accounts.find((a) => a.id === selectedAccountId && eligible(a)) ?? accounts.find(eligible);
   if (!account || account.status !== "Connected") return none;

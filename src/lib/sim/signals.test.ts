@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateSignals } from "./signals";
+import { describeEntryBlock, generateSignals } from "./signals";
 import type {
   BrokerAccount,
   ClosedTrade,
@@ -388,6 +388,52 @@ describe("choosing the account", () => {
     const r = signal({ accounts: [other, ACCOUNT], strategies });
 
     expect(r.opened[0].accountId).toBe("acc-2");
+  });
+
+  it("refuses an account whose simulated bot controls are off", () => {
+    // The readiness list shows this as a row that blocks a start. While the
+    // engine ignored it, that row was decoration.
+    const r = signal({ accounts: [{ ...ACCOUNT, automationEnabled: false }] });
+    expect(r.opened).toHaveLength(0);
+  });
+
+  it("refuses an account that no strategy trades", () => {
+    const strategies = [{ ...STRATEGY, accountIds: [] }];
+    expect(signal({ strategies }).opened).toHaveLength(0);
+  });
+});
+
+/**
+ * The two conditions that never clear on their own.
+ *
+ * A desk was started with an account added and no strategy created, and it
+ * reported "Running" for 27 hours while opening nothing — because an
+ * unconfigured gate and a satisfied one both look like silence from outside.
+ * These pin the description the operator is shown to the test the loop runs.
+ */
+describe("saying why a desk cannot trade at all", () => {
+  it("has nothing to report when the account is on the active strategy", () => {
+    expect(describeEntryBlock(ACCOUNT, STRATEGY)).toBeNull();
+  });
+
+  it("reports a desk with no strategy", () => {
+    expect(describeEntryBlock(ACCOUNT, undefined)?.detail).toContain("No strategy is active");
+  });
+
+  it("reports an account no strategy trades, and names both", () => {
+    const block = describeEntryBlock(ACCOUNT, { ...STRATEGY, accountIds: [] });
+    expect(block?.detail).toContain(ACCOUNT.label);
+    expect(block?.detail).toContain(STRATEGY.name);
+  });
+
+  it("reports a desk with no account", () => {
+    expect(describeEntryBlock(undefined, STRATEGY)?.detail).toContain("No account");
+  });
+
+  it("agrees with the loop: a blocked desk opens nothing", () => {
+    const strategies = [{ ...STRATEGY, accountIds: [] }];
+    expect(describeEntryBlock(ACCOUNT, strategies[0])).not.toBeNull();
+    expect(signal({ strategies }).opened).toHaveLength(0);
   });
 });
 

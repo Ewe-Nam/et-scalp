@@ -19,7 +19,7 @@ import { SEED_PROVIDERS } from "../compliance/providers";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
 import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
-import { generateSignals } from "../sim/signals";
+import { describeEntryBlock, generateSignals } from "../sim/signals";
 import type { CommandResult, DeskCommand, DeskData, FeedState } from "./types";
 
 /**
@@ -406,6 +406,20 @@ export function applyCommand(data: DeskData, command: DeskCommand): CommandResul
         Error: "connection.error",
       };
       const { state } = command;
+
+      // Starting a desk that is not wired up is the one case where "Running"
+      // means nothing will happen. The loop has no way to say so - it simply
+      // declines to open anything, every tick, in silence - so the warning
+      // goes in here, at the moment the operator is looking at the screen
+      // having just pressed start.
+      const blocked =
+        state === "Running"
+          ? describeEntryBlock(
+              data.accounts.find((a) => a.id === data.selectedAccountId),
+              data.strategies.find((x) => x.id === data.activeStrategyId),
+            )
+          : null;
+
       return {
         data: { ...data, botState: state },
         events: [
@@ -417,6 +431,18 @@ export function applyCommand(data: DeskData, command: DeskCommand): CommandResul
             command.accountId ?? null,
             null,
           ),
+          ...(blocked
+            ? [
+                makeEvent(
+                  "bot.blocked",
+                  "warning",
+                  `${blocked.detail} No simulated entries will be taken until this is resolved. ${blocked.remedy}`,
+                  { state, realExecution: false },
+                  command.accountId ?? data.selectedAccountId ?? null,
+                  null,
+                ),
+              ]
+            : []),
         ],
       };
     }
