@@ -174,11 +174,34 @@ The trading behaviour is unchanged — same engine, same signal generator,
 same risk resolution, moved rather than rewritten — and the 59 existing
 tests still pass, with 22 more over the new reducers.
 
-**Phase B — read-only connection.**
+**Phase B — read-only connection. Started.**
 A key with the Trading read-only scope, which is a documented product
 feature rather than a discipline we have to impose on ourselves. Pull
 the account snapshot, instruments and tick stream. Show live balance,
 equity and positions beside the simulated ones. Place nothing.
+
+Built so far, in `src/lib/exness/`, and all of it verifiable without a
+key: Ed25519 request signing (`sign.ts`), the read-only client with
+access-point discovery and caching (`client.ts`), the response types
+transcribed from the OpenAPI document (`types.ts`), and a diagnostic
+route at `/api/exness/status`. Thirteen tests cover the signing,
+including verification against an independent Ed25519 implementation
+over the decoded payload bytes, and the portal's published empty-body
+hash.
+
+Two things are deliberately structural rather than intentional. The one
+request function hard-codes GET and takes no method argument, and no
+order path exists anywhere in the directory — so live execution has to be
+added on purpose, not left in by accident. One workaround is worth
+knowing about: Workers' WebCrypto will not import a raw Ed25519 private
+key, and the key Exness generates is raw, so `importSigningKey` wraps the
+32-byte seed in the fixed 16-byte PKCS#8 header. A self-generated PEM
+imports directly and is the better option, because the private half is
+then never transmitted to anyone.
+
+Still to build: reconciliation, the WebSocket, and the panel that puts
+live figures beside simulated ones. Those want real response shapes to
+build against, so they wait for a key.
 
 Reconciliation gets written and tested here, while the cost of being
 wrong is zero. So does Ed25519 signing in workerd, host discovery, and
@@ -348,7 +371,10 @@ answer.
 
 Then the first move, which costs nothing and risks nothing: issue a
 **read-only** key and let phase B run against the live account with the
-bot still simulated. It proves signing, host discovery, reconciliation
+bot still simulated. The code to use it is written and waiting on four
+secrets — `EXNESS_API_KEY`, `EXNESS_PRIVATE_KEY`, `EXNESS_GATEWAY_HOST`
+and `EXNESS_ACCOUNT_ID`, each set with `cf secret put` by the person who
+holds the key. `/api/exness/status` reports whether it works. It proves signing, host discovery, reconciliation
 and symbol mapping, and it puts real Exness spreads and real costs
 beside the simulated ones — which is the comparison that tells you
 whether any of this is worth building.

@@ -64,6 +64,14 @@ export default defineConfig({
       // order path, and the credentials it holds should not have one either.
       OANDA_API_TOKEN: bindings.secret(),
       OANDA_ACCOUNT_ID: bindings.secret(),
+      // Exness, read-only (phase B). Absent until the operator sets them, and
+      // the desk treats absent as "not connected" rather than as an error.
+      // The private key is a signing key: it is set with `cf secret put` by
+      // the person who generated it and is never written into the repo.
+      EXNESS_API_KEY: bindings.secret(),
+      EXNESS_PRIVATE_KEY: bindings.secret(),
+      EXNESS_GATEWAY_HOST: bindings.secret(),
+      EXNESS_ACCOUNT_ID: bindings.secret(),
     },
   }),
 });
