@@ -1,4 +1,5 @@
 import type { BrokerAccount, RiskRuleSet, ValidationIssue } from "../types";
+import { ACCOUNT_STATUS_LABEL } from "../accounts/status";
 import type { FeedState } from "../store/useDesk";
 import { errorsOf } from "./validate";
 
@@ -34,14 +35,17 @@ export function runPreflight({
   return [
     {
       id: "account-connected",
-      label: "Account connected",
+      // Not "Account connected". Nothing in this build connects to a broker,
+      // and a row reading connected beside a real broker's name is how an
+      // operator comes to look for these simulated trades in a real account.
+      label: "Simulated feed live",
       passed: !!account && account.status === "Connected" && account.enabled,
       detail: account
         ? account.enabled
-          ? `${account.label} — ${account.status}`
+          ? `${account.label} — ${ACCOUNT_STATUS_LABEL[account.status]}`
           : `${account.label} is disabled`
         : "No account selected",
-      remedy: "Enable the account and wait for the connection status to read Connected.",
+      remedy: "Enable the account. This is the simulated feed, not a broker connection.",
     },
     {
       id: "paper-mode",

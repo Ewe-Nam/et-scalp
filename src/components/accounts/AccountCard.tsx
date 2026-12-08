@@ -4,6 +4,7 @@ import { useState } from "react";
 import { cn } from "@/lib/cn";
 import type { BrokerAccount } from "@/lib/types";
 import { maskAccountId, money, pct, timeAgo } from "@/lib/format";
+import { ACCOUNT_STATUS_LABEL, notLinkedNote } from "@/lib/accounts/status";
 import { Badge } from "@/components/ui/Badge";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -63,6 +64,15 @@ export function AccountCard({
             <p className="mt-0.5 truncate text-[11.5px] text-muted">
               {account.broker}, {account.platform}, {account.server}
             </p>
+            {/*
+              Said on the card rather than left to the Paper badge alone. The
+              line above names a broker, a platform and a server, which together
+              read as a live account; one of them being a real broker's name is
+              exactly why someone would go looking for these trades there.
+            */}
+            <p className="mt-0.5 truncate text-[10.5px] text-subtle">
+              {notLinkedNote(account.broker)}
+            </p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -77,7 +87,7 @@ export function AccountCard({
 
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
         <Badge tone={STATUS_TONE[account.status]} dot>
-          {account.status}
+          {ACCOUNT_STATUS_LABEL[account.status]}
         </Badge>
         <Badge tone="paper">{account.mode} mode</Badge>
         <AccountBadges account={account} providers={providers} compact />

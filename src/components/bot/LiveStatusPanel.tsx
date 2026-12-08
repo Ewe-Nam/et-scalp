@@ -7,6 +7,8 @@ import type { Readiness } from "@/lib/risk/readiness";
 import type { ComplianceEvaluation } from "@/lib/types";
 import { useDesk } from "@/lib/store/useDesk";
 import { money, pct, timeAgo } from "@/lib/format";
+import { ACCOUNT_STATUS_LABEL } from "@/lib/accounts/status";
+import type { ConnectionStatus } from "@/lib/types";
 import { Card } from "@/components/ui/Card";
 import { Badge, PaperBadge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
@@ -18,7 +20,7 @@ import { AlertIcon, CheckIcon } from "@/components/shell/Icons";
 
 export interface LiveStatusProps {
   accountLabel: string;
-  accountStatus: string;
+  accountStatus: ConnectionStatus;
   symbol: string;
   strategyName: string | null;
   now: number;
@@ -108,7 +110,7 @@ export function LiveStatusPanel(props: LiveStatusProps) {
             ) : null}
             {accountStatus !== "Connected" ? (
               <Badge tone={accountStatus === "Delayed" ? "warn" : "short"} dot>
-                {accountStatus}
+                {ACCOUNT_STATUS_LABEL[accountStatus]}
               </Badge>
             ) : null}
           </span>
