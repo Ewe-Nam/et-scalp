@@ -60,6 +60,26 @@ export function LiveOverviewWorkspace() {
         currency={currency}
       />
 
+      {/*
+        The controls sit directly under the status panel, above the numbers.
+
+        They used to be the last thing on the page, below the whole
+        performance section and the chart, which meant starting or stopping
+        the bot was a scroll — and a stop is the one action on this screen
+        that is ever urgent. The reading order now matches what the screen is
+        for: what the desk is doing, what you can do about it, then how it
+        has gone.
+
+        Controls first, checklist beside them, because on a narrow screen the
+        single column follows source order and the buttons should not be
+        under the list again. The two belong together: the checklist is what
+        explains a disabled Start.
+      */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <BotControls readiness={readiness} />
+        <PreflightChecklist readiness={readiness} />
+      </div>
+
       {/* Metrics in three tiers of importance. Risk stays above win rate. */}
       <section aria-label="Simulated performance" className="space-y-3">
         {/* Primary — the three numbers that decide whether to keep trading.
@@ -191,11 +211,6 @@ export function LiveOverviewWorkspace() {
       </section>
 
       <ChartPanel />
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <PreflightChecklist readiness={readiness} />
-        <BotControls readiness={readiness} />
-      </div>
 
       {alerts.length ? (
         <Card>
