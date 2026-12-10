@@ -86,7 +86,7 @@ export function LiveStatusPanel(props: LiveStatusProps) {
 
   return (
     <>
-      <Card className={cn("overflow-hidden", style.ring)}>
+      <Card className={cn("overflow-hidden", style.edge)}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 sm:px-5">
           {/* 1 — mode. What the prices are lives in the top bar, on every screen. */}
           <PaperBadge compact />

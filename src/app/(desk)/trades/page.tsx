@@ -337,7 +337,7 @@ function TradesTable({
                       <Button size="sm" onClick={() => onModify(p)}>
                         Modify
                       </Button>
-                      <Button size="sm" variant="danger" onClick={() => onClose(p)}>
+                      <Button size="sm" variant="danger-quiet" onClick={() => onClose(p)}>
                         Close
                       </Button>
                     </div>
@@ -440,7 +440,7 @@ function TradeCard({
         <Button size="sm" block onClick={onModify}>
           Modify
         </Button>
-        <Button size="sm" block variant="danger" onClick={onClose}>
+        <Button size="sm" block variant="danger-quiet" onClick={onClose}>
           Close
         </Button>
       </div>

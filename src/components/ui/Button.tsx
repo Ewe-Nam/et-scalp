@@ -3,7 +3,14 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
-type Variant = "primary" | "secondary" | "ghost" | "danger" | "warn" | "success";
+type Variant =
+  | "primary"
+  | "secondary"
+  | "ghost"
+  | "danger"
+  | "danger-quiet"
+  | "warn"
+  | "success";
 type Size = "sm" | "md" | "lg";
 
 const VARIANTS: Record<Variant, string> = {
@@ -13,6 +20,18 @@ const VARIANTS: Record<Variant, string> = {
     "bg-surface-2 text-fg border border-line hover:border-line-strong hover:bg-surface-3",
   ghost: "bg-transparent text-muted border border-transparent hover:bg-surface-2 hover:text-fg",
   danger: "bg-short text-white border border-transparent hover:brightness-110",
+  /*
+    A destructive action that repeats.
+
+    `danger` is a solid red fill, which is right for the one button in a
+    confirm dialog and wrong for a button that appears on every row of a
+    table: eight filled red buttons down the right edge out-shout the P&L
+    column, and this theme's whole premise is that a red number is the
+    loudest thing on a screen. This still reads as destructive, and still
+    loses to the numbers.
+  */
+  "danger-quiet":
+    "bg-surface-2 text-short border border-short/25 hover:border-short/55 hover:bg-short-soft",
   warn: "bg-warn-soft text-warn border border-warn/30 hover:brightness-105",
   success: "bg-long-soft text-long border border-long/30 hover:brightness-105",
 };

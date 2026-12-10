@@ -48,15 +48,24 @@ export function SideNav({
         </div>
         <AccountSelector />
         {account ? (
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg border border-line bg-surface-2 px-2.5 py-2 text-[10.5px]">
+          /*
+            Was 10.5px for the whole block. These four are the figures an
+            operator glances at on every screen without leaving the page they
+            are on, and at that size the equity reads as a caption rather than
+            a number. Equity is the one that matters, so it carries weight;
+            the other three stay quiet behind it.
+          */
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg border border-line bg-surface-2 px-2.5 py-2.5 text-[11px]">
             <dt className="text-subtle">Equity</dt>
-            <dd className="tabular text-right text-fg">{money(account.equity, account.currency)}</dd>
+            <dd className="tabular text-right text-[12.5px] font-semibold leading-none text-fg">
+              {money(account.equity, account.currency)}
+            </dd>
             <dt className="text-subtle">Free margin</dt>
-            <dd className="tabular text-right text-fg">{money(account.freeMargin, account.currency, 0)}</dd>
+            <dd className="tabular text-right text-muted">{money(account.freeMargin, account.currency, 0)}</dd>
             <dt className="text-subtle">Leverage</dt>
-            <dd className="tabular text-right text-fg">1:{account.leverage}</dd>
+            <dd className="tabular text-right text-muted">1:{account.leverage}</dd>
             <dt className="text-subtle">Open</dt>
-            <dd className="tabular text-right text-fg">{openCount} ticket(s)</dd>
+            <dd className="tabular text-right text-muted">{openCount} ticket(s)</dd>
           </dl>
         ) : null}
       </div>
