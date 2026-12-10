@@ -50,13 +50,16 @@ there is no Python in workerd, no MT5, no room for a multi-year bar
 history or a CPU-bound optimisation. None of that requires owning the
 trading loop.
 
-**The recommendation this audit lands on:** build the Python engine as a
-**research and signal service**, and leave the Durable Object as the
-owner of the trading loop and of desk state. The engine proposes; the
-desk disposes. Sections 5 and 8 are written against that shape. Section
-10 states the decision plainly in case you want the other one — it is
-your call, not mine, and the alternative is defensible if you accept
-that the bot stops when the lid closes.
+**Settled.** The Durable Object keeps the trading loop and stays the
+owner of desk state. The Python engine is a **research and signal
+service**: it proposes, the desk disposes. Sections 5 and 8 are written
+against that shape, and section 10.1 records the decision.
+
+The consequence to hold on to, because every later master inherits it:
+**the laptop being off is a degraded mode, not an outage.** The desk
+keeps running, keeps managing open positions, and keeps evaluating
+stops with no engine attached. Everything built from here has to work
+when the engine is absent, and has to say on screen that it is.
 
 ---
 
@@ -627,11 +630,11 @@ throughout Masters 02 to 08.
 
 ## 10. Decisions needed before Master 02
 
-1. **Who owns the trading loop?** The recommendation is the Durable
-   Object, with the engine proposing. The alternative — the engine owns
-   it — is workable and cheaper to build, and costs you a bot that only
-   runs when the laptop is on. This is the decision everything else
-   hangs from.
+1. ~~**Who owns the trading loop?**~~ **Decided: the Durable Object.**
+   The engine proposes and never holds a position it believes in. R1 is
+   closed by this: there is one writer to desk state, and it is the
+   desk. R2 becomes a degraded mode to design for rather than a risk to
+   mitigate.
 2. **Inbound or outbound?** The recommendation is outbound-only from the
    laptop. The brief specifies a localhost API with a CORS allowlist;
    that still exists for local tooling either way.
