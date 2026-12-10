@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useDesk } from "@/lib/store/useDesk";
 import type { BotState } from "@/lib/types";
@@ -10,7 +10,8 @@ import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
-import { PauseIcon, PlayIcon, StopIcon } from "@/components/shell/Icons";
+import { PauseIcon, PlayIcon, PowerIcon, StopIcon } from "@/components/shell/Icons";
+import { cn } from "@/lib/cn";
 
 type Action = "start" | "pause" | "resume" | "stop" | "emergency" | "close-all" | null;
 
@@ -41,6 +42,52 @@ const MODE_COPY: Record<Mode, { badge: string; tone: "short" | "warn" | "long" |
   error: { badge: "Error", tone: "short" },
 };
 
+/** One short line under the state word. Never more than a line. */
+const HINT: Record<Mode, string> = {
+  blocked: "Clear the checks to start.",
+  ready: "Press to start in paper mode.",
+  running: "Taking simulated entries.",
+  paused: "Holding. No new entries.",
+  error: "The loop stopped on an error.",
+};
+
+/** A small round button flanking the dial. */
+function Satellite({
+  label,
+  icon,
+  tone,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  icon: ReactNode;
+  tone?: "danger";
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <div className="flex w-14 flex-col items-center gap-1.5">
+      <button
+        type="button"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+        className={cn(
+          "flex h-11 w-11 items-center justify-center rounded-full border transition active:scale-95",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+          "disabled:cursor-not-allowed disabled:opacity-35 disabled:active:scale-100",
+          tone === "danger"
+            ? "border-short/30 bg-short-soft text-short hover:border-short/60"
+            : "border-line bg-surface-2 text-muted hover:border-line-strong hover:text-fg",
+        )}
+      >
+        {icon}
+      </button>
+      <span className="text-[10.5px] leading-tight text-subtle">{label}</span>
+    </div>
+  );
+}
+
 export function BotControls({
   readiness,
   onReviewError,
@@ -64,6 +111,10 @@ export function BotControls({
   const mode = modeFor(botState, readiness.ready);
   const copy = MODE_COPY[mode];
   const blocked = !readiness.ready && (mode === "blocked" || mode === "paused");
+  /** The dial is "on" whenever the loop is live, paused included. */
+  const powerOn = mode === "running" || mode === "paused";
+  const canPower = mode === "ready" || powerOn;
+  const hint = HINT[mode];
   const transition = (state: BotState, note: string) => setBotState(state, note);
 
   // Shown in every mode where it can do something, and nowhere else.
@@ -84,106 +135,118 @@ export function BotControls({
           </Badge>
         }
       />
-      <CardBody className="space-y-3">
-        <div className="flex flex-wrap gap-2">
-          {mode === "blocked" ? (
-            <>
-              {/* Disabled rather than replaced by a shortcut to one fix. What
-                  blocks a start is not always compliance, so the button that
-                  opens the checklist is the honest route. */}
-              <Button variant="primary" icon={<PlayIcon className="h-4 w-4" />} disabled>
-                Start
-              </Button>
-              <Button onClick={() => setListOpen(true)}>Why blocked?</Button>
-              {closeAll}
-            </>
-          ) : null}
+      <CardBody>
+        {/*
+          One dial, not a row of equal buttons.
 
-          {mode === "ready" ? (
-            <>
-              <Button
-                variant="primary"
-                icon={<PlayIcon className="h-4 w-4" />}
-                onClick={() => setPending("start")}
-              >
-                Start
-              </Button>
-              <Button onClick={() => setListOpen(true)}>Checklist</Button>
-              {closeAll}
-            </>
-          ) : null}
+          Starting and stopping the bot is the single most consequential thing
+          on this desk, and it was sitting in a line of same-sized buttons
+          where it read like "export csv". It is now the centre of the card:
+          one large control that is green when the bot is off and red when it
+          is running, so the state is legible from arm's length and the stop
+          is a target you cannot miss in a hurry.
 
-          {mode === "running" ? (
-            <>
-              <Button
-                variant="warn"
-                icon={<PauseIcon className="h-4 w-4" />}
-                onClick={() => setPending("pause")}
-              >
-                Pause
-              </Button>
-              <Button
-                variant="danger"
-                icon={<StopIcon className="h-4 w-4" />}
-                onClick={() => setPending("emergency")}
-              >
-                Emergency stop
-              </Button>
-              {closeAll}
-            </>
-          ) : null}
+          Pause and emergency stop flank it as smaller satellites. They are
+          real actions, so they stay reachable, but they are not the thing you
+          are looking for when you open this screen.
+        */}
+        <div className="flex flex-col items-center py-1 text-center">
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                mode === "running" && "animate-pulse bg-long",
+                mode === "paused" && "bg-warn",
+                (mode === "blocked" || mode === "error") && "bg-short",
+                mode === "ready" && "bg-muted",
+              )}
+            />
+            <span className="text-[12.5px] font-semibold tracking-tight">{copy.badge}</span>
+          </div>
 
-          {mode === "paused" ? (
-            <>
-              <Button
-                variant="primary"
-                icon={<PlayIcon className="h-4 w-4" />}
-                disabled={!readiness.ready}
-                title={readiness.ready ? undefined : "Resolve the outstanding readiness rows first."}
-                onClick={() => setPending("resume")}
-              >
-                Resume
-              </Button>
-              <Button icon={<StopIcon className="h-4 w-4" />} onClick={() => setPending("stop")}>
-                Stop
-              </Button>
-              {closeAll}
-            </>
-          ) : null}
+          <p className="mt-1 h-4 text-[11px] text-subtle">{hint}</p>
 
-          {mode === "error" ? (
-            <>
-              {/* The error itself is recorded in the journal, so that is where
-                  "review" sends the operator unless a handler says otherwise. */}
+          <div className="mt-3 flex items-center justify-center gap-5">
+            <Satellite
+              label={mode === "paused" ? "Resume" : "Pause"}
+              icon={
+                mode === "paused" ? (
+                  <PlayIcon className="h-4 w-4" />
+                ) : (
+                  <PauseIcon className="h-4 w-4" />
+                )
+              }
+              disabled={mode === "paused" ? !readiness.ready : mode !== "running"}
+              onClick={() => setPending(mode === "paused" ? "resume" : "pause")}
+            />
+
+            <button
+              type="button"
+              disabled={!canPower}
+              aria-label={powerOn ? "Stop the bot" : "Start the bot in paper mode"}
+              onClick={() => setPending(powerOn ? "stop" : "start")}
+              className={cn(
+                "flex h-[86px] w-[86px] items-center justify-center rounded-full text-white",
+                "shadow-lg transition active:scale-95",
+                "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent",
+                "disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-subtle disabled:shadow-none disabled:active:scale-100",
+                powerOn ? "bg-short-fill hover:brightness-115" : "bg-long-fill hover:brightness-115",
+              )}
+            >
+              <PowerIcon className="h-9 w-9" strokeWidth={1.6} />
+            </button>
+
+            <Satellite
+              label="Emergency stop"
+              icon={<StopIcon className="h-4 w-4" />}
+              tone="danger"
+              disabled={mode !== "running" && mode !== "error" && mode !== "paused"}
+              onClick={() => setPending("emergency")}
+            />
+          </div>
+
+          <p className="mt-2.5 text-[12.5px] font-semibold">
+            {canPower ? (powerOn ? "Turn off" : "Turn on") : "Unavailable"}
+          </p>
+        </div>
+
+        {/* A dead power button with no reason beside it is the silence this
+            desk has already been fixed once for. */}
+        {blocked ? (
+          <div className="mt-3 flex items-center justify-center gap-2 border-t border-line pt-3">
+            <span className="text-[11.5px] text-short">
+              {readiness.actionsRequired} check{readiness.actionsRequired === 1 ? "" : "s"} to clear.
+            </span>
+            <Button size="sm" onClick={() => setListOpen(true)}>
+              Why blocked?
+            </Button>
+          </div>
+        ) : null}
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          {/* Required labelling. One line, but it stays. */}
+          <p className="text-[11px] text-subtle">Paper trading only — no order reaches a broker.</p>
+          <div className="flex gap-2">
+            {openCount > 0 ? (
+              <Button size="sm" variant="danger" onClick={() => setPending("close-all")}>
+                Close all
+              </Button>
+            ) : null}
+            {!blocked ? (
+              <Button size="sm" onClick={() => setListOpen(true)}>
+                Checklist
+              </Button>
+            ) : null}
+            {mode === "error" ? (
               <Button
-                variant="primary"
+                size="sm"
                 onClick={() => (onReviewError ? onReviewError() : router.push("/journal"))}
               >
                 Review error
               </Button>
-              <Button
-                variant="danger"
-                icon={<StopIcon className="h-4 w-4" />}
-                onClick={() => setPending("emergency")}
-              >
-                Emergency stop
-              </Button>
-              {closeAll}
-            </>
-          ) : null}
+            ) : null}
+          </div>
         </div>
-
-        {/* A greyed-out button with no reason beside it is the silence this
-            desk has already been fixed once for. One line, and the checklist
-            a click away, is the least that can replace the panel. */}
-        {blocked ? (
-          <p className="text-[11.5px] leading-snug text-short">
-            {readiness.actionsRequired} check{readiness.actionsRequired === 1 ? "" : "s"} to clear.
-          </p>
-        ) : null}
-
-        {/* Required labelling. It is one line, not a paragraph, but it stays. */}
-        <p className="text-[11px] leading-snug text-subtle">Paper trading only — no order reaches a broker.</p>
       </CardBody>
 
       <Modal

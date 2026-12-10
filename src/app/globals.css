@@ -37,6 +37,8 @@
      marker can stay legible without the primary button turning pastel. */
   --accent-fill: #235a7e;
   --accent-fill-fg: #f4f9fc;
+  --long-fill: #0d7f5c;
+  --short-fill: #b3302d;
   --long: #10795a;
   --long-soft: #dcf1e8;
   --short: #b4322f;
@@ -70,6 +72,8 @@
   --accent-fg: #0a0c0f;
   --accent-fill: #2d6287;
   --accent-fill-fg: #eaf3fa;
+  --long-fill: #12986d;
+  --short-fill: #c8413c;
   --long: #5fd3a0;
   --long-soft: #0e2a21;
   --short: #f0877f;
@@ -100,6 +104,8 @@
   --color-accent-fg: var(--accent-fg);
   --color-accent-fill: var(--accent-fill);
   --color-accent-fill-fg: var(--accent-fill-fg);
+  --color-long-fill: var(--long-fill);
+  --color-short-fill: var(--short-fill);
   --color-long: var(--long);
   --color-long-soft: var(--long-soft);
   --color-short: var(--short);

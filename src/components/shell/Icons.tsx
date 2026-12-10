@@ -208,6 +208,15 @@ export function StopIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function PowerIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg {...base(props)}>
+      <path d="M10 2.8v7" />
+      <path d="M14.8 5.4a6.6 6.6 0 1 1-9.6 0" />
+    </svg>
+  );
+}
+
 export function RestartIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...base(props)}>
