@@ -19,7 +19,6 @@ import { Stat, StatGroup } from "@/components/ui/Stat";
 import { InlineNote } from "@/components/ui/Misc";
 import { BotControls } from "@/components/bot/BotControls";
 import { LiveStatusPanel } from "@/components/bot/LiveStatusPanel";
-import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
 import { ChartPanel } from "@/components/chart/ChartPanel";
 
 export function LiveOverviewWorkspace() {
@@ -70,15 +69,12 @@ export function LiveOverviewWorkspace() {
         for: what the desk is doing, what you can do about it, then how it
         has gone.
 
-        Controls first, checklist beside them, because on a narrow screen the
-        single column follows source order and the buttons should not be
-        under the list again. The two belong together: the checklist is what
-        explains a disabled Start.
+        The readiness checklist no longer sits beside them. It is one click
+        away inside the controls instead, because it is a list you read once
+        to unblock a start and never again, and on this screen it took as
+        much room as the numbers it sat above.
       */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <BotControls readiness={readiness} />
-        <PreflightChecklist readiness={readiness} />
-      </div>
+      <BotControls readiness={readiness} />
 
       {/* Metrics in three tiers of importance. Risk stays above win rate. */}
       <section aria-label="Simulated performance" className="space-y-3">

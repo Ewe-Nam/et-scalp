@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { InlineNote } from "@/components/ui/Misc";
 import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
 import { PauseIcon, PlayIcon, StopIcon } from "@/components/shell/Icons";
 
@@ -29,32 +28,17 @@ function modeFor(botState: BotState, ready: boolean): Mode {
   return "ready";
 }
 
-const MODE_COPY: Record<Mode, { badge: string; tone: "short" | "warn" | "long" | "neutral"; line: string }> = {
-  blocked: {
-    badge: "Blocked",
-    tone: "short",
-    line: "Outstanding requirements are listed in the readiness checklist. Clear them to enable a simulated start.",
-  },
-  ready: {
-    badge: "Ready",
-    tone: "long",
-    line: "Every readiness row passes.",
-  },
-  running: {
-    badge: "Running",
-    tone: "long",
-    line: "The simulation loop is generating signals and simulated orders for this account.",
-  },
-  paused: {
-    badge: "Paused",
-    tone: "warn",
-    line: "Open simulated positions keep their stops and targets. No new entries are being taken.",
-  },
-  error: {
-    badge: "Error",
-    tone: "short",
-    line: "The simulation loop stopped on an error. Review it before starting again.",
-  },
+/**
+ * The badge is the whole status report now. Each mode used to carry a
+ * sentence of explanation under the buttons; the badge already says the same
+ * thing in one word, and the sentences made a control panel read like a page.
+ */
+const MODE_COPY: Record<Mode, { badge: string; tone: "short" | "warn" | "long" | "neutral" }> = {
+  blocked: { badge: "Blocked", tone: "short" },
+  ready: { badge: "Ready", tone: "long" },
+  running: { badge: "Running", tone: "long" },
+  paused: { badge: "Paused", tone: "warn" },
+  error: { badge: "Error", tone: "short" },
 };
 
 export function BotControls({
@@ -79,13 +63,14 @@ export function BotControls({
 
   const mode = modeFor(botState, readiness.ready);
   const copy = MODE_COPY[mode];
+  const blocked = !readiness.ready && (mode === "blocked" || mode === "paused");
   const transition = (state: BotState, note: string) => setBotState(state, note);
 
   // Shown in every mode where it can do something, and nowhere else.
   const closeAll =
     openCount > 0 ? (
       <Button variant="danger" onClick={() => setPending("close-all")}>
-        Close all simulated positions
+        Close all
       </Button>
     ) : null;
 
@@ -93,7 +78,6 @@ export function BotControls({
     <Card>
       <CardHeader
         title="Bot control"
-        subtitle="Start, pause and stop the simulation loop for this account."
         actions={
           <Badge tone={copy.tone} dot>
             {copy.badge}
@@ -104,10 +88,13 @@ export function BotControls({
         <div className="flex flex-wrap gap-2">
           {mode === "blocked" ? (
             <>
-              <Button variant="primary" onClick={() => router.push("/accounts")}>
-                Complete compliance review
+              {/* Disabled rather than replaced by a shortcut to one fix. What
+                  blocks a start is not always compliance, so the button that
+                  opens the checklist is the honest route. */}
+              <Button variant="primary" icon={<PlayIcon className="h-4 w-4" />} disabled>
+                Start
               </Button>
-              <Button onClick={() => setListOpen(true)}>View blocked requirements</Button>
+              <Button onClick={() => setListOpen(true)}>Why blocked?</Button>
               {closeAll}
             </>
           ) : null}
@@ -119,9 +106,9 @@ export function BotControls({
                 icon={<PlayIcon className="h-4 w-4" />}
                 onClick={() => setPending("start")}
               >
-                Start simulated bot
+                Start
               </Button>
-              <Button onClick={() => setListOpen(true)}>View checklist</Button>
+              <Button onClick={() => setListOpen(true)}>Checklist</Button>
               {closeAll}
             </>
           ) : null}
@@ -133,7 +120,7 @@ export function BotControls({
                 icon={<PauseIcon className="h-4 w-4" />}
                 onClick={() => setPending("pause")}
               >
-                Pause new entries
+                Pause
               </Button>
               <Button
                 variant="danger"
@@ -155,10 +142,10 @@ export function BotControls({
                 title={readiness.ready ? undefined : "Resolve the outstanding readiness rows first."}
                 onClick={() => setPending("resume")}
               >
-                Resume bot
+                Resume
               </Button>
               <Button icon={<StopIcon className="h-4 w-4" />} onClick={() => setPending("stop")}>
-                Stop bot
+                Stop
               </Button>
               {closeAll}
             </>
@@ -186,23 +173,17 @@ export function BotControls({
           ) : null}
         </div>
 
-        <p className="text-[11.5px] leading-snug text-muted">{copy.line}</p>
-
-        {mode === "paused" && !readiness.ready ? (
-          <InlineNote tone="short">
-            <strong className="font-semibold">Resume is unavailable.</strong>{" "}
-            {readiness.actionsRequired} readiness row
-            {readiness.actionsRequired === 1 ? "" : "s"} still need attention on{" "}
-            {account?.label ?? "this account"}.
-          </InlineNote>
+        {/* A greyed-out button with no reason beside it is the silence this
+            desk has already been fixed once for. One line, and the checklist
+            a click away, is the least that can replace the panel. */}
+        {blocked ? (
+          <p className="text-[11.5px] leading-snug text-short">
+            {readiness.actionsRequired} check{readiness.actionsRequired === 1 ? "" : "s"} to clear.
+          </p>
         ) : null}
 
-        <InlineNote tone="paper">
-          Paper trading only — no order on this desk reaches a broker.
-          {mode === "running" || mode === "error" ? (
-            <> Emergency stop halts the loop and leaves open positions as they are.</>
-          ) : null}
-        </InlineNote>
+        {/* Required labelling. It is one line, not a paragraph, but it stays. */}
+        <p className="text-[11px] leading-snug text-subtle">Paper trading only — no order reaches a broker.</p>
       </CardBody>
 
       <Modal
