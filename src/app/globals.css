@@ -57,13 +57,13 @@
 }
 
 [data-theme="dark"] {
-  --bg: #0a0c0f;
-  --bg-grad: #0c0f13;
-  --surface: #12161b;
-  --surface-2: #171c22;
-  --surface-3: #1e242c;
-  --border: #232a33;
-  --border-strong: #333d48;
+  --bg: #080a0d;
+  --bg-grad: #0a0d11;
+  --surface: #161b22;
+  --surface-2: #1c222a;
+  --surface-3: #242c36;
+  --border: #2b333e;
+  --border-strong: #3d4854;
   --fg: #e6eaef;
   --fg-muted: #96a1ae;
   --fg-subtle: #6a7682;
@@ -84,7 +84,7 @@
   --info-soft: #191e28;
   --paper: #b4a4e2;
   --paper-soft: #1d192c;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 1px rgb(0 0 0 / 0.3);
   --shadow-pop: 0 16px 40px rgb(0 0 0 / 0.55);
   --grid-line: rgb(230 234 239 / 0.055);
 }
@@ -190,9 +190,9 @@ input[type="number"] {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  font-size: clamp(2rem, 1.25rem + 2.6vw, 3rem);
-  line-height: 0.95;
-  letter-spacing: -0.035em;
+  font-size: clamp(1.5rem, 1.1rem + 1.4vw, 2.125rem);
+  line-height: 1;
+  letter-spacing: -0.03em;
 }
 
 /*
