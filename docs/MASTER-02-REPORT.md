@@ -1,0 +1,407 @@
+# ET Scalp — Master 02 completion report
+
+Engine protocol, authentication and Python agent foundation.
+
+| | |
+|---|---|
+| Branch | `feature/python-engine-foundation` |
+| Implementation commit | `a6e27f399a839352a1c0343090d6fc8017a439f9` (`a6e27f3`) |
+| `main` | Untouched, still `9c10f72` |
+| Base audit | `docs/MASTER-01-AUDIT.md` |
+
+---
+
+## 1. Executive summary
+
+The Worker and a Python engine on the operator's laptop can now authenticate
+to each other and exchange a request. They exchange nothing else. The agent
+asks whether there is work; the Worker answers that there is none. That is the
+deliverable in full, and it is deliberately the whole of it.
+
+No proposal is generated, submitted or accepted. No broker library is
+installed, imported or referenced. No order path exists on either side, and
+the absence is asserted by tests rather than promised in prose.
+
+Three decisions are worth reading before the detail, because each went against
+the shorter version of itself:
+
+**Replay protection is D1, not a Map.** A Worker runs many isolates, so a
+module-scope `Map` is not merely non-durable — it is wrong, because the same
+nonce replayed against a different isolate would be accepted. It is also the
+wrong shape: any "check if it exists, then store it" has a window for a
+concurrent duplicate. The claim is one `INSERT OR IGNORE` against a primary
+key, which removes the window instead of narrowing it.
+
+**The nonce is claimed last, after the token is verified.** Claiming first
+would let anyone who can reach the route fill our D1 with rows at one request
+each. There is a test asserting an unauthenticated request leaves the store
+untouched.
+
+**The proposal route validates before it refuses.** Refusing first is one line
+shorter and makes the endpoint useless: a well-formed proposal and a malformed
+one would get the same answer, and an engine author would learn nothing until
+the phase that accepts them.
+
+---
+
+## 2. Files created
+
+25 files.
+
+**Contract and verification (TypeScript)**
+
+| File | Lines | Purpose |
+|---|---|---|
+| `src/lib/engine/types.ts` | 313 | The wire contract, free of React and desk state |
+| `src/lib/engine/verify.ts` | 263 | Token, envelope, clock and replay verification |
+| `src/lib/engine/proposal.ts` | 230 | Strict proposal validation |
+| `src/lib/engine/heartbeat.ts` | 143 | Last-seen record and the five connectivity states |
+| `src/lib/engine/verify.test.ts` | 63 tests | |
+| `src/lib/engine/proposal.test.ts` | 65 tests | |
+
+**Worker routes**
+
+| File | Purpose |
+|---|---|
+| `src/app/api/engine/poll/route.ts` | Agent polls; answers "no work" |
+| `src/app/api/engine/proposal/route.ts` | Validates, then refuses with 501 |
+| `src/app/api/engine/status/route.ts` | Operator-session status |
+
+**Database**
+
+`drizzle/0002_engine_protocol.sql` — `engine_nonce` and `engine_heartbeat`.
+
+**Python engine**
+
+`engine/pyproject.toml`, `engine/README.md`, `engine/.env.example`,
+`engine/src/et_engine/{__init__,__main__,config,protocol,client,agent,api,logging_config}.py`,
+`engine/tests/{test_config,test_protocol,test_agent}.py`.
+
+`__main__.py` is one file beyond the brief's structure: without it the package
+is a library nobody can start. It is wiring only.
+
+**Documents**
+
+`docs/ENGINE-PROTOCOL.md` (471 lines), this report.
+
+## 3. Files modified
+
+One: `.gitignore`, eleven lines added for the Python environment, its secrets
+and its caches.
+
+**Nothing else in the repository was touched.** No existing module, route,
+reducer, test or configuration file was edited — verified by `git diff --stat`
+against the commit, which reports exactly `1 file changed, 11 insertions(+)`
+alongside 25 additions.
+
+---
+
+## 4. Final protocol design
+
+Full contract in `docs/ENGINE-PROTOCOL.md`. The shape:
+
+- **Outbound only.** The laptop initiates every exchange; the Worker never
+  dials it. No inbound port, no tunnel, no CORS for engine traffic, no Private
+  Network Access dependency. Those problems are absent rather than solved.
+- **Three endpoints.** `/api/engine/poll` and `/api/engine/proposal` take the
+  agent token; `/api/engine/status` takes the existing operator session. Two
+  authentication systems that deliberately do not overlap — accepting the agent
+  token on `/status` would let anything holding it read the desk, and accepting
+  a session on `/poll` would let a browser impersonate the engine.
+- **Envelope in headers**: `authorization`, `x-engine-timestamp` (digits-only
+  epoch ms), `x-engine-nonce` (32 lowercase hex), `x-engine-request-id`.
+- **Polling**: 30 s normal, server-directed; 5 s backoff base doubling to a
+  300 s ceiling with up to 20 % subtractive jitter. The agent never polls
+  faster than its own floor whatever the Worker asks for.
+- **Proposals**: defined and validated, refused with 501.
+
+## 5. Authentication implementation
+
+`ENGINE_AGENT_TOKEN`, minimum 32 characters, bearer over HTTPS, held in exactly
+two places: a Worker secret and `engine/.env`.
+
+Comparison is `timingSafeEqual` in `verify.ts`: both values HMAC-SHA256'd under
+a random per-isolate key, digests compared with a fixed 32-iteration XOR
+accumulation.
+
+**Stated honestly, as the brief asked.** The loop is genuinely independent of
+its inputs, and because the digests are fixed-length it leaks nothing about the
+token's *length* either — which an `a.length === b.length` guard hands over
+immediately. What is **not** claimed is that WebCrypto's HMAC is formally
+constant-time; it is not specified to be, in workerd or in Node. What the
+construction guarantees is that any remaining variation is over data the
+attacker cannot predict or control.
+
+`crypto.subtle.timingSafeEqual` exists in workerd and would be the obvious
+choice. It does not exist in Node, where the tests run, and a security
+primitive exercised only in production is not an improvement.
+
+**Evidence.** Thirteen comparison tests cover identical strings, differences in
+the first, middle and last character, shorter, longer, empty and 10,000-character
+inputs, and non-ASCII. A wrong token and a wrong-length token both return
+`invalid-token`, asserted, so the reason code cannot become a length oracle.
+There is no wall-clock timing assertion, and the test file says why: it would
+pass on a quiet laptop, fail in CI under load, and be deleted within a month.
+
+## 6. Replay protection: storage and concurrency
+
+**Storage:** D1, `engine_nonce`, `nonce TEXT PRIMARY KEY`.
+
+**The claim is the insert.** `INSERT OR IGNORE` reports `changes = 1` for the
+request that won and `0` for one that lost. There is no read-then-write window.
+
+**Concurrency evidence:** `verify.test.ts` fires twelve simultaneous claims of
+one nonce through `d1NonceStore` and asserts exactly one winner and eleven
+losers, and separately that eight concurrent distinct nonces all succeed. The
+fake models SQLite's atomicity. What that proves is that the store reads the
+guarantee correctly; it cannot prove SQLite keeps its own promise, and does not
+claim to.
+
+**Window arithmetic:** ±120 s skew, 300 s retention. Retention must exceed
+*twice* the skew, not half of it — a request stamped two minutes in the future
+is accepted now, so its nonce must still be on file two minutes from now when a
+replay would also be inside the window. Four minutes is the floor.
+
+**Expiry is measured from the Worker's clock,** never the request's, so a
+request stamped in the past cannot buy itself a shorter retention and a second
+life. Asserted.
+
+**Sweep:** `DELETE ... WHERE expires_at < ?` rides in the same batch as the
+insert, so it cannot land between the halves of another claim. One batch per
+claim, asserted.
+
+**Fails closed:** an unreachable or unintelligible store throws, and the
+request is refused with `nonce-store-unavailable` (503). Two tests, one at the
+store and one end to end through the verifier.
+
+## 7. Python architecture
+
+| Module | Role |
+|---|---|
+| `config.py` | Validated at startup. No third-party dependency |
+| `protocol.py` | Envelope and response parsing. No HTTP, so it tests without a socket |
+| `client.py` | httpx, outbound. Six-way failure taxonomy |
+| `agent.py` | The loop: poll, classify, back off, recover, stop |
+| `api.py` | FastAPI health on loopback. No CORS, no docs endpoints |
+| `logging_config.py` | Redaction filter at the handler |
+
+Dependencies: `httpx`, `fastapi`, `uvicorn`; dev `pytest`, `pytest-asyncio`.
+Mocking uses `httpx.MockTransport` rather than a library, so there is one less
+package on the operator's machine.
+
+**Redaction is central, not per call site.** A rule every log line must
+remember is one that the exception handler added at 2 a.m. will forget. Two
+tests cover the token arriving through the format string and through `args`.
+
+**Loopback is enforced twice:** `config.py` refuses any other host, and
+`api.py` checks again at the moment of binding. Four routable addresses are
+tested as refusals.
+
+**No strategy, not even a placeholder** — a stub is a thing that gets switched
+on by accident.
+
+## 8. Worker route behaviour
+
+**`POST /api/engine/poll`** — verify, record heartbeat, return
+`{work: "none", serverTime, nextPollSeconds, requestId, ingestionEnabled: false}`.
+Creates no task, generates no signal, touches no desk.
+
+**`POST /api/engine/proposal`** — verify envelope, validate proposal, then
+refuse. A malformed proposal gets 400 naming the field; a valid one gets **501
+`ingestion-disabled`**. 501 rather than 403 because the request was correct and
+the caller is permitted to make it — that tells an engine author to keep the
+payload and wait rather than go hunting for a permission to fix. No code path
+from this file reaches a Durable Object.
+
+**`GET /api/engine/status`** — operator session required; 401 otherwise.
+Returns the five-state connectivity, last-seen, agent-reported version and
+state (length-capped, display only), poll count, and two literal `false`
+flags. Never returns the token, its length, or any part of it.
+
+## 9. Security decisions
+
+| Decision | Reasoning |
+|---|---|
+| Nonce claimed after token verification | Otherwise an unauthenticated caller is a write amplifier against our D1 |
+| `invalid-token` for wrong *and* wrong-length | A separate code would be a length oracle |
+| `no-token-configured` is 503 | The fault is ours; point the operator at the Worker, not the laptop |
+| Redirects not followed | Following one re-sends the bearer token to wherever it points |
+| HTTPS enforced except loopback | The token travels in clear text otherwise |
+| Agent-reported strings capped, never read by a decision | They are untrusted input wearing valid credentials |
+| Heartbeat failure swallowed, nonce failure refused | A display outage must not become a trading one; a replay check that cannot answer must not guess |
+| `ENGINE_AGENT_TOKEN` not declared in `cloudflare.config.ts` | A declared secret is a *required* one and blocks every unrelated deploy until set |
+| No CORS anywhere | Nothing is meant to call across origins, so there is nothing to permit |
+| No OpenAPI/docs endpoints on the local service | They are a map of the service for anything on that machine |
+
+## 10. Test results
+
+Exact counts, from runs made for this report.
+
+| Suite | Result |
+|---|---|
+| Original TypeScript (5 files) | **113 passed** |
+| `src/lib/engine/verify.test.ts` | **63 passed** |
+| `src/lib/engine/proposal.test.ts` | **65 passed** |
+| **TypeScript total (7 files)** | **241 passed, 0 failed** |
+| **Python (3 files)** | **95 passed, 0 failed** |
+
+The 113 original tests were not edited, weakened or removed. They were run in
+isolation (`vitest run src/lib/sim src/lib/desk src/lib/exness src/components`)
+and reported 5 files, 113 passed, which is the same count as before this work.
+
+Two tests written against the brief's list **failed on first run** and were
+changed rather than forced to pass, because they were testing something
+unreachable: `Headers` strips surrounding whitespace to spec, so a padded
+timestamp arrives already trimmed, and it rejects a value containing a newline
+outright. Both findings are now documented — in a test that asserts the
+platform behaviour, in the protocol document, and here. The verifier's strict
+patterns were kept regardless, as the layer that holds if it is ever called
+with headers that did not come from a parsed HTTP request.
+
+## 11. Type-check and build
+
+| Check | Command | Result |
+|---|---|---|
+| Types | `npx tsc --noEmit` | Clean, no output |
+| Build | `npm run build` | `Build complete.` |
+
+The project has no lint script (`package.json` defines `dev`, `build`, `start`,
+`deploy`, `test`, `test:watch`, `typecheck`, and the db/auth helpers). No
+linter was invented for this phase. No Python linter is configured either;
+`.gitignore` anticipates `ruff` for whenever one is added.
+
+## 12. Git
+
+Branch `feature/python-engine-foundation`. Implementation commit
+`a6e27f399a839352a1c0343090d6fc8017a439f9`. This report lands in the commit
+immediately after it, which is why its own SHA is not quoted here — a document
+cannot contain the hash of the commit that contains it.
+
+## 13. `main` untouched
+
+`main` is still at `9c10f72` ("Open trades in the view the screen can actually
+show"), unchanged since before Master 01. Nothing was committed to it, nothing
+was rebased onto it, and nothing was force-pushed anywhere.
+
+## 14. No trading execution introduced
+
+Asserted by tests, not by assurance:
+
+- `TestNothingTrades::test_no_module_in_the_package_imports_a_broker_library`
+  parses every module in `et_engine` with `ast` and asserts none imports
+  `MetaTrader5`, `mt5`, `exness`, `ccxt` or `ib_insync`. Parsed rather than
+  grepped, so a comment cannot cry wolf.
+- `test_the_client_exposes_no_way_to_submit_anything` asserts `WorkerClient`'s
+  public surface is exactly `{poll, aclose}`.
+- `test_five_polls_reach_only_the_poll_endpoint` asserts the set of URLs the
+  agent touched over five cycles is exactly the poll endpoint.
+- `test_the_package_exposes_no_order_function` asserts no module exposes
+  `place_order`, `send_order`, `submit_proposal`, `execute` or
+  `close_position`.
+
+On the Worker side: `EngineStatus.ingestionEnabled` and `wouldOpenPositions`
+are typed as the literal `false`, so turning either on is a type error until
+the phase that is allowed to.
+
+The paper signal generator, the trading loop, the reducers, the risk rules and
+the desk state are untouched. No `ingestProposal` command exists. No engine
+binding flag exists. Both belong to Master 03.
+
+## 15. Known limitations
+
+1. **Nothing has been exercised against a deployed Worker.** Every test uses a
+   mocked transport or a fake D1. The first real exchange happens when the
+   operator sets the secret and runs the migration — see §18.
+2. **The migration has not been applied.** `drizzle/0002_engine_protocol.sql`
+   is written and not run, locally or remotely. Until it is, both agent routes
+   will fail at the nonce store and refuse with 503 — which is the correct
+   failure, but it is a failure.
+3. **`ENGINE_AGENT_TOKEN` is not declared in `cloudflare.config.ts`,** so
+   `Env` does not carry it and it is read defensively. Deliberate, and the
+   reason is in §9, but it means a typo in the secret's name reads as
+   "unconfigured" rather than as an error.
+4. **One heartbeat row, keyed `default`.** The agent has no identity of its own;
+   the token is the authority and there is one token. Per-agent identity is
+   Master 03's problem if a second agent ever exists.
+5. **`readStatus` casts past `D1Like`** to reach `.first()`. The structural
+   interface covers `prepare`/`batch` and not the read path. Contained to one
+   line and commented, but it is a cast.
+6. **No deploy.** The Worker has not been redeployed with these routes, so they
+   are not live.
+7. **The agent has never run against anything but a mock.** `__main__.py` is
+   wiring and is not covered by a test.
+
+## 16. Outstanding risks
+
+| | Risk | Standing |
+|---|---|---|
+| R1 | Two writers to desk state | **Closed** by Master 01 §10.1. The engine proposes and holds no position |
+| R2 | The laptop is off | Open by design. Degraded mode is specified; enforcement is Master 03 |
+| R3 | Browser-to-localhost / PNA | **Closed** by the outbound-only decision. Nothing calls localhost from a page |
+| R4 | Session cookie cannot authenticate the engine | **Closed.** Separate credential, separate routes, no overlap |
+| R5 | MT5 is Windows-only and synchronous | Not yet relevant. Master 04 |
+| R6 | Symbol mapping across two brokers | Not yet relevant. Proposals are validated against the desk's canonical table today |
+| R7 | Clock skew | **Mitigated.** ±120 s window, drift measured every poll and warned at half the limit |
+| W1 | No per-email rate limit on sign-in | Still open. Master 08 |
+| W2 | `previewUrls` not disabled | Still open, and now matters more: preview hostnames would also serve `/api/engine/*` |
+| W3 | No security headers | Still open. Master 08 |
+| W4 | Operator password needs rotating | Still open, and the operator's to do |
+
+**W2 is worth promoting.** It was a minor finding when the Worker served only a
+session-gated desk. It is less minor now that the same Worker carries two
+token-authenticated routes: a preview hostname nobody is watching serves them
+too. It should move up rather than wait for Master 08.
+
+## 17. The components communicate and exchange no proposals
+
+Both halves of that sentence are evidenced.
+
+**They can communicate.** The agent builds an envelope the Worker's own
+patterns accept — `test_protocol.py` asserts the nonce and request id against
+regexes restated from `types.ts`, so a change on either side fails on one of
+the two copies. The client sends all four headers, asserted from the
+transport's view of the request. The Worker's verifier accepts a well-formed
+request and returns typed metadata, asserted across 63 tests.
+
+**They exchange nothing.** The poll response is `work: "none"` with
+`ingestionEnabled: false`, typed as literal `false`. The agent's successful
+path logs and waits. The proposal route answers 501 to every valid proposal.
+Five polls in sequence touch exactly one URL and submit nothing, asserted.
+
+The honest gap: this is proven against a mocked transport on one side and a
+fake D1 on the other, not against a deployed Worker. §18 is how that gap gets
+closed.
+
+## 18. Recommendation for Master 03
+
+**Do not start Master 03 until the channel has run for real once.** Everything
+above is proven in isolation, and isolation is exactly where a protocol looks
+correct. Four steps, none of which needs new code:
+
+1. Apply the migration: `npm run db:migrate:local`, then
+   `npm run db:migrate:remote`.
+2. Generate the token and set it both places (`engine/README.md`).
+3. Add `ENGINE_AGENT_TOKEN: bindings.secret()` to `cloudflare.config.ts` **in
+   the same sitting** as step 2, then deploy. Not before — an undeclared-but-set
+   secret is fine; a declared-but-unset one blocks every deploy.
+4. Run the agent for an hour. Confirm `/api/engine/status` moves
+   `never-seen` → `connected`, that it reports `stale` and then `absent` after
+   the agent is stopped, and that the nonce table stays small.
+
+Then **Master 03 should be ingestion and binding, and nothing else**: the
+`ingestProposal` command, the `engine` field on `DeskData`, the per-desk
+binding flag, and the status indicator on the desk. The engine should still
+propose nothing real — a fixed test proposal behind a flag is enough to prove
+the path. Keep strategy out of it; that is Master 05.
+
+Two things to carry into it specifically:
+
+- **The unbound-desk regression test is the important one.** A bound desk
+  opening nothing is the new behaviour; an unbound desk continuing to run the
+  paper generator is the existing product, and it is the one that breaks
+  quietly.
+- **One journal row, not one per tick.** A bound desk with no fresh proposal
+  journals its refusal once. At 2.5 seconds, the naive version buries the
+  journal inside an afternoon.
+
+Awaiting architectural review. Master 03 is not started.
