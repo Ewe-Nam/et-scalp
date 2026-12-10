@@ -61,6 +61,9 @@ keeps running, keeps managing open positions, and keeps evaluating
 stops with no engine attached. Everything built from here has to work
 when the engine is absent, and has to say on screen that it is.
 
+**It opens nothing while it is absent.** See 10.3 — a desk bound to the
+engine declines new entries rather than falling back to the coin flip.
+
 ---
 
 ## 1. Deliverable 1 — Repository audit
@@ -296,7 +299,7 @@ flowchart TB
     IN --> PR
     PR --> TK
     TK --> EN
-    TK -.->|"used when no fresh proposal"| SG
+    TK -.->|"only while unbound —<br/>a bound desk opens nothing"| SG
     DO --> D1
     UI --> IN
     UI --> DO
@@ -316,13 +319,22 @@ for the operator's own tools and for the backtester UI. It is simply
 not the integration channel.
 
 **What happens when the laptop is closed.** The desk keeps running on
-its own loop. Proposals carry a TTL; when none is fresh, the desk falls
-back to its existing paper signal generator or, with the engine marked
-required, declines to open anything and says so in the journal. The
-operator must be able to read "no engine" on screen — a quiet desk and
-a working desk look identical from outside, which `signals.ts` already
-learned the hard way ("A desk with no strategy ran for 27 hours
-reporting Running and generating nothing").
+its own loop and keeps managing every open position — stops, targets,
+trailing, holding time, all unchanged. Proposals carry a TTL, and when
+none is fresh the desk **opens nothing** and journals why.
+
+The operator must be able to read "no engine" on screen. A quiet desk
+and a working desk look identical from outside, and `signals.ts`
+already learned that the expensive way: "A desk with no strategy ran
+for 27 hours reporting Running and generating nothing." A desk that is
+deliberately declining entries must never be mistakable for one that is
+hunting them and finding none.
+
+**The binding is per desk, not global.** A desk with no engine
+configured keeps today's behaviour exactly — the paper signal generator
+runs, which is the whole of the current paper-trading product and must
+not regress. "Engine required" applies once a desk is bound to an
+engine. One flag, two states, both visible.
 
 ---
 
@@ -339,7 +351,7 @@ Master 02 onward.
 | `src/lib/desk/bot.ts` | The loop | Additive: a proposal inbox, nothing removed |
 | `src/lib/risk/**`, `src/lib/compliance/**` | Operator-owned rules; compliance wording policy is a standing constraint | Unchanged |
 | `src/lib/sim/engine.ts` | Paper-trading lifecycle; mandatory in this build | Unchanged in Master 02–04 |
-| `src/lib/sim/signals.ts` | The fallback when no engine is present | Kept, not deleted, when the engine lands |
+| `src/lib/sim/signals.ts` | Still the entry generator for an unbound desk — the current paper product | Kept, not deleted, when the engine lands |
 | Journal and history pages | Audit trail | Unchanged |
 | `cloudflare.config.ts` | Deployment source of truth | One careful addition, see 5.2 |
 | Every "Simulated" / "Paper trading" label | Standing constraint | Must survive every later phase |
@@ -397,7 +409,9 @@ src/lib/engine/
 - `src/lib/desk/types.ts` — add `{ type: "ingestProposal"; proposal: Proposal }`
   to `DeskCommand`; add `engine: EngineState` to `DeskData`.
 - `src/lib/desk/reduce.ts` — handle the new command; in `advance()`,
-  prefer a fresh proposal over `generateSignals()`.
+  take entries from a fresh proposal when the desk is bound to an
+  engine, and open nothing when it is bound but no proposal is fresh.
+  An unbound desk still calls `generateSignals()` as it does today.
 - `src/lib/desk/bot.ts` — no structural change; the tick reads the inbox
   the reducer already filled.
 - `cloudflare.config.ts` — add **one** secret, `ENGINE_AGENT_TOKEN`.
@@ -524,8 +538,8 @@ needs an existing test changed needs a written reason.
 | 02 | `verify.ts`: valid token, wrong token, absent token, expired timestamp, replayed nonce. Constant-time comparison asserted. |
 | 02 | Proposal schema: malformed, unknown symbol, absent fields, hostile values (NaN, Infinity, negative lots, 1e308). |
 | 03 | `reduce.ts`: `ingestProposal` accepted; expired proposal ignored; proposal that violates a risk rule rejected *with a journal row*; proposal for an unassigned account rejected. |
-| 03 | `advance()`: fresh proposal preferred over `generateSignals()`; stale proposal falls back; engine-required mode opens nothing and journals it. |
-| 04 | Degradation: engine goes absent mid-position; positions still managed; stops still evaluated. |
+| 03 | `advance()`: bound desk takes a fresh proposal; bound desk with a stale proposal opens nothing and journals it; **unbound desk still runs `generateSignals()` unchanged** — this is the regression test that protects the existing paper product. |
+| 04 | Degradation: engine goes absent mid-position; positions still managed; stops still evaluated; no new entry opened; one journal row, not one per tick. |
 
 **Python side**
 
@@ -578,10 +592,11 @@ exchange nothing.
 
 **Master 03 — Proposal ingestion, paper only.**
 `ingestProposal` in `reduce.ts`, `engine` state on `DeskData`, the
-`/api/engine/*` routes, and the desk status indicator. The engine still
-proposes nothing real — a fixed test proposal behind a flag is enough.
-Deliverable: a proposal can open a simulated position, and a bad one
-cannot.
+`/api/engine/*` routes, the bound/unbound flag, and the desk status
+indicator. The engine still proposes nothing real — a fixed test
+proposal behind a flag is enough. Deliverable: a proposal can open a
+simulated position, a bad one cannot, and a bound desk with no fresh
+proposal opens nothing and says so.
 
 **Master 04 — MT5 read-only connector.**
 `connectors/mt5.py`, the symbol mapping, bar ingestion to local storage.
@@ -635,18 +650,36 @@ throughout Masters 02 to 08.
    closed by this: there is one writer to desk state, and it is the
    desk. R2 becomes a degraded mode to design for rather than a risk to
    mitigate.
-2. **Inbound or outbound?** The recommendation is outbound-only from the
-   laptop. The brief specifies a localhost API with a CORS allowlist;
-   that still exists for local tooling either way.
-3. **Engine-required, or fallback to the paper signal generator** when no
-   engine is attached?
-4. **The loss limit**, still outstanding from `LIVE-EXECUTION-SCOPE.md`
-   §6.4: the largest loss in money this is allowed to produce before it
-   stops on its own. It belongs in the design, not in a settings page
-   added afterwards.
-5. **Does the MT5 route replace the Exness REST plan, or sit beside it?**
-   MT5 demo solves the no-safe-test-environment risk and unlocks indices.
-   The REST plan survives a closed laptop. They are not mutually
-   exclusive, and choosing both has a cost in surface area.
+2. ~~**Inbound or outbound?**~~ **Decided: outbound only.** The laptop
+   polls and posts; it never listens. R3 is closed — there is no
+   Private Network Access question left to verify, and no CORS policy
+   to get wrong. The local FastAPI service still binds `127.0.0.1` for
+   the operator's own tooling and the backtest UI; it is simply not the
+   integration channel. S1 narrows to one rule: never bind `0.0.0.0`.
+3. ~~**Engine-required, or fallback?**~~ **Decided: engine-required.**
+   A bound desk with no fresh proposal opens nothing and journals why.
+   This is the safer of the two and it was chosen over the
+   recommendation, which is worth recording: the cost is that the
+   degraded path is exercised only when it happens for real, so its
+   tests carry more weight than they otherwise would. See the Master 03
+   and 04 rows in section 7.
 
-Master 02 does not start until these are answered.
+   One reading was supplied rather than stated, and it should be
+   challenged if it is wrong: this applies to a desk **bound to an
+   engine**. An unbound desk keeps today's paper behaviour, because
+   otherwise the current product stops opening positions the moment
+   this lands and stays that way until Master 07.
+4. **The loss limit** — still open, from `LIVE-EXECUTION-SCOPE.md` §6.4:
+   the largest loss in money this is allowed to produce before it stops
+   on its own. **Not blocking Master 02.** Nothing executes before
+   Master 07 at the earliest, and no real money before the Exness
+   phase C/D ladder. It belongs in the design before either, not in a
+   settings page added afterwards.
+5. ~~**MT5 instead of Exness REST, or beside it?**~~ **Decided: beside
+   it.** MT5 demo for safe testing, market data and indices; the Exness
+   REST plan stays the eventual live path, because it is the one that
+   survives a closed laptop — which is the same reasoning as 10.1.
+   The cost is accepted: two broker surfaces to keep working. R6's
+   symbol mapping now has to be right for both.
+
+**Master 02 is unblocked.**
