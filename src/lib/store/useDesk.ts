@@ -89,6 +89,17 @@ export interface DeskState extends DeskSnapshot {
     >,
   ) => void;
   toggleRightPanel: () => void;
+  /**
+   * Confirmations the operator has asked not to see again, by action key.
+   *
+   * View state, so it lives in this browser and never reaches the server or
+   * another operator. Per action rather than one global switch: waving away
+   * the pause confirmation should not also wave away the one in front of
+   * closing every open ticket.
+   */
+  confirmSkips: Record<string, boolean>;
+  setConfirmSkip: (key: string, skip: boolean) => void;
+  restoreConfirms: () => void;
 
   upsertAccount: (account: BrokerAccount) => void;
   removeAccount: (id: string) => void;
@@ -169,6 +180,7 @@ const viewState = {
   scopeTargetSymbol: "XAUUSD",
   scopeTargetStrategy: "",
   rightPanelOpen: true,
+  confirmSkips: {} as Record<string, boolean>,
 };
 
 /** The desk fields of the store, as the reducers want them. */
@@ -247,6 +259,9 @@ export const useDesk = create<DeskState>()(
         setWorkspaceTab: (workspaceTab) => set({ workspaceTab }),
         setScope: (patch) => set(patch),
         toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
+        setConfirmSkip: (key, skip) =>
+          set((s) => ({ confirmSkips: { ...s.confirmSkips, [key]: skip } })),
+        restoreConfirms: () => set({ confirmSkips: {} }),
 
         // Which account and strategy are on screen is also what the bot
         // trades — the live panel has always implied as much — so these two
@@ -372,6 +387,7 @@ export const useDesk = create<DeskState>()(
         scopeTargetSymbol: s.scopeTargetSymbol,
         scopeTargetStrategy: s.scopeTargetStrategy,
         rightPanelOpen: s.rightPanelOpen,
+        confirmSkips: s.confirmSkips,
       }),
     },
   ),

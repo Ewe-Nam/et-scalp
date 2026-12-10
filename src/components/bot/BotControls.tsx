@@ -15,6 +15,18 @@ import { cn } from "@/lib/cn";
 
 type Action = "start" | "pause" | "resume" | "stop" | "emergency" | "close-all" | null;
 
+/** Fixed order, so the "confirmations off" line reads the same every time. */
+const ACTION_ORDER = ["start", "pause", "resume", "stop", "emergency", "close-all"] as const;
+
+const ACTION_LABEL: Record<Exclude<Action, null>, string> = {
+  start: "Start",
+  pause: "Pause",
+  resume: "Resume",
+  stop: "Stop",
+  emergency: "Emergency stop",
+  "close-all": "Close all",
+};
+
 /**
  * Which set of controls the desk is currently offering. Derived from the real
  * bot state rather than rendering every button and disabling most of them.
@@ -104,6 +116,9 @@ export function BotControls({
   const openCount = useDesk(
     (s) => s.positions.filter((p) => p.accountId === s.selectedAccountId && p.status !== "Pending").length,
   );
+  const confirmSkips = useDesk((s) => s.confirmSkips);
+  const setConfirmSkip = useDesk((s) => s.setConfirmSkip);
+  const restoreConfirms = useDesk((s) => s.restoreConfirms);
   const [pending, setPending] = useState<Action>(null);
   const [listOpen, setListOpen] = useState(false);
   const router = useRouter();
@@ -116,6 +131,37 @@ export function BotControls({
   const canPower = mode === "ready" || powerOn;
   const hint = HINT[mode];
   const transition = (state: BotState, note: string) => setBotState(state, note);
+  const label = account?.label ?? "the selected account";
+
+  /**
+   * What each action does, named once.
+   *
+   * The confirmations can now be switched off, which means every action has
+   * two routes to it. If the dialog's handler held the behaviour, the
+   * skipped path would be a second copy of it, and the two would drift.
+   */
+  const perform = (a: Exclude<Action, null>) => {
+    if (a === "start") transition("Running", `Bot started in paper mode on ${label}.`);
+    else if (a === "pause") transition("Paused", "New simulated entries paused by the operator.");
+    else if (a === "resume") transition("Running", "Simulated entries resumed by the operator.");
+    else if (a === "stop") transition("Stopped", "Bot stopped by the operator.");
+    else if (a === "emergency") transition("Stopped", "Emergency stop triggered by the operator.");
+    else if (a === "close-all") closeAllPositions(selectedAccountId);
+  };
+
+  /** Asks, unless the operator has said not to ask for this one. */
+  const ask = (a: Exclude<Action, null>) => {
+    if (confirmSkips[a]) perform(a);
+    else setPending(a);
+  };
+
+  /** Confirm handler shared by every dialog: remember the choice, then act. */
+  const confirm = (a: Exclude<Action, null>) => (dontAskAgain: boolean) => {
+    if (dontAskAgain) setConfirmSkip(a, true);
+    perform(a);
+  };
+
+  const silenced = ACTION_ORDER.filter((a) => confirmSkips[a]);
 
   // Shown in every mode where it can do something, and nowhere else.
   const closeAll =
@@ -177,14 +223,14 @@ export function BotControls({
                 )
               }
               disabled={mode === "paused" ? !readiness.ready : mode !== "running"}
-              onClick={() => setPending(mode === "paused" ? "resume" : "pause")}
+              onClick={() => ask(mode === "paused" ? "resume" : "pause")}
             />
 
             <button
               type="button"
               disabled={!canPower}
               aria-label={powerOn ? "Stop the bot" : "Start the bot in paper mode"}
-              onClick={() => setPending(powerOn ? "stop" : "start")}
+              onClick={() => ask(powerOn ? "stop" : "start")}
               className={cn(
                 "flex h-[86px] w-[86px] items-center justify-center rounded-full text-white",
                 "shadow-lg transition active:scale-95",
@@ -201,7 +247,7 @@ export function BotControls({
               icon={<StopIcon className="h-4 w-4" />}
               tone="danger"
               disabled={mode !== "running" && mode !== "error" && mode !== "paused"}
-              onClick={() => setPending("emergency")}
+              onClick={() => ask("emergency")}
             />
           </div>
 
@@ -223,12 +269,37 @@ export function BotControls({
           </div>
         ) : null}
 
+        {/*
+          A remembered "do not ask me again" with no way back is a one-way
+          door: the operator who ticks it on Close all has no idea where the
+          dialog went or how to get it back. It is named here, where it was
+          switched off, and restored from the same place.
+        */}
+        {silenced.length ? (
+          <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-[11px] text-subtle">
+            <span>
+              No confirmation for{" "}
+              <span className="text-muted">
+                {silenced.map((a) => ACTION_LABEL[a]).join(", ")}
+              </span>
+              .
+            </span>
+            <button
+              type="button"
+              onClick={restoreConfirms}
+              className="font-medium text-accent hover:underline"
+            >
+              Ask me again
+            </button>
+          </div>
+        ) : null}
+
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           {/* Required labelling. One line, but it stays. */}
           <p className="text-[11px] text-subtle">Paper trading only — no order reaches a broker.</p>
           <div className="flex gap-2">
             {openCount > 0 ? (
-              <Button size="sm" variant="danger" onClick={() => setPending("close-all")}>
+              <Button size="sm" variant="danger" onClick={() => ask("close-all")}>
                 Close all
               </Button>
             ) : null}
@@ -273,9 +344,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "start"}
         onClose={() => setPending(null)}
-        onConfirm={() =>
-          transition("Running", `Bot started in paper mode on ${account?.label ?? "the selected account"}.`)
-        }
+        onConfirm={confirm("start")}
+        suppressible
         title="Start the bot in paper mode?"
         description="The simulation loop will begin generating signals and simulated orders for the selected account."
         confirmLabel="Start in paper mode"
@@ -285,7 +355,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "pause"}
         onClose={() => setPending(null)}
-        onConfirm={() => transition("Paused", "New simulated entries paused by the operator.")}
+        onConfirm={confirm("pause")}
+        suppressible
         title="Pause new entries?"
         description="Open simulated positions keep running and keep their stops and targets. No new entries will be taken."
         confirmLabel="Pause entries"
@@ -294,7 +365,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "resume"}
         onClose={() => setPending(null)}
-        onConfirm={() => transition("Running", "Simulated entries resumed by the operator.")}
+        onConfirm={confirm("resume")}
+        suppressible
         title="Resume taking entries?"
         description="The bot will start accepting new signals again for the selected account."
         confirmLabel="Resume"
@@ -303,7 +375,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "stop"}
         onClose={() => setPending(null)}
-        onConfirm={() => transition("Stopped", "Bot stopped by the operator.")}
+        onConfirm={confirm("stop")}
+        suppressible
         title="Stop the bot?"
         description="The simulation loop stops and no further entries are taken until you start it again."
         confirmLabel="Stop bot"
@@ -313,7 +386,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "emergency"}
         onClose={() => setPending(null)}
-        onConfirm={() => transition("Stopped", "Emergency stop triggered by the operator.")}
+        onConfirm={confirm("emergency")}
+        suppressible
         title="Emergency stop"
         description="This halts the simulation immediately and blocks all new entries until you start the bot again."
         confirmLabel="Stop everything"
@@ -322,7 +396,8 @@ export function BotControls({
       <ConfirmDialog
         open={pending === "close-all"}
         onClose={() => setPending(null)}
-        onConfirm={() => closeAllPositions(selectedAccountId)}
+        onConfirm={confirm("close-all")}
+        suppressible
         title="Close all simulated positions?"
         description={`${openCount} open simulated ticket(s) on ${account?.label ?? "this account"} will be closed at the current simulated price and moved to history.`}
         confirmLabel="Close all positions"

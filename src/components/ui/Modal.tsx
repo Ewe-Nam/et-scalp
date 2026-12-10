@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { Button } from "./Button";
 
@@ -130,16 +130,32 @@ export function ConfirmDialog({
   confirmLabel = "Confirm",
   tone = "danger",
   details,
+  suppressible,
 }: {
   open: boolean;
   onClose: () => void;
-  onConfirm: () => void;
+  /**
+   * Receives whether the operator asked not to be shown this again.
+   *
+   * Handlers that do not offer the option can keep ignoring the argument.
+   */
+  onConfirm: (dontAskAgain: boolean) => void;
   title: string;
   description: ReactNode;
   confirmLabel?: string;
   tone?: "danger" | "primary" | "warn";
   details?: ReactNode;
+  /** Offers "Do not ask me again" for this action. Off unless asked for. */
+  suppressible?: boolean;
 }) {
+  const [skip, setSkip] = useState(false);
+
+  // The tick is per-opening, not sticky: a box left ticked from last time
+  // would silence the next action the operator did not mean to silence.
+  useEffect(() => {
+    if (open) setSkip(false);
+  }, [open]);
+
   return (
     <Modal
       open={open}
@@ -153,7 +169,7 @@ export function ConfirmDialog({
           <Button
             variant={tone === "danger" ? "danger" : tone === "warn" ? "warn" : "primary"}
             onClick={() => {
-              onConfirm();
+              onConfirm(skip);
               onClose();
             }}
           >
@@ -166,6 +182,18 @@ export function ConfirmDialog({
         <div className="rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-[12px] leading-relaxed text-muted">
           {details}
         </div>
+      ) : null}
+
+      {suppressible ? (
+        <label className="mt-3 flex cursor-pointer select-none items-center gap-2 text-[12px] text-muted">
+          <input
+            type="checkbox"
+            checked={skip}
+            onChange={(e) => setSkip(e.target.checked)}
+            className="h-3.5 w-3.5 cursor-pointer accent-accent"
+          />
+          Do not ask me again for this action
+        </label>
       ) : null}
     </Modal>
   );
