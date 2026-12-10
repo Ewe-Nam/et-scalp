@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import type { SimulatedPosition } from "@/lib/types";
 import { type FeedState, useDesk } from "@/lib/store/useDesk";
@@ -71,6 +71,47 @@ function feedFootnote(feed: FeedState): string {
 
 type View = "table" | "cards";
 
+/**
+ * The view, defaulting to whichever one the screen can actually show.
+ *
+ * The table has twelve columns. On a phone that is a sideways scroll on the
+ * screen least able to afford one, while the cards view exists and fits — so
+ * the default was wrong on a phone rather than merely tight.
+ *
+ * It tracks the viewport only until the operator picks a view themselves.
+ * After that it stays picked: someone who deliberately chose the table on a
+ * phone, to read a column the cards leave out, should not have it taken back
+ * off them by a rotation or an on-screen keyboard changing the width.
+ *
+ * Both renders start on "table" so the server and the first client render
+ * agree; the switch happens in the effect afterwards.
+ */
+function useTradeView(): [View, (v: View) => void] {
+  const [view, setView] = useState<View>("table");
+  const chosen = useRef(false);
+
+  useEffect(() => {
+    // 767px is one below Tailwind's md, the width the table's own layout
+    // already treats as the boundary.
+    const mq = window.matchMedia("(max-width: 767px)");
+    const apply = () => {
+      if (chosen.current) return;
+      setView(mq.matches ? "cards" : "table");
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  return [
+    view,
+    (v) => {
+      chosen.current = true;
+      setView(v);
+    },
+  ];
+}
+
 export default function TradesPage() {
   const now = useNow();
   const accounts = useDesk((s) => s.accounts);
@@ -80,7 +121,7 @@ export default function TradesPage() {
   const selectedAccountId = useDesk((s) => s.selectedAccountId);
   const feed = useDesk((s) => s.feed);
 
-  const [view, setView] = useState<View>("table");
+  const [view, setView] = useTradeView();
   const [accountFilter, setAccountFilter] = useState<string>(selectedAccountId);
   const [symbolFilter, setSymbolFilter] = useState("all");
   const [directionFilter, setDirectionFilter] = useState("all");
