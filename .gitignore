@@ -18,3 +18,14 @@ drizzle/seed-*.sql
 .agents/
 skills-lock.json
 .claude/skills/
+
+# The Python engine. Its virtualenv, its secrets and its caches.
+# engine/.env holds ENGINE_AGENT_TOKEN and must never be committed;
+# engine/.env.example carries placeholders only and belongs in the repo.
+engine/.venv/
+engine/.env
+engine/**/__pycache__/
+engine/.pytest_cache/
+engine/.ruff_cache/
+engine/*.egg-info/
+engine/src/*.egg-info/
