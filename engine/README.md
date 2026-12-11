@@ -50,7 +50,7 @@ Put the same value in both places, and nowhere else:
 1. **The Worker**, as a secret:
 
    ```powershell
-   cd C:\dev\et-scalp; npx cf secret put ENGINE_AGENT_TOKEN
+   cd C:\dev\et-scalp; npx cf workers secrets update ENGINE_AGENT_TOKEN --type secret_text
    ```
 
 2. **This laptop**, in `engine/.env` (copy `.env.example` first). That file is
@@ -58,7 +58,7 @@ Put the same value in both places, and nowhere else:
 
 Do not paste the token into a chat window, a commit message, an issue, or a
 terminal whose scrollback outlives the session. If it does end up somewhere it
-should not, rotate it: generate a new one, `cf secret put` it, update
+should not, rotate it: generate a new one, set it on the Worker again, update
 `engine/.env`, restart the agent. The old one stops working the moment the new
 one is set.
 

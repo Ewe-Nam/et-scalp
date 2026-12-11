@@ -468,7 +468,8 @@ question entirely, which is the main reason it is recommended.
 Auth cookie is `HttpOnly` and scoped to the Worker's origin. It will not
 authenticate a request to localhost, and it must never be copied into
 one. The engine needs its own credential: a long random
-`ENGINE_AGENT_TOKEN`, set with `cf secret put` on the Worker and placed
+`ENGINE_AGENT_TOKEN`, set on the Worker with `cf workers secrets update`
+   and placed
 in `engine/.env` on the laptop, sent as a bearer token, compared in
 constant time, with a timestamp and a short replay window.
 

@@ -43,7 +43,9 @@ export default defineConfig({
       // Declared so the local loader will read them out of `.dev.vars`; keys
       // that are not declared here are deliberately ignored. No value lives in
       // this file — locally they come from `.dev.vars` (gitignored), and in the
-      // deployed Worker from `npx cf secret put`.
+      // deployed Worker from `npx cf workers secrets update <NAME>
+      // --type secret_text` (NOT `cf secret put`, which this CLI does not
+      // have — it fails with "Unknown commands" and sets nothing).
       BETTER_AUTH_SECRET: bindings.secret(),
       BETTER_AUTH_URL: bindings.secret(),
 
@@ -64,6 +66,16 @@ export default defineConfig({
       // order path, and the credentials it holds should not have one either.
       OANDA_API_TOKEN: bindings.secret(),
       OANDA_ACCOUNT_ID: bindings.secret(),
+
+      // The shared secret the laptop engine authenticates with. Declared only
+      // now, after the value was set on the Worker — declaring it earlier
+      // would have blocked every unrelated deploy, which is the same trap the
+      // Exness note below describes.
+      //
+      // Declaring it is what lets the local loader read it out of `.dev.vars`
+      // too: keys that are not declared here are deliberately ignored, so
+      // without this line the agent could not be tested against `vite dev`.
+      ENGINE_AGENT_TOKEN: bindings.secret(),
       // Exness read-only credentials (phase B) are deliberately NOT declared
       // here yet. `bindings.secret()` declares a secret the Worker *requires*,
       // and the deploy refuses to go out until every declared secret is set —
