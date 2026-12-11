@@ -17,6 +17,20 @@ twice must be refused the second time by the desk's own deduplication, and a
 fixture that invented a new id each time would never exercise that path. The
 timestamps are the only moving parts, because a proposal carries its own expiry
 and a fixed one would simply be stale.
+
+One consequence worth knowing before it surprises someone. Since Master 03.1
+the desk fingerprints a proposal's whole contents, timestamps included, so:
+
+  - the first run of the fixture is decided normally;
+  - an immediate resend of the *same* body is answered `duplicate`, replaying
+    whatever was decided the first time;
+  - a *later run*, which keeps the id but refreshes the timestamps, is
+    answered `idempotency-conflict`.
+
+The third is correct rather than a defect: it is a different proposal wearing a
+used name, and the desk refuses to guess which one was meant. If you need a
+clean run, the desk forgets a decided id after 24 hours — or use a different
+id. Nothing about any of these answers opens a position.
 """
 
 from __future__ import annotations

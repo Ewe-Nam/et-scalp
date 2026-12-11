@@ -26,7 +26,6 @@ import {
   admitProposal,
   degradedReason,
   engineState,
-  remember,
   withEngine,
 } from "./engine";
 import type { CommandResult, DeskCommand, DeskData, FeedState } from "./types";
@@ -916,17 +915,13 @@ export function decideProposal(
 
     const { record } = result;
 
-    // A duplicate changes nothing at all: not the stored record, not the
-    // processed list, not the journal. The desk already decided this id, and
-    // the earlier decision is the one that stands.
-    if (record.outcome.kind === "rejected" && record.outcome.reason === "duplicate") {
-      return { result: none(data), record };
-    }
-
+    // Duplicates no longer reach this function at all. The Durable Object
+    // takes a durable, atomic claim on the proposal id first and replays the
+    // original decision without calling in here, so there is no "already
+    // decided" branch left to get wrong.
     const engine = {
       ...state,
       last: record,
-      processed: remember(state, command.proposal.proposalId),
       // An accepted proposal ends whatever degraded episode was running, so
       // the next outage is journalled as a new one.
       degraded: record.outcome.kind === "accepted" ? null : state.degraded,

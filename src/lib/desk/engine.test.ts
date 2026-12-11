@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { advance, applyCommand, decideProposal, seedDeskData } from "./reduce";
-import { connectivity, degradedReason, engineState, remember } from "./engine";
+import { connectivity, degradedReason, engineState } from "./engine";
 import { deskExists } from "../engine/desks";
-import { INITIAL_ENGINE_STATE, PROCESSED_LIMIT, type Proposal } from "../engine/types";
+import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import type { DeskData } from "./types";
 import type {
   BrokerAccount,
@@ -216,9 +216,13 @@ describe("a bound desk deciding a proposal", () => {
     expect(event!.details.realExecution).toBe(false);
   });
 
-  it("remembers the proposal id so it cannot be decided twice", () => {
+  it("records the decision as the desk's last proposal", () => {
+    // Deduplication moved out of this layer in Master 03.1: it is a durable,
+    // atomic claim taken in the Durable Object before this function runs, and
+    // it is tested in ledger.test.ts. What this layer still owes the operator
+    // is a record of what it decided.
     const { result } = send(bound(), proposal({ proposalId: "prop-once" }));
-    expect(engineState(result.data).processed).toContain("prop-once");
+    expect(engineState(result.data).last?.proposalId).toBe("prop-once");
   });
 });
 
@@ -354,63 +358,24 @@ describe("a proposal the desk refuses", () => {
     expect(event!.severity).toBe("warning");
   });
 
-  it("remembers a refused id too, so a retry cannot find a different answer", () => {
+  it("records a refusal as the last proposal too", () => {
     const { result } = send(desk(), proposal({ proposalId: "prop-refused-2" }));
-    expect(engineState(result.data).processed).toContain("prop-refused-2");
+    expect(engineState(result.data).last?.proposalId).toBe("prop-refused-2");
+    expect(engineState(result.data).last?.outcome.kind).toBe("rejected");
   });
 });
 
 /* ------------------------------------------------------ duplicates */
 
-describe("duplicate proposals", () => {
-  it("opens one position, not two, for the same proposal id", () => {
-    const p = proposal({ proposalId: "prop-dup-1" });
-    const first = send(bound(), p);
-    expect(first.result.data.positions).toHaveLength(1);
-
-    const second = send(first.result.data, p);
-    expect(second.record.outcome).toMatchObject({ kind: "rejected", reason: "duplicate" });
-    expect(second.result.data.positions).toHaveLength(1);
-  });
-
-  it("leaves the desk completely untouched on a duplicate", () => {
-    const p = proposal({ proposalId: "prop-dup-2" });
-    const first = send(bound(), p).result.data;
-    const second = send(first, p).result;
-
-    // Identity, not equality: a duplicate must not even rewrite state.
-    expect(second.data).toBe(first);
-    expect(second.events).toHaveLength(0);
-  });
-
-  it("survives the deduplication list filling up", () => {
-    // A proposal old enough to have fallen off the list is also old enough to
-    // be refused as expired, which is the argument the bound is chosen on.
-    const state = { ...INITIAL_ENGINE_STATE, processed: [] as string[] };
-    let processed = state.processed;
-    for (let i = 0; i < PROCESSED_LIMIT + 50; i += 1) {
-      processed = remember({ ...state, processed }, `p-${i}`);
-    }
-    expect(processed).toHaveLength(PROCESSED_LIMIT);
-    expect(processed.at(-1)).toBe(`p-${PROCESSED_LIMIT + 49}`);
-    expect(processed).not.toContain("p-0");
-  });
-
-  it("deduplicates across a restart, because the list is desk state", () => {
-    const p = proposal({ proposalId: "prop-restart-1" });
-    const after = send(bound(), p).result.data;
-
-    // What a Durable Object eviction actually does: the in-memory copy is
-    // dropped and the stored state is read back. Anything held only in a
-    // module variable would not survive this, and the duplicate would open a
-    // second position.
-    const rebuilt: DeskData = JSON.parse(JSON.stringify(after));
-    const second = send(rebuilt, p);
-
-    expect(second.record.outcome).toMatchObject({ reason: "duplicate" });
-    expect(second.result.data.positions).toHaveLength(1);
-  });
-});
+/*
+ * Duplicate handling used to live here, against a 200-entry array inside the
+ * desk's state. Master 03.1 replaced that with a durable per-proposal ledger
+ * and an atomic claim in the Durable Object, so the cases moved with it:
+ * ledger.test.ts covers replay, conflict, concurrency, restart and retention.
+ *
+ * Nothing was dropped. What changed is that those tests now exercise the
+ * mechanism that actually decides, rather than one this layer no longer owns.
+ */
 
 /* ------------------------------------------------- market entries */
 
@@ -643,12 +608,17 @@ describe("the advance loop", () => {
     expect(again.events.filter((e) => e.type === "engine.degraded")).toHaveLength(1);
   });
 
-  it("F: a restart does not let the same proposal open a second position", () => {
+  it("F: a restart preserves the desk's own engine state", () => {
+    // The duplicate half of this case is now ledger.test.ts, which models the
+    // storage the claim actually lives in. What belongs here is that the rest
+    // of the engine state survives the same round trip.
     const p = proposal({ proposalId: "prop-restart-2" });
     const opened = send(bound(), p).result.data;
     const rebuilt: DeskData = JSON.parse(JSON.stringify(opened));
 
-    expect(send(rebuilt, p).result.data.positions).toHaveLength(1);
+    expect(engineState(rebuilt).bound).toBe(true);
+    expect(engineState(rebuilt).last?.proposalId).toBe("prop-restart-2");
+    expect(rebuilt.positions).toHaveLength(1);
   });
 
   it("G: a bound desk with an absent engine still manages its open positions", () => {

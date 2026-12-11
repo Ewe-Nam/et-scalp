@@ -399,6 +399,45 @@ the edge check can only ever test a proposal against itself.
 `expiry-too-distant`, `too-many-take-profits` — all 400, with the offending
 field named. The detail never echoes the submitted value.
 
+### Authorization — who may reach which desk
+
+**Added in Master 03.1, and it is the half Master 03 was missing.**
+
+A token proves the request came from our engine. It says nothing about which
+desk that engine may touch. Master 03 took the `deskId` in the request body as
+the answer to both questions, so a valid token plus an edited string reached
+any desk on the account: it could mark another operator's desk connected, and
+submit proposals to it.
+
+Authorization is now server-side state, in D1:
+
+```sql
+engine_desk_grant (engine_id, desk_id, created_at, note)
+```
+
+- Granted out of band by the operator. Nothing in a request can create a grant.
+- Consulted on **both** routes, with the same rule, before anything is written.
+- **Fails closed.** No row, no grants at all, a malformed id, or a lookup that
+  errors — all four are "no".
+- Checked **before** the Durable Object namespace is touched, because
+  `idFromName` is total and fetching a stub creates storage.
+
+Engine identity is resolved from the credential that authenticated, never from
+the body. With one shared token there is exactly one identity, `default`, and
+it is named rather than derived — a hash of the token would look like
+per-engine identity while providing none, and would tie rotation to a database
+row. When per-engine tokens arrive, each resolves to its own id and the table
+needs no change.
+
+Both an unauthorized desk and an unknown one are answered identically:
+
+```
+403 {"error": "desk-not-authorized", "detail": "This engine is not authorized for that desk."}
+```
+
+Not 404 for one and 403 for the other. The difference between those two answers
+is a way to enumerate the account's operators one id at a time.
+
 ### Four authorities, and what each one settles
 
 A proposal passes four separate checks, and no one of them stands in for
@@ -457,17 +496,54 @@ call it and discard the answer: that would still consume the cooldowns and
 frequency counters, so a proposal arriving a moment later would be refused by a
 limit a coin flip had just spent.
 
-### Deduplication
+### Idempotency
 
-`proposalId` is the key, and it is **desk state**, not a module variable: the
-last 200 decided ids are stored with the desk, so an evicted and rebuilt
-Durable Object still refuses a duplicate. This is a different mechanism from
-the request nonce, which protects the transport. A resent proposal after a
-timeout is answered `duplicate` rather than opening a second position — which
-is why the agent does not retry on its own.
+**Rewritten in Master 03.1.** The Master 03 mechanism was a 200-entry array
+inside the desk's state blob. It recorded that an id had been seen — not what
+was decided, and not what was proposed — and the check and the write were
+separated by a D1 call, which is an await that Durable Object input gates do
+not close around. Two concurrent copies of one proposal could both pass.
 
-A proposal old enough to have fallen off a 200-entry list is also old enough to
-be refused as expired, so the bound is not load-bearing on its own.
+Now: one durable record per decided proposal, in Durable Object storage under
+a `proposal:` prefix, holding the decision and a SHA-256 fingerprint of the
+proposal's contents. The claim, the decision and the state write happen inside
+`blockConcurrencyWhile` and land in a **single** `put`, so a position cannot
+exist without the claim that authorised it.
+
+| Case | Answer |
+|---|---|
+| Same id, same contents | The **original decision**, replayed verbatim |
+| Same id, different contents | `422 idempotency-conflict`. Nothing opened |
+| Concurrent identical submissions | Exactly one is decided |
+| After a restart or eviction | Still a duplicate |
+
+Replaying the original decision matters more than it sounds: an agent whose
+first response was lost cannot learn from the word "duplicate" whether a
+position exists.
+
+The fingerprint covers every field except `proposalId` — including `createdAt`
+and `expiresAt`, because a proposal with new timestamps is a new proposal,
+admitted against different freshness and prices. The practical consequence is
+deliberate: re-running the fixed Python test fixture, which keeps a constant id
+and refreshes its timestamps, is answered `idempotency-conflict` rather than
+`duplicate`. That is the correct answer and a useful one.
+
+#### Retention — the exact guarantee
+
+**24 hours, and it is bounded. It is not "forever".**
+
+A proposal id decided within the last 24 hours cannot be decided twice. Past
+that the record may be pruned and the id could be used again — but only by a
+proposal that is itself fresh, since `expiresAt` is capped at **10 minutes**
+from creation. The window exceeds the maximum proposal lifetime by 144×.
+
+Pruning is lazy: at most once an hour, on a proposal, outside the gate, and
+failures are swallowed. A sweep that does not happen costs storage; a sweep
+that throws would fail a proposal already decided.
+
+This is a different mechanism from the request nonce, which protects the
+transport and lives in D1. Confusing the two was called out in the Master 03
+brief and is still avoided.
 
 ### Expiry
 

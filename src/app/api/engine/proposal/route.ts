@@ -2,20 +2,25 @@ import { env } from "cloudflare:workers";
 import { validateProposal } from "@/lib/engine/proposal";
 import type { EngineErrorBody, ProposalRecord } from "@/lib/engine/types";
 import { deskExists } from "@/lib/engine/desks";
+import { DESK_NOT_AUTHORIZED, deskAuthorized } from "@/lib/engine/authorization";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
 
 /**
  * Where a proposal arrives.
  *
- * Four authorities, in order, and each one can refuse on its own:
+ * Five authorities, in order, and each one can refuse on its own:
  *
- *  1. The envelope — token, clock, nonce. Decided here.
+ *  1. The envelope — token, clock, nonce. Decided here. Answers *is this our
+ *     engine?* and nothing else.
  *  2. The payload's shape. Decided here.
- *  3. That the desk named actually exists. Decided here, against the user
- *     table, because `idFromName` will happily mint a Durable Object for any
- *     string an agent cares to send and a desk conjured that way would be a
- *     real object holding real storage.
- *  4. Everything else — binding, account, prices, risk, duplication. Decided
+ *  3. That this engine is **authorized** for the desk it named. Decided here,
+ *     against server-side grants. This is the check Master 03 did not have:
+ *     without it, a valid token plus an edited `deskId` reached any bound
+ *     desk on the account.
+ *  4. That the desk exists, so `idFromName` cannot be used to mint a Durable
+ *     Object — and refused with the *same* answer as an unauthorized desk, so
+ *     neither can be used to discover the other.
+ *  5. Everything else — binding, account, prices, risk, idempotency. Decided
  *     by the desk, inside the Durable Object, which is the only component
  *     allowed to say yes.
  *
@@ -74,14 +79,12 @@ export async function POST(request: Request): Promise<Response> {
 
   const { proposal } = validation;
 
-  if (!(await deskExists(env.DB, proposal.deskId))) {
-    // Deliberately the same wording whether the id is malformed, belongs to a
-    // deleted operator or was never anyone's. An agent has no business
-    // enumerating which desk ids exist.
-    return json(
-      { error: "unknown-desk", detail: "No desk is registered under that id.", requestId },
-      404,
-    );
+  // Authorization before existence, and one answer for both. A 404 for an
+  // unknown desk beside a 403 for an unauthorized one would hand an engine a
+  // way to enumerate the account's operators one id at a time.
+  const granted = await deskAuthorized(env.DB, verification.engineId, proposal.deskId);
+  if (!granted || !(await deskExists(env.DB, proposal.deskId))) {
+    return json({ ...DESK_NOT_AUTHORIZED, requestId }, 403);
   }
 
   const stub = env.DESK.get(env.DESK.idFromName(proposal.deskId));
@@ -92,6 +95,9 @@ export async function POST(request: Request): Promise<Response> {
   });
 
   if (!response.ok) {
+    // Reachable now that the desk catches its own failures rather than letting
+    // them propagate across the stub as a thrown exception. The engine learns
+    // that the desk could not decide; it learns nothing about why.
     return json(
       { error: "desk-unavailable", detail: "The desk could not decide the proposal.", requestId },
       503,

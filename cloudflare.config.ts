@@ -16,6 +16,24 @@ export default defineConfig({
     // is stated explicitly so lowering the date later cannot silently break
     // password hashing and session handling.
     compatibilityFlags: ["nodejs_compat"],
+
+    /**
+     * No preview URLs. Stated explicitly rather than left to a default.
+     *
+     * A preview URL serves a Worker *version* with the **same bindings and
+     * the same secrets as production** — the same D1, the same Durable Object
+     * namespace, the same `ENGINE_AGENT_TOKEN`. That was tolerable while the
+     * engine routes refused everything; it stopped being tolerable the moment
+     * ingestion went live, because a preview hostname is a second public front
+     * door to the authenticated routes that open paper positions.
+     *
+     * Cloudflare's server-side default for this setting follows the
+     * workers.dev setting, and workers.dev is enabled here — so leaving it
+     * unset means preview URLs are ON. The config library's own default is the
+     * opposite. Two defaults disagreeing is exactly the situation to settle in
+     * writing rather than rely on either one.
+     */
+    previewUrls: false,
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",

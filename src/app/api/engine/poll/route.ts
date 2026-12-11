@@ -2,6 +2,11 @@ import { env } from "cloudflare:workers";
 import { recordHeartbeat } from "@/lib/engine/heartbeat";
 import type { EngineErrorBody, PollResponse } from "@/lib/engine/types";
 import { deskExists } from "@/lib/engine/desks";
+import {
+  DESK_NOT_AUTHORIZED,
+  deskAuthorized,
+  wellFormedDeskId,
+} from "@/lib/engine/authorization";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
 
 /**
@@ -55,24 +60,38 @@ export async function POST(request: Request): Promise<Response> {
   const now = Date.now();
   const payload = (await request.json().catch(() => null)) as Record<string, unknown> | null;
 
+  // The desk the agent says it serves. A claim, not a permission — which is
+  // precisely what Master 03 got wrong here. Authorization is decided below,
+  // from server-side state, before anything at all is written.
+  const claimedDesk = wellFormedDeskId(payload?.deskId) ? payload.deskId : null;
+
+  if (claimedDesk !== null) {
+    // Resolved by the verifier from the credential that just passed, never
+    // from the body.
+    const engineId = verification.engineId;
+
+    // Authorization first, existence second, and the same refusal for both.
+    // Answering differently would let an engine enumerate which operators
+    // exist by watching which desk ids come back 404 and which come back 403.
+    const granted = await deskAuthorized(env.DB, engineId, claimedDesk);
+    const known = granted && (await deskExists(env.DB, claimedDesk));
+
+    if (!granted || !known) {
+      // Refused before the heartbeat is recorded, before the namespace is
+      // touched, and before anything is written anywhere. An unauthorized
+      // poll must leave no trace that could make another operator's desk look
+      // connected — that was the whole of the vulnerability.
+      return json({ ...DESK_NOT_AUTHORIZED, requestId: verification.metadata.requestId }, 403);
+    }
+  }
+
   // Agent-reported, therefore untrusted. Capped and stored for display only;
   // nothing below or downstream reads it to make a decision.
   await recordHeartbeat(env.DB, now, payload?.agentVersion, payload?.state);
 
-  // The desk the agent says it serves, recorded so that desk can show its own
-  // connectivity rather than the global agent's. Untrusted: an agent naming a
-  // desk it does not serve gets that desk's clock updated and nothing else —
-  // it cannot bind a desk, and it cannot make one accept a proposal.
-  const deskId = typeof payload?.deskId === "string" && payload.deskId.length > 0 && payload.deskId.length <= 64
-    ? payload.deskId
-    : null;
+  const deskId = claimedDesk;
 
-  // Checked before the namespace is touched at all. `idFromName` is total, so
-  // fetching a stub for an id nobody owns would create a Durable Object and
-  // its storage — one per invented id, at one request each.
-  const known = deskId !== null && (await deskExists(env.DB, deskId));
-
-  if (deskId !== null && known) {
+  if (deskId !== null) {
     try {
       const stub = env.DESK.get(env.DESK.idFromName(deskId));
       await stub.fetch(`https://desk.internal/?desk=${encodeURIComponent(deskId)}`, {
@@ -93,9 +112,10 @@ export async function POST(request: Request): Promise<Response> {
     nextPollSeconds: NEXT_POLL_SECONDS,
     requestId: verification.metadata.requestId,
     ingestionEnabled: true,
-    // Null when the agent named no desk, and also when it named one that does
-    // not exist: a misconfigured agent sees its own setting fail to come back.
-    deskId: known ? deskId : null,
+    // Non-null only for a desk this engine is authorized for and that exists.
+    // An agent naming no desk gets null; one naming a desk it may not reach
+    // never arrives here at all.
+    deskId,
   };
   return json(response);
 }

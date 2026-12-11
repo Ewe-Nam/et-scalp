@@ -1,7 +1,6 @@
 import {
   ENGINE_STALE_SECONDS,
   INITIAL_ENGINE_STATE,
-  PROCESSED_LIMIT,
   type DegradedReason,
   type DeskEngineState,
   type DeskRejection,
@@ -86,6 +85,8 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "desk-not-bound": "This desk is not bound to an engine, so engine proposals are not accepted.",
   "wrong-desk": "The proposal was addressed to a different desk.",
   duplicate: "This proposal id has already been decided.",
+  "idempotency-conflict":
+    "This proposal id was already used for a different proposal. Nothing was opened.",
   expired: "The proposal had expired before the desk could act on it.",
   "no-strategy": "No strategy is active, so there is nothing to trade the proposal with.",
   "symbol-not-in-strategy": "The active strategy does not trade that symbol.",
@@ -250,7 +251,11 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
 
   if (!state.bound) return no("desk-not-bound");
   if (deskId !== null && proposal.deskId !== deskId) return no("wrong-desk");
-  if (state.processed.includes(proposal.proposalId)) return no("duplicate");
+  // Deduplication is NOT decided here any more. It is a durable, atomic claim
+  // taken in the Durable Object before this function is ever called, because a
+  // check made here and a write made later are separated by an await — and
+  // that gap is wide enough for a concurrent copy of the same proposal to slip
+  // through. See `src/lib/desk/ledger.ts`.
   if (proposal.expiresAt <= now) return no("expired");
   if (data.botState !== "Running") return no("bot-not-running");
 
@@ -354,15 +359,3 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
   };
 }
 
-/**
- * Remembers a decided proposal id, oldest first off the end.
- *
- * Every decided id goes on the list, accepted or rejected. Remembering only
- * the accepted ones would let a proposal rejected for a transient reason be
- * resubmitted and accepted a moment later, which is a retry loop that
- * eventually finds a yes.
- */
-export function remember(state: DeskEngineState, proposalId: string): string[] {
-  const next = [...state.processed, proposalId];
-  return next.length > PROCESSED_LIMIT ? next.slice(next.length - PROCESSED_LIMIT) : next;
-}

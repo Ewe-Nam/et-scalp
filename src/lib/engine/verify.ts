@@ -17,6 +17,7 @@
  * fine" under failure is worse than no verifier, because it is trusted.
  */
 
+import { engineIdentityFor } from "./authorization";
 import {
   CLOCK_SKEW_MS,
   ENGINE_HEADERS,
@@ -256,7 +257,10 @@ export async function verifyEngineRequest(
   }
   if (!fresh) return refuse("replayed-nonce", 409);
 
-  return { ok: true, metadata: { timestamp, nonce, requestId } };
+  // Resolved from the credential that just passed, never from the request
+  // body. With one shared token this is a constant; the shape is what lets
+  // per-engine tokens arrive later without touching a single route.
+  return { ok: true, metadata: { timestamp, nonce, requestId }, engineId: engineIdentityFor(token) };
 }
 
 /* ----------------------------------------------------------- the token */

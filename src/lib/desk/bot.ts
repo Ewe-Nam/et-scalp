@@ -11,6 +11,16 @@ import {
   JOURNAL_LIMIT,
 } from "./reduce";
 import type { Proposal, ProposalRecord } from "../engine/types";
+import {
+  LEDGER_PREFIX,
+  LEDGER_PRUNE_INTERVAL_MS,
+  LEDGER_PRUNED_AT_KEY,
+  classifyClaim,
+  expiredLedgerKeys,
+  fingerprint,
+  ledgerKey,
+  type LedgerEntry,
+} from "./ledger";
 import type { DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -57,6 +67,32 @@ export class DeskBot extends DurableObject<Env> {
   private async save(data: DeskData): Promise<void> {
     this.cached = data;
     await this.ctx.storage.put("state", data);
+  }
+
+  /**
+   * Drop ledger entries past their retention window.
+   *
+   * Lazy and rate-limited: there is no timer for this, and sweeping on every
+   * proposal would list the whole prefix for no benefit. The retention
+   * guarantee is documented in `ledger.ts` and is bounded on purpose — 24
+   * hours against a proposal lifetime capped at ten minutes.
+   *
+   * Failures are swallowed. A sweep that does not happen costs storage; a
+   * sweep that throws would fail a proposal that has already been decided.
+   */
+  private async pruneLedger(): Promise<void> {
+    try {
+      const now = Date.now();
+      const last = (await this.ctx.storage.get<number>(LEDGER_PRUNED_AT_KEY)) ?? 0;
+      if (now - last < LEDGER_PRUNE_INTERVAL_MS) return;
+
+      const entries = await this.ctx.storage.list<LedgerEntry>({ prefix: LEDGER_PREFIX });
+      const stale = expiredLedgerKeys(entries, now);
+      if (stale.length > 0) await this.ctx.storage.delete(stale);
+      await this.ctx.storage.put(LEDGER_PRUNED_AT_KEY, now);
+    } catch (error) {
+      console.warn("[desk] ledger sweep skipped", error);
+    }
   }
 
   private async owner(): Promise<string | null> {
@@ -224,22 +260,127 @@ export class DeskBot extends DurableObject<Env> {
       } | null;
       if (!body?.proposal) return new Response("proposal required", { status: 400 });
 
-      const data = await this.load();
-      const { result, record } = decideProposal(data, {
-        type: "ingestProposal",
-        proposal: body.proposal,
-        receivedAt: body.receivedAt ?? Date.now(),
-        // The desk's own id, not the proposal's claim about it.
-        deskId: await this.owner(),
-      });
+      try {
+      const proposal = body.proposal;
+      const receivedAt = body.receivedAt ?? Date.now();
+      // Computed before the gate below, because hashing is not a storage
+      // operation and doing it inside would hold the desk shut for no reason.
+      const incoming = await fingerprint(proposal);
+      const key = ledgerKey(proposal.proposalId);
+      const owner = await this.owner();
 
-      await this.appendJournal(result.events);
-      await this.save(result.data);
-      // An accepted proposal opens a position, and a desk with a position has
-      // something to manage even if the bot is later paused.
-      await this.schedule(result.data);
+      /**
+       * Claim, decide and persist as one indivisible step.
+       *
+       * `blockConcurrencyWhile` is the whole point of this block. Durable
+       * Object input gates close around storage operations, but the journal
+       * write below is an outbound D1 call — not storage — so the previous
+       * implementation left a window between "is this id new?" and "record
+       * that it is not" that a second copy of the same request could walk
+       * straight through. Two requests, one proposal id, two positions.
+       *
+       * Inside this callback no other event is delivered to this object, and
+       * the single `put` writes the desk state and the ledger entry together,
+       * so a position can never exist without the claim that authorised it.
+       */
+      const decided = await this.ctx.blockConcurrencyWhile(
+        async (): Promise<
+          | { kind: "fresh"; record: ProposalRecord; events: JournalEvent[]; data: DeskData }
+          | { kind: "settled"; record: ProposalRecord }
+        > => {
+          const prior = await this.ctx.storage.get<LedgerEntry>(key);
+          const verdict = classifyClaim(prior, incoming);
 
-      return this.json({ record } satisfies { record: ProposalRecord });
+          if (verdict.kind === "replay") {
+            // The original answer, verbatim. An agent whose first response was
+            // lost needs to learn what actually happened, and "duplicate" on
+            // its own does not tell it whether a position exists.
+            return { kind: "settled", record: verdict.entry.record };
+          }
+
+          if (verdict.kind === "conflict") {
+            // Same name, different trade. Nothing is decided and nothing is
+            // written: the first decision stands, and this one is refused
+            // loudly rather than being quietly counted as a retry.
+            return {
+              kind: "settled",
+              record: {
+                // The record describes what was SUBMITTED, which is the
+                // proposal in hand — not the one already on file. An operator
+                // reading this needs to see the thing that was refused.
+                proposalId: proposal.proposalId,
+                symbol: proposal.symbol,
+                direction: proposal.direction,
+                entryType: proposal.entryType,
+                strategyId: proposal.strategyId,
+                regime: proposal.regime,
+                setupScore: proposal.setupScore,
+                createdAt: proposal.createdAt,
+                expiresAt: proposal.expiresAt,
+                receivedAt,
+                outcome: {
+                  kind: "rejected",
+                  reason: "idempotency-conflict",
+                  detail:
+                    "This proposal id was already used for a different proposal. Nothing was opened.",
+                },
+              },
+            };
+          }
+
+          const data = await this.load();
+          const { result, record } = decideProposal(data, {
+            type: "ingestProposal",
+            proposal,
+            receivedAt,
+            // The desk's own id, not the proposal's claim about it.
+            deskId: owner,
+          });
+
+          const entry: LedgerEntry = { fingerprint: incoming, record, decidedAt: Date.now() };
+          // One write. The state and the claim cannot diverge, because there
+          // is no moment at which one exists and the other does not.
+          await this.ctx.storage.put({ state: result.data, [key]: entry });
+          this.cached = result.data;
+
+          return { kind: "fresh", record, events: result.events, data: result.data };
+        },
+      );
+
+      if (decided.kind === "fresh") {
+        // Outside the gate, and deliberately after the claim: the journal is
+        // D1, a different store, so it cannot join the atomic write above. The
+        // ordering chosen is the safe one — a journal row may in principle be
+        // lost if D1 fails here, but a position can never be opened twice.
+        await this.appendJournal(decided.events);
+        // An accepted proposal opens a position, and a desk with a position
+        // has something to manage even if the bot is later paused.
+        await this.schedule(decided.data);
+        await this.pruneLedger();
+      }
+
+      return this.json({ record: decided.record } satisfies { record: ProposalRecord });
+      } catch (error) {
+        /**
+         * The boundary this branch was missing.
+         *
+         * A Durable Object that throws does not return a 500 to its caller —
+         * the exception propagates across the stub, so the route's own
+         * `!response.ok` branch never runs and the operator gets an opaque
+         * 500 with nothing behind it. Found the hard way while verifying this
+         * phase against the deployed Worker.
+         *
+         * Caught here so the failure becomes a response, which is what lets
+         * the route answer its intended `desk-unavailable` 503. The message
+         * is logged, never returned: an engine learns that the desk could not
+         * decide, and nothing about why.
+         */
+        console.error("[desk] proposal failed", error);
+        return new Response(JSON.stringify({ error: "proposal-failed" }), {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
     }
 
     if (request.method === "GET") {

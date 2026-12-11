@@ -73,6 +73,16 @@ export type EngineRejection =
 export interface EngineVerified {
   ok: true;
   metadata: EngineRequestMetadata;
+  /**
+   * Who the Worker decided this is, from the credential that authenticated.
+   *
+   * Returned here rather than recomputed by each route so that "resolve the
+   * trusted engine identity" happens in exactly one place — the place that
+   * checked the credential. A route that derived identity separately could
+   * drift from the one that verified it, and the gap between those two is
+   * where an authorization bug lives.
+   */
+  engineId: string;
 }
 
 export interface EngineRefused {
@@ -359,6 +369,9 @@ export type DeskRejection =
   | "desk-not-bound"
   | "wrong-desk"
   | "duplicate"
+  // Same id, different contents. Never a retry; always a mistake somewhere,
+  // and the one case where answering "duplicate" would hide a real trade.
+  | "idempotency-conflict"
   | "expired"
   | "no-strategy"
   | "symbol-not-in-strategy"
@@ -430,15 +443,15 @@ export type DegradedReason =
  */
 
 /**
- * How many decided proposal ids the desk remembers.
+ * Gone in Master 03.1, and deliberately not replaced here.
  *
- * Bounded because this lives in Durable Object storage and is written on every
- * acceptance. At one proposal a minute it is a little under three hours of
- * history, which is far longer than the ten-minute ceiling a proposal's own
- * expiry allows — so a duplicate old enough to have fallen off this list is
- * also old enough to be refused as expired.
+ * Deduplication used to be a bounded array inside this state blob. It is now a
+ * durable per-proposal ledger in Durable Object storage — see
+ * `src/lib/desk/ledger.ts` — because the blob could record only that an id had
+ * been seen, never what was decided or what was proposed. Keeping the array as
+ * well would be two sources of truth for one question.
  */
-export const PROCESSED_LIMIT = 200;
+export const PROCESSED_LIMIT_REMOVED = true;
 
 /**
  * The desk's engine state, as the Durable Object owns it.
@@ -466,7 +479,7 @@ export interface DeskEngineState {
    */
   last: ProposalRecord | null;
   /** Business-level deduplication: proposal ids already decided. */
-  processed: string[];
+
   /**
    * The degraded episode already journalled.
    *
@@ -483,6 +496,6 @@ export const INITIAL_ENGINE_STATE: DeskEngineState = {
   boundAt: null,
   lastSeenAt: null,
   last: null,
-  processed: [],
+
   degraded: null,
 };
