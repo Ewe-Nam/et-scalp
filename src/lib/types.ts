@@ -340,6 +340,34 @@ export interface TakeProfitTarget {
   hit: boolean;
 }
 
+/**
+ * An engine proposal's fingerprint, carried by the position it opened.
+ *
+ * Every field is copied from the proposal rather than referenced, so the
+ * record survives the proposal falling off the desk's bounded history. The
+ * engine's own labels are kept verbatim and are display-only: nothing in the
+ * desk reads `regime` or `setupScore` to make a decision.
+ */
+export interface PositionOrigin {
+  kind: "engine-proposal";
+  proposalId: string;
+  /** The engine's strategy label, not the desk's strategy id. */
+  engineStrategyId: string;
+  regime: string;
+  setupScore: number;
+  /** When the engine created the proposal, by the engine's clock. */
+  proposedAt: number;
+  /**
+   * Where the entry price came from.
+   *
+   * `sim-mid` is the honest one: the desk had no broker feed and opened at a
+   * price it modelled itself. It must stay distinguishable from a price a
+   * venue published, or a paper fill against an invented number becomes
+   * indistinguishable from one against a real quote.
+   */
+  entrySource: "proposal" | "quote-ask" | "quote-bid" | "sim-mid";
+}
+
 export interface SimulatedPosition {
   id: string;
   ticket: string;
@@ -360,6 +388,16 @@ export interface SimulatedPosition {
   pipSize: number;
   spreadPoints: number;
   slippagePoints: number;
+  /**
+   * Where this position came from, when it did not come from the generator.
+   *
+   * Absent on everything the simulated signal generator opens, which is every
+   * position before Master 03 and every position on an unbound desk after it.
+   * Present means an engine proposed it and the desk admitted it — and the
+   * proposal id is the thread back to the journal row, the rejection history
+   * and the engine's own labels.
+   */
+  origin?: PositionOrigin;
   /**
    * The size this position opened at.
    *
@@ -446,7 +484,13 @@ export type JournalEventType =
   | "compliance.start-blocked"
   | "compliance.rule-breach"
   | "compliance.profile-updated"
-  | "compliance.manual-intervention";
+  | "compliance.manual-intervention"
+  /** The operator bound this desk to an engine, or released it. */
+  | "engine.binding-changed"
+  /** A bound desk could not open entries, and why. One per episode. */
+  | "engine.degraded"
+  /** A proposal arrived and was refused by the desk, with a reason. */
+  | "engine.proposal-rejected";
 
 export type Severity = "info" | "success" | "warning" | "error";
 

@@ -38,6 +38,9 @@ const EVENT_LABEL: Record<JournalEventType, string> = {
   "compliance.rule-breach": "Compliance rule breach",
   "compliance.profile-updated": "Compliance profile updated",
   "compliance.manual-intervention": "Manual intervention required",
+  "engine.binding-changed": "Engine binding changed",
+  "engine.degraded": "Engine entries unavailable",
+  "engine.proposal-rejected": "Engine proposal refused",
 };
 
 const COMPLIANCE_TYPES: JournalEventType[] = [

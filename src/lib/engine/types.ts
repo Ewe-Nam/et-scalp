@@ -131,8 +131,22 @@ export type PollResponse = {
   nextPollSeconds: number;
   /** Echoed from the request. */
   requestId: string;
-  /** True while proposal ingestion is switched off, as it is in Master 02. */
-  ingestionEnabled: false;
+  /**
+   * Whether `/api/engine/proposal` will consider a proposal at all.
+   *
+   * True from Master 03. It says the route is open, and nothing more: a
+   * proposal still has to survive the desk's binding, its accounts, its prices
+   * and every risk rule the operator configured. An agent reading this as
+   * "my proposals will be accepted" has misread it.
+   */
+  ingestionEnabled: boolean;
+  /**
+   * The desk the agent named on this poll, echoed back, or null.
+   *
+   * Echoed so a misconfigured agent finds out. An agent polling with a desk id
+   * nobody owns would otherwise look identical to one polling correctly.
+   */
+  deskId: string | null;
 };
 
 /* ----------------------------------------------------------- proposals */
@@ -242,16 +256,35 @@ export interface EngineStatus {
   agentState: AgentState | null;
   /** Accepted polls since the table was created. */
   pollCount: number;
-  /** False in Master 02, always. */
+  /** Whether the proposal route is open. True from Master 03. */
   ingestionEnabled: boolean;
+}
+
+/**
+ * The operator's view of one desk's engine relationship.
+ *
+ * Separate from `EngineStatus`, which is about the agent process and is the
+ * same for every desk. This is about a desk: whether it is bound, what it last
+ * decided, and whether anything would open if a proposal arrived this second.
+ */
+export interface DeskEngineStatus {
+  bound: boolean;
+  boundAt: number | null;
+  connectivity: EngineConnectivity;
+  lastSeenAt: number | null;
+  /** The last proposal this desk decided, with its outcome. */
+  lastProposal: ProposalRecord | null;
+  /** Why no new entries are being opened, or null if they would be. */
+  degraded: DegradedReason | null;
   /**
-   * What the desk would do right now if it were bound to an engine.
+   * Whether a valid proposal arriving now could open a simulated position.
    *
-   * Reported, not enforced. Binding is Master 03; this is here so the status
-   * route can answer the question the operator will actually ask, which is
-   * "would my desk be trading?"
+   * False for an unbound desk, a paused bot, or a desk whose engine is out of
+   * contact. True is not a promise: every risk rule is still ahead of it.
    */
-  wouldOpenPositions: false;
+  wouldOpenPositions: boolean;
+  /** Always true in this build, and stated so the UI never has to assume. */
+  paperOnly: true;
 }
 
 /* --------------------------------------------------------------- error */
@@ -306,3 +339,150 @@ export const MAX_TAKE_PROFITS = 8;
 
 /** Agent-reported strings are truncated to this before they are stored. */
 export const MAX_REPORTED_STRING = 64;
+
+/* ------------------------------------------------------- desk-side state */
+
+/**
+ * Why the desk refused a proposal it had already authenticated and parsed.
+ *
+ * Deliberately separate from `ProposalRejection`, which is about the shape of
+ * the payload. These are about the desk: its binding, its accounts, its risk
+ * rules, its prices. A proposal can be perfectly well formed and still be
+ * refused by every code below.
+ *
+ * The split matters because the two are decided in different places by
+ * different authorities. The schema is checked at the edge, where the request
+ * arrives; these are decided by the reducer inside the Durable Object, which
+ * is the only component allowed to say yes.
+ */
+export type DeskRejection =
+  | "desk-not-bound"
+  | "wrong-desk"
+  | "duplicate"
+  | "expired"
+  | "no-strategy"
+  | "symbol-not-in-strategy"
+  | "no-eligible-account"
+  | "account-not-connected"
+  | "no-quote"
+  | "stale-quote"
+  | "untradeable-quote"
+  | "stop-on-wrong-side"
+  | "invalid-take-profit"
+  | "risk-blocked"
+  | "limit-halt"
+  | "bot-not-running";
+
+/**
+ * Where an accepted entry's price came from.
+ *
+ * Recorded on the position rather than inferred later, because "the engine
+ * named this price" and "the desk read it off the book" are different claims
+ * and only one of them can be checked against a quote afterwards.
+ */
+export type EntrySource = "proposal" | "quote-ask" | "quote-bid" | "sim-mid";
+
+/** What the desk decided about a proposal. */
+export type ProposalOutcome =
+  | {
+      kind: "accepted";
+      /** The simulated positions it opened. Paper only, in every phase. */
+      positionIds: string[];
+      entryPrice: number;
+      entrySource: EntrySource;
+    }
+  | { kind: "rejected"; reason: DeskRejection; detail: string };
+
+/**
+ * A proposal the desk has seen, and what became of it.
+ *
+ * Carries the engine's own labels (`strategyId`, `regime`, `setupScore`)
+ * because they are the only way an operator can tell two proposals apart on
+ * screen. They are opaque to the desk and never influence a decision.
+ */
+export interface ProposalRecord {
+  proposalId: string;
+  symbol: string;
+  direction: ProposalDirection;
+  entryType: ProposalEntryType;
+  strategyId: string;
+  regime: string;
+  setupScore: number;
+  createdAt: number;
+  expiresAt: number;
+  /** When the desk took delivery, by the desk's clock, not the engine's. */
+  receivedAt: number;
+  outcome: ProposalOutcome;
+}
+
+/** Why a bound desk is not opening entries. */
+export type DegradedReason =
+  | "engine-never-seen"
+  | "engine-stale"
+  | "engine-absent"
+  | "no-proposal";
+
+/**
+ * There is no "holding an expired proposal" state, because the desk never
+ * holds one. A proposal is decided when it arrives; an expired one is refused
+ * then and journalled as a rejection with its own id. What follows is simply
+ * a desk with no proposal, which is what `no-proposal` says.
+ */
+
+/**
+ * How many decided proposal ids the desk remembers.
+ *
+ * Bounded because this lives in Durable Object storage and is written on every
+ * acceptance. At one proposal a minute it is a little under three hours of
+ * history, which is far longer than the ten-minute ceiling a proposal's own
+ * expiry allows — so a duplicate old enough to have fallen off this list is
+ * also old enough to be refused as expired.
+ */
+export const PROCESSED_LIMIT = 200;
+
+/**
+ * The desk's engine state, as the Durable Object owns it.
+ *
+ * `bound` is the only field an operator sets. Everything else is written by
+ * the desk as it goes, and nothing here is writable by the agent: an engine
+ * that could bind itself would be an engine that could decide to start
+ * trading, which is the one decision this whole design exists to keep with the
+ * operator.
+ */
+export interface DeskEngineState {
+  /** Set only by the authenticated operator. Never by a poll or a proposal. */
+  bound: boolean;
+  boundAt: number | null;
+  /** Last authenticated agent contact, by the desk's clock. */
+  lastSeenAt: number | null;
+  /**
+   * The last proposal decided, accepted or rejected.
+   *
+   * There is deliberately no "pending" slot beside it. The desk decides on
+   * arrival, inside the Durable Object, against the prices its own last tick
+   * wrote — at most 2.5 seconds old, and the same ones every other entry is
+   * admitted against. A queue would add a field that is null in every
+   * observable state and a second place for a proposal to be lost.
+   */
+  last: ProposalRecord | null;
+  /** Business-level deduplication: proposal ids already decided. */
+  processed: string[];
+  /**
+   * The degraded episode already journalled.
+   *
+   * Persisted rather than held in memory on purpose: a Durable Object is
+   * evicted and rebuilt freely, and an in-memory flag would let one continuous
+   * outage write a fresh journal row every time the object woke up.
+   */
+  degraded: { reason: DegradedReason; since: number } | null;
+}
+
+/** What a desk starts with, and what an existing desk migrates to. */
+export const INITIAL_ENGINE_STATE: DeskEngineState = {
+  bound: false,
+  boundAt: null,
+  lastSeenAt: null,
+  last: null,
+  processed: [],
+  degraded: null,
+};

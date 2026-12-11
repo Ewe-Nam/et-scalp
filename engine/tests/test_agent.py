@@ -326,13 +326,20 @@ class TestNothingTrades:
         assert set(seen) == {"https://et-scalp.example.workers.dev/api/engine/poll"}
         assert agent.state.polls_ok == 5
 
-    def test_the_client_exposes_no_way_to_submit_anything(self) -> None:
+    def test_the_client_exposes_exactly_two_ways_to_talk_to_the_worker(self) -> None:
         # Checked against the public surface rather than against the source
         # text: a comment mentioning the word "order" is not a code path, and a
         # test that cannot tell the difference gets deleted the first time it
         # cries wolf.
+        #
+        # `submit_proposal` was deliberately absent until Master 03 and is
+        # deliberately present now. It is not an execution path: it posts a
+        # suggestion to a route that hands it to a desk, and the desk refuses
+        # it for an unbound desk, a paused bot or any risk rule that binds.
+        # The invariant this test actually guards is the one below it — that
+        # nothing here reaches a broker.
         public = {name for name in dir(WorkerClient) if not name.startswith("_")}
-        assert public == {"poll", "aclose"}
+        assert public == {"poll", "submit_proposal", "aclose"}
 
     def test_no_module_in_the_package_imports_a_broker_library(self) -> None:
         # Parsed, not grepped. `ast` sees imports and ignores prose, so this

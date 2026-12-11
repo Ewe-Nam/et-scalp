@@ -132,9 +132,8 @@ export async function readStatus(
       ? (row!.agent_state as AgentState)
       : null,
     pollCount: row?.poll_count ?? 0,
-    // Both false in Master 02, and typed as literally false so that turning
-    // either on is a type error until the phase that is allowed to.
-    ingestionEnabled: false,
-    wouldOpenPositions: false,
+    // Open from Master 03. What a desk does with a proposal is a separate
+    // question, answered per desk rather than here.
+    ingestionEnabled: true,
   };
 }

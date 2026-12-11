@@ -1,0 +1,368 @@
+import {
+  ENGINE_STALE_SECONDS,
+  INITIAL_ENGINE_STATE,
+  PROCESSED_LIMIT,
+  type DegradedReason,
+  type DeskEngineState,
+  type DeskRejection,
+  type EngineConnectivity,
+  type EntrySource,
+  type Proposal,
+  type ProposalRecord,
+} from "../engine/types";
+import { symbolMeta } from "../mock/symbols";
+import { accountGate, buildPositions, symbolGate, targetsFor } from "../sim/admit";
+import type { PriceMap } from "../sim/engine";
+import type { PositionOrigin, SimulatedPosition, TakeProfitTarget } from "../types";
+import type { DeskData } from "./types";
+
+/**
+ * What the desk does with a proposal.
+ *
+ * Every decision in this file is the desk's. The agent authenticated, the
+ * schema validated and the route routed, and none of that earns a proposal an
+ * entry: it is re-checked here against the desk's own binding, its own
+ * accounts, its own risk rules and its own prices. An engine that is
+ * compromised, buggy or simply wrong must not be able to open a position, and
+ * the only way to guarantee that is for the component that owns the book to
+ * decide alone.
+ *
+ * Nothing here executes. Every position it produces is simulated, and there is
+ * no broker order path from this file or anything it calls.
+ */
+
+/**
+ * The desk's engine state, reading a missing one as unbound.
+ *
+ * Desks stored before Master 03 have no `engine` field at all. Reading that as
+ * unbound is the whole migration: an existing desk keeps its paper signal
+ * generator and notices nothing, which is the only acceptable outcome for a
+ * deploy that lands under a running bot.
+ */
+export function engineState(data: DeskData): DeskEngineState {
+  return data.engine ?? INITIAL_ENGINE_STATE;
+}
+
+export function withEngine(data: DeskData, patch: Partial<DeskEngineState>): DeskData {
+  return { ...data, engine: { ...engineState(data), ...patch } };
+}
+
+/** How the desk sees its agent, from the last contact it recorded. */
+export function connectivity(state: DeskEngineState, now: number): EngineConnectivity {
+  if (state.lastSeenAt === null) return "never-seen";
+  const seconds = (now - state.lastSeenAt) / 1000;
+  if (seconds <= ENGINE_STALE_SECONDS) return "connected";
+  if (seconds <= ENGINE_STALE_SECONDS * 2) return "stale";
+  return "absent";
+}
+
+/** Why a bound desk is not taking entries right now. */
+export function degradedReason(state: DeskEngineState, now: number): DegradedReason {
+  switch (connectivity(state, now)) {
+    case "never-seen":
+      return "engine-never-seen";
+    case "stale":
+      return "engine-stale";
+    case "absent":
+      return "engine-absent";
+    default:
+      // Connected, and nothing proposed. The common case, and the quietest.
+      return "no-proposal";
+  }
+}
+
+export const DEGRADED_TEXT: Record<DegradedReason, string> = {
+  "engine-never-seen":
+    "This desk is bound to an engine that has never checked in. No new simulated entries will be opened until it does.",
+  "engine-stale":
+    "The engine has not checked in recently. No new simulated entries will be opened while it is out of contact.",
+  "engine-absent":
+    "The engine is not checking in. No new simulated entries will be opened until it returns.",
+  "no-proposal":
+    "The engine is connected and has not proposed a setup. No new simulated entries will be opened until it does.",
+};
+
+export const REJECTION_TEXT: Record<DeskRejection, string> = {
+  "desk-not-bound": "This desk is not bound to an engine, so engine proposals are not accepted.",
+  "wrong-desk": "The proposal was addressed to a different desk.",
+  duplicate: "This proposal id has already been decided.",
+  expired: "The proposal had expired before the desk could act on it.",
+  "no-strategy": "No strategy is active, so there is nothing to trade the proposal with.",
+  "symbol-not-in-strategy": "The active strategy does not trade that symbol.",
+  "no-eligible-account":
+    "The desk's selected account is not eligible for automation, so the proposal has nowhere to go.",
+  "account-not-connected": "The selected account is not connected.",
+  "no-quote": "The desk holds no usable price for that symbol.",
+  "stale-quote": "The desk's price for that symbol is too old to open against.",
+  "untradeable-quote": "The venue reports that symbol as not tradeable right now.",
+  "stop-on-wrong-side": "The stop is on the wrong side of the entry the desk resolved.",
+  "invalid-take-profit": "A take-profit is on the wrong side of the entry the desk resolved.",
+  "risk-blocked": "An existing risk limit refused the entry.",
+  "limit-halt": "A circuit breaker has halted new entries on this account.",
+  "bot-not-running": "The bot is not running, so the desk is not opening entries.",
+};
+
+/** How old a live quote may be before the desk refuses to open against it. */
+export const QUOTE_STALE_MS = 20_000;
+
+export interface EntryPrice {
+  price: number;
+  source: EntrySource;
+}
+
+export type PriceResolution = EntryPrice | { rejection: DeskRejection };
+
+/**
+ * The price an entry opens at, and an honest record of where it came from.
+ *
+ * A limit or stop proposal names its own price and is taken at its word — the
+ * desk's job there is to check the stop and the risk rules around it, not to
+ * second-guess the level.
+ *
+ * A market proposal names no price, so the desk reads one off its own book:
+ * the ask for a long, the bid for a short, which is the side that would
+ * actually be paid. Mid would flatter every entry by half the spread.
+ *
+ * When the desk has no broker feed it is modelling prices rather than reading
+ * them, and there is no bid or ask to take a side of. It opens at the modelled
+ * mid and records `sim-mid`, which is the point: the source travels with the
+ * position, so a price the desk invented can never later be mistaken for one a
+ * venue published. Refusing instead would mean a bound desk could never trade
+ * on paper without a broker connection, which is the opposite of this phase.
+ */
+export function resolveEntryPrice(
+  data: DeskData,
+  proposal: Proposal,
+  prices: PriceMap,
+  now: number,
+): PriceResolution {
+  if (proposal.entryType !== "market") {
+    const named = proposal.entryPrice;
+    if (named === null || !Number.isFinite(named) || named <= 0) {
+      return { rejection: "no-quote" };
+    }
+    return { price: Number(named.toFixed(6)), source: "proposal" };
+  }
+
+  if (data.feed.status === "live") {
+    const quote = data.feed.quotes[proposal.symbol];
+    if (!quote) return { rejection: "no-quote" };
+    if (now - quote.quotedAt > QUOTE_STALE_MS) return { rejection: "stale-quote" };
+    if (!quote.tradeable) return { rejection: "untradeable-quote" };
+
+    const side = proposal.direction === "long" ? quote.ask : quote.bid;
+    if (!Number.isFinite(side) || side <= 0) return { rejection: "no-quote" };
+    return {
+      price: Number(side.toFixed(6)),
+      source: proposal.direction === "long" ? "quote-ask" : "quote-bid",
+    };
+  }
+
+  const modelled = prices[proposal.symbol];
+  if (modelled === undefined || !Number.isFinite(modelled) || modelled <= 0) {
+    return { rejection: "no-quote" };
+  }
+  return { price: Number(modelled.toFixed(6)), source: "sim-mid" };
+}
+
+/**
+ * The proposal's take-profit ladder, or the desk's own where it named none.
+ *
+ * Shares are split evenly with the remainder on the last target, so a ladder
+ * closes the position exactly once however many rungs it has.
+ */
+export function targetsFromProposal(
+  proposal: Proposal,
+  entry: number,
+  pipSize: number,
+  rules: Parameters<typeof targetsFor>[0],
+): TakeProfitTarget[] | { rejection: DeskRejection } {
+  const long = proposal.direction === "long";
+  if (proposal.takeProfits.length === 0) return targetsFor(rules, entry, pipSize, long);
+
+  for (const tp of proposal.takeProfits) {
+    if (!Number.isFinite(tp) || tp <= 0) return { rejection: "invalid-take-profit" };
+    if (long && tp <= entry) return { rejection: "invalid-take-profit" };
+    if (!long && tp >= entry) return { rejection: "invalid-take-profit" };
+  }
+
+  const count = proposal.takeProfits.length;
+  const share = Math.floor(100 / count);
+  return proposal.takeProfits.map((price, i) => ({
+    label: `TP${i + 1}`,
+    price: Number(price.toFixed(6)),
+    closePercent: i === count - 1 ? 100 - share * (count - 1) : share,
+    hit: false,
+  }));
+}
+
+export interface AdmissionResult {
+  positions: SimulatedPosition[];
+  record: ProposalRecord;
+}
+
+export interface AdmitInput {
+  data: DeskData;
+  proposal: Proposal;
+  /** The desk's own id, from Durable Object storage. Not the proposal's claim. */
+  deskId: string | null;
+  prices: PriceMap;
+  spreads: Readonly<Record<string, number>>;
+  receivedAt: number;
+  now: number;
+}
+
+const rejected = (
+  proposal: Proposal,
+  receivedAt: number,
+  reason: DeskRejection,
+): AdmissionResult => ({
+  positions: [],
+  record: {
+    proposalId: proposal.proposalId,
+    symbol: proposal.symbol,
+    direction: proposal.direction,
+    entryType: proposal.entryType,
+    strategyId: proposal.strategyId,
+    regime: proposal.regime,
+    setupScore: proposal.setupScore,
+    createdAt: proposal.createdAt,
+    expiresAt: proposal.expiresAt,
+    receivedAt,
+    outcome: { kind: "rejected", reason, detail: REJECTION_TEXT[reason] },
+  },
+});
+
+/**
+ * Decides one proposal, in order, refusing at the first thing that is wrong.
+ *
+ * The order is not arbitrary. The cheap, desk-level facts come first — is this
+ * desk even bound, is this proposal ours, have we seen it before, has it
+ * expired — so that a flood of stale or duplicated proposals costs a few
+ * comparisons rather than a full risk resolution. The expensive checks, which
+ * resolve rules and compute metrics, run only for a proposal that has earned
+ * them.
+ */
+export function admitProposal(input: AdmitInput): AdmissionResult {
+  const { data, proposal, deskId, prices, spreads, receivedAt, now } = input;
+  const state = engineState(data);
+  const no = (reason: DeskRejection) => rejected(proposal, receivedAt, reason);
+
+  if (!state.bound) return no("desk-not-bound");
+  if (deskId !== null && proposal.deskId !== deskId) return no("wrong-desk");
+  if (state.processed.includes(proposal.proposalId)) return no("duplicate");
+  if (proposal.expiresAt <= now) return no("expired");
+  if (data.botState !== "Running") return no("bot-not-running");
+
+  const ctx = {
+    accounts: data.accounts,
+    strategies: data.strategies,
+    positions: data.positions,
+    closedTrades: data.closedTrades,
+    defaults: data.defaults,
+    overrides: data.overrides,
+    prices,
+    spreads,
+    activeStrategyId: data.activeStrategyId,
+    selectedAccountId: data.selectedAccountId,
+    now,
+  };
+
+  // No fallback account. A proposal must land on the account the operator
+  // selected or on none at all.
+  const gate = accountGate(ctx, { allowAnyEligibleAccount: false });
+  if (gate.kind === "halt") return no("limit-halt");
+  if (gate.kind === "blocked") {
+    if (gate.reason === "no-strategy") return no("no-strategy");
+    if (gate.reason === "no-eligible-account") return no("no-eligible-account");
+    if (gate.reason === "account-not-connected") return no("account-not-connected");
+    return no("risk-blocked");
+  }
+
+  if (!gate.strategy.symbols.includes(proposal.symbol)) return no("symbol-not-in-strategy");
+
+  const resolved = resolveEntryPrice(data, proposal, prices, now);
+  if ("rejection" in resolved) return no(resolved.rejection);
+
+  const sym = symbolGate(ctx, gate, proposal.symbol);
+  if (sym.kind === "blocked") {
+    return no(sym.reason === "symbol-not-priced" ? "no-quote" : "risk-blocked");
+  }
+
+  const long = proposal.direction === "long";
+  const entry = resolved.price;
+
+  // Re-checked against the price the desk resolved, not the one the proposal
+  // carried. For a market order those are different numbers, and the schema
+  // check at the edge could only ever test the proposal against itself.
+  if (long && proposal.stopLoss >= entry) return no("stop-on-wrong-side");
+  if (!long && proposal.stopLoss <= entry) return no("stop-on-wrong-side");
+
+  const meta = symbolMeta(proposal.symbol);
+  const targets = targetsFromProposal(proposal, entry, meta.pipSize, sym.symbolRules);
+  if ("rejection" in targets) return no(targets.rejection);
+
+  const origin: PositionOrigin = {
+    kind: "engine-proposal",
+    proposalId: proposal.proposalId,
+    engineStrategyId: proposal.strategyId,
+    regime: proposal.regime,
+    setupScore: proposal.setupScore,
+    proposedAt: proposal.createdAt,
+    entrySource: resolved.source,
+  };
+
+  const positions = buildPositions({
+    account: gate.account,
+    strategy: gate.strategy,
+    rules: gate.rules,
+    symbol: proposal.symbol,
+    long,
+    entry,
+    stop: Number(proposal.stopLoss.toFixed(6)),
+    takeProfits: targets,
+    lots: sym.lots,
+    spread: sym.spread,
+    pipSize: meta.pipSize,
+    now,
+    origin,
+    // Two proposals admitted in the same millisecond would otherwise collide
+    // on id. The proposal id is unique by contract, so a slice of it is too.
+    idSuffix: proposal.proposalId.slice(0, 8),
+  });
+
+  return {
+    positions,
+    record: {
+      proposalId: proposal.proposalId,
+      symbol: proposal.symbol,
+      direction: proposal.direction,
+      entryType: proposal.entryType,
+      strategyId: proposal.strategyId,
+      regime: proposal.regime,
+      setupScore: proposal.setupScore,
+      createdAt: proposal.createdAt,
+      expiresAt: proposal.expiresAt,
+      receivedAt,
+      outcome: {
+        kind: "accepted",
+        positionIds: positions.map((p) => p.id),
+        entryPrice: entry,
+        entrySource: resolved.source,
+      },
+    },
+  };
+}
+
+/**
+ * Remembers a decided proposal id, oldest first off the end.
+ *
+ * Every decided id goes on the list, accepted or rejected. Remembering only
+ * the accepted ones would let a proposal rejected for a transient reason be
+ * resubmitted and accepted a moment later, which is a retry loop that
+ * eventually finds a yes.
+ */
+export function remember(state: DeskEngineState, proposalId: string): string[] {
+  const next = [...state.processed, proposalId];
+  return next.length > PROCESSED_LIMIT ? next.slice(next.length - PROCESSED_LIMIT) : next;
+}

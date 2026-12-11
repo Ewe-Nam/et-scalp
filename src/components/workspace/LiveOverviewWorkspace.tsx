@@ -19,6 +19,7 @@ import { Stat, StatGroup } from "@/components/ui/Stat";
 import { InlineNote } from "@/components/ui/Misc";
 import { BotControls } from "@/components/bot/BotControls";
 import { LiveStatusPanel } from "@/components/bot/LiveStatusPanel";
+import { EnginePanel } from "@/components/bot/EnginePanel";
 import { ChartPanel } from "@/components/chart/ChartPanel";
 
 export function LiveOverviewWorkspace() {
@@ -75,6 +76,10 @@ export function LiveOverviewWorkspace() {
         much room as the numbers it sat above.
       */}
       <BotControls readiness={readiness} />
+
+      {/* Directly under the run controls, because it answers the question the
+          run controls raise: the bot is running — running on what? */}
+      <EnginePanel />
 
       {/* Metrics in three tiers of importance. Risk stays above win rate. */}
       <section aria-label="Simulated performance" className="space-y-3">

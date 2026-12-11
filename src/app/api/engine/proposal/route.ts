@@ -1,28 +1,41 @@
 import { env } from "cloudflare:workers";
 import { validateProposal } from "@/lib/engine/proposal";
-import type { EngineErrorBody } from "@/lib/engine/types";
+import type { EngineErrorBody, ProposalRecord } from "@/lib/engine/types";
+import { deskExists } from "@/lib/engine/desks";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
 
 /**
- * Where a proposal will arrive. It is refused.
+ * Where a proposal arrives.
  *
- * The route exists in this phase so both sides can be written and exercised
- * against the same contract before either is allowed to act on it: the agent
- * can learn to build a valid envelope, and the validator can be proven against
- * real payloads, while the answer to every single one of them is no.
+ * Four authorities, in order, and each one can refuse on its own:
  *
- * It validates first and refuses second, on purpose. Refusing before
- * validating would be one line shorter and would make the endpoint useless —
- * an engine author would get the same answer for a well-formed proposal and a
- * malformed one, and would learn nothing until the phase that accepts them.
- * So a bad proposal is rejected with the reason it is bad, and a good one is
- * rejected because ingestion is off.
+ *  1. The envelope — token, clock, nonce. Decided here.
+ *  2. The payload's shape. Decided here.
+ *  3. That the desk named actually exists. Decided here, against the user
+ *     table, because `idFromName` will happily mint a Durable Object for any
+ *     string an agent cares to send and a desk conjured that way would be a
+ *     real object holding real storage.
+ *  4. Everything else — binding, account, prices, risk, duplication. Decided
+ *     by the desk, inside the Durable Object, which is the only component
+ *     allowed to say yes.
  *
- * Nothing here opens a position, writes desk state, or reaches a Durable
- * Object. There is no code path from this file to one.
+ * This route cannot open a position. It has no code path that creates one, and
+ * what it returns is a report of the desk's decision rather than a decision of
+ * its own. Nothing downstream reaches a broker.
  */
 
 export const dynamic = "force-dynamic";
+
+/** The desk's answer, translated to a status an agent can act on. */
+const STATUS: Record<string, number> = {
+  // Well formed, and the desk refused it. Not the agent's fault and not
+  // retryable with the same payload.
+  rejected: 422,
+  // Already decided. Idempotent: say so plainly rather than refusing, because
+  // an agent that retried after a timeout did the right thing.
+  duplicate: 200,
+  accepted: 201,
+};
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -59,15 +72,63 @@ export async function POST(request: Request): Promise<Response> {
     return json(body, 400);
   }
 
-  // Valid, and still refused. 501 rather than 403: the request was correct and
-  // the operator is permitted to make it; the Worker has not implemented
-  // acting on it yet. That distinction is what tells an engine author to keep
-  // the payload and wait, rather than to go looking for a permission to fix.
-  const body: EngineErrorBody = {
-    error: "ingestion-disabled",
-    detail:
-      "The proposal is well formed and was not acted on. Proposal ingestion is not enabled in this build.",
-    requestId,
-  };
-  return json(body, 501);
+  const { proposal } = validation;
+
+  if (!(await deskExists(env.DB, proposal.deskId))) {
+    // Deliberately the same wording whether the id is malformed, belongs to a
+    // deleted operator or was never anyone's. An agent has no business
+    // enumerating which desk ids exist.
+    return json(
+      { error: "unknown-desk", detail: "No desk is registered under that id.", requestId },
+      404,
+    );
+  }
+
+  const stub = env.DESK.get(env.DESK.idFromName(proposal.deskId));
+  const response = await stub.fetch("https://desk.internal/proposal?desk=" + encodeURIComponent(proposal.deskId), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ proposal, receivedAt: Date.now() }),
+  });
+
+  if (!response.ok) {
+    return json(
+      { error: "desk-unavailable", detail: "The desk could not decide the proposal.", requestId },
+      503,
+    );
+  }
+
+  const { record } = (await response.json()) as { record: ProposalRecord };
+
+  if (record.outcome.kind === "accepted") {
+    return json(
+      {
+        status: "accepted",
+        proposalId: record.proposalId,
+        // Counted, not listed. Position ids are the desk's internal handles
+        // and an engine has no use for them.
+        positions: record.outcome.positionIds.length,
+        entryPrice: record.outcome.entryPrice,
+        entrySource: record.outcome.entrySource,
+        requestId,
+      },
+      STATUS.accepted!,
+    );
+  }
+
+  const { reason, detail } = record.outcome;
+  const duplicate = reason === "duplicate";
+
+  return json(
+    {
+      status: duplicate ? "duplicate" : "rejected",
+      proposalId: record.proposalId,
+      reason,
+      // The desk's own operator-facing wording. It names a rule, never a
+      // balance, a position or anything else about the desk's contents.
+      detail,
+      requestId,
+    },
+    duplicate ? STATUS.duplicate! : STATUS.rejected!,
+  );
 }

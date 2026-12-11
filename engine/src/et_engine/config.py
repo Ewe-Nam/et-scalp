@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .harness import fixture_enabled
+
 #: The token's floor, matching MIN_TOKEN_LENGTH in src/lib/engine/verify.ts.
 #: A shorter token is refused by the Worker, so refusing it here turns a
 #: confusing 503 into a clear startup error.
@@ -36,6 +38,14 @@ class EngineConfig:
     log_level: str
     local_host: str
     local_port: int
+    # The desk this agent serves. Sent on every poll so that desk can show its
+    # own connectivity, and required before the test fixture can be addressed
+    # anywhere. Empty means the agent is not attached to a desk, which is a
+    # perfectly ordinary way to run it.
+    desk_id: str
+    # Whether the fixed test proposal may be sent at all. Off unless the value
+    # is exactly "1".
+    test_proposal: bool
 
     @property
     def poll_url(self) -> str:
@@ -155,6 +165,20 @@ def build_config(values: dict[str, str]) -> EngineConfig:
     if port > 65535:
         raise ConfigError("ET_LOCAL_PORT must be a valid port.")
 
+    desk_id = values.get("ET_DESK_ID", "").strip()
+    if len(desk_id) > 64:
+        raise ConfigError("ET_DESK_ID is longer than any desk id the Worker will accept.")
+
+    test_proposal = fixture_enabled(values.get("ET_TEST_PROPOSAL"))
+    if test_proposal and not desk_id:
+        # Refused at startup rather than at send time. An operator who switched
+        # the harness on and got silence would reasonably conclude the channel
+        # was broken.
+        raise ConfigError(
+            "ET_TEST_PROPOSAL is on but ET_DESK_ID is not set. The fixture has no "
+            "desk to address."
+        )
+
     return EngineConfig(
         worker_base_url=base,
         agent_token=token,
@@ -166,6 +190,8 @@ def build_config(values: dict[str, str]) -> EngineConfig:
         log_level=level,
         local_host=host,
         local_port=port,
+        desk_id=desk_id,
+        test_proposal=test_proposal,
     )
 
 

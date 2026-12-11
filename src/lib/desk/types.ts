@@ -20,6 +20,7 @@ import type {
   StrategyProfile,
 } from "../types";
 import type { FeedStatus, Quote, QuoteFailureKind } from "../quotes/types";
+import type { DeskEngineState, Proposal } from "../engine/types";
 
 /**
  * The desk's view of its price feed.
@@ -104,6 +105,16 @@ export interface DeskData {
    * when its breach clears, so a recurrence is logged again.
    */
   loggedBreaches: string[];
+  /**
+   * The desk's relationship with an external engine.
+   *
+   * Optional in the type because desks stored before Master 03 do not carry
+   * it, and a desk that silently stopped taking paper entries after a deploy
+   * would be the worst possible migration. Every reader goes through
+   * `engineState()`, which reads a missing value as unbound — the behaviour
+   * those desks already have.
+   */
+  engine?: DeskEngineState;
 }
 
 /** What a reader gets back: the owned state plus the recent journal. */
@@ -172,6 +183,26 @@ export type DeskCommand =
   | { type: "selectAccount"; id: string }
   | { type: "acknowledgeAlert"; id: string }
   | { type: "syncComplianceBreaches"; accountId: string; active: BreachInput[]; context: BreachContext }
+  /**
+   * Bind or release this desk, which decides where its entries come from.
+   *
+   * Operator-only. It reaches the Durable Object through the same
+   * session-authenticated path as every other command in this union, and
+   * there is deliberately no agent-authenticated route that can produce it:
+   * the agent token authenticates a research service, not an operator.
+   */
+  | { type: "setEngineBinding"; bound: boolean }
+  /**
+   * Hand a validated proposal to the desk. The desk still decides.
+   *
+   * Carries the proposal unchanged rather than a pre-digested entry, because
+   * the reducer re-checks all of it. Schema validation at the edge means the
+   * shape is known; it does not mean the proposal is acceptable, and nothing
+   * about arriving over an authenticated channel makes it so.
+   */
+  | { type: "ingestProposal"; proposal: Proposal; receivedAt: number; deskId: string | null }
+  /** An authenticated agent poll reached the Worker for this desk. */
+  | { type: "recordEngineSeen"; at: number }
   | { type: "resetDesk" };
 
 /**

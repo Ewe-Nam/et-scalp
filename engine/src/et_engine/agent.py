@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from . import __version__
 from .client import (
+    ProposalOutcome,
     AuthFailure,
     MalformedResponse,
     NetworkFailure,
@@ -80,6 +81,10 @@ class Agent:
         self._client = client
         self._rand = rand
         self._stopping = asyncio.Event()
+        # Whether this run has already sent the test fixture. Per run, not
+        # persisted: a restart may legitimately re-send it, and the desk's own
+        # deduplication is what stops a second position, not this flag.
+        self._fixture_sent = False
         self.state = AgentState()
 
     def request_stop(self) -> None:
@@ -98,6 +103,40 @@ class Agent:
             await asyncio.wait_for(self._stopping.wait(), timeout=seconds)
         except asyncio.TimeoutError:
             return
+
+    async def _send_fixture(self) -> None:
+        """Send the fixed test proposal once, and report what the desk said.
+
+        Sent once per run, not once per poll. The desk deduplicates by proposal
+        id, so repeating it would be harmless to the book and still wrong: a
+        refusal every thirty seconds in the journal is noise an operator would
+        have to learn to ignore.
+
+        No strategy ran to produce this. It is a constant, defined in
+        `harness.py`, and it exists to prove that a proposal can travel.
+        """
+        from .harness import FIXTURE_PROPOSAL_ID, build_fixture
+
+        logger.warning(
+            "TEST MODE: sending the fixed test proposal %s to desk %s. "
+            "This is not a trading signal.",
+            FIXTURE_PROPOSAL_ID,
+            self._config.desk_id,
+        )
+
+        outcome = await self._client.submit_proposal(
+            build_fixture(self._config.desk_id, now_ms())
+        )
+
+        if isinstance(outcome, ProposalOutcome):
+            logger.warning(
+                "TEST MODE: the desk answered %s (HTTP %s)%s",
+                outcome.status,
+                outcome.http_status,
+                f": {outcome.detail}" if outcome.detail else "",
+            )
+        else:
+            logger.warning("TEST MODE: the proposal did not reach a decision: %r", outcome)
 
     async def poll_once(self) -> float:
         """One exchange. Returns how long to wait before the next."""
@@ -125,6 +164,13 @@ class Agent:
                     drift / 1000,
                     DRIFT_WARN_MS * 2 / 1000,
                 )
+
+            # The test fixture, if the operator switched it on. Once per run,
+            # after a poll has proved the channel works, so a failure here is
+            # unambiguously about the proposal rather than about connectivity.
+            if self._config.test_proposal and not self._fixture_sent:
+                self._fixture_sent = True
+                await self._send_fixture()
 
             if result.outcome.has_work:
                 # Unreachable in Master 02: the Worker only answers "none".

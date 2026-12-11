@@ -132,6 +132,14 @@ export interface DeskState extends DeskSnapshot {
   modifyPosition: (id: string, patch: Partial<Pick<SimulatedPosition, "stopLoss" | "lots">>) => void;
 
   setBotState: (state: BotState, note?: string) => void;
+  /**
+   * Bind this desk to the engine, or release it.
+   *
+   * Operator-only by construction: it goes out as a desk command over the
+   * session-authenticated desk route, the same path as every other control on
+   * this page. There is no agent-authenticated route that can produce it.
+   */
+  setEngineBinding: (bound: boolean) => void;
   logEvent: (
     type: JournalEventType,
     severity: Severity,
@@ -341,6 +349,7 @@ export const useDesk = create<DeskState>()(
         /* --- bot and journal -------------------------------------- */
         setBotState: (state, note) =>
           dispatch({ type: "setBotState", state, note, accountId: get().selectedAccountId }),
+        setEngineBinding: (bound) => dispatch({ type: "setEngineBinding", bound }),
         logEvent: (eventType, severity, message, details, accountId, symbol, compliance) =>
           dispatch({
             type: "logEvent",

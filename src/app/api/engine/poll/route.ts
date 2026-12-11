@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { recordHeartbeat } from "@/lib/engine/heartbeat";
 import type { EngineErrorBody, PollResponse } from "@/lib/engine/types";
+import { deskExists } from "@/lib/engine/desks";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
 
 /**
@@ -58,12 +59,43 @@ export async function POST(request: Request): Promise<Response> {
   // nothing below or downstream reads it to make a decision.
   await recordHeartbeat(env.DB, now, payload?.agentVersion, payload?.state);
 
+  // The desk the agent says it serves, recorded so that desk can show its own
+  // connectivity rather than the global agent's. Untrusted: an agent naming a
+  // desk it does not serve gets that desk's clock updated and nothing else —
+  // it cannot bind a desk, and it cannot make one accept a proposal.
+  const deskId = typeof payload?.deskId === "string" && payload.deskId.length > 0 && payload.deskId.length <= 64
+    ? payload.deskId
+    : null;
+
+  // Checked before the namespace is touched at all. `idFromName` is total, so
+  // fetching a stub for an id nobody owns would create a Durable Object and
+  // its storage — one per invented id, at one request each.
+  const known = deskId !== null && (await deskExists(env.DB, deskId));
+
+  if (deskId !== null && known) {
+    try {
+      const stub = env.DESK.get(env.DESK.idFromName(deskId));
+      await stub.fetch(`https://desk.internal/?desk=${encodeURIComponent(deskId)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ commands: [{ type: "recordEngineSeen", at: now }] }),
+      });
+    } catch (error) {
+      // A desk that cannot record a check-in must not fail the poll. The agent
+      // is up either way, and the global heartbeat above already proves it.
+      console.warn("[engine] desk check-in not recorded", error);
+    }
+  }
+
   const response: PollResponse = {
     work: "none",
     serverTime: now,
     nextPollSeconds: NEXT_POLL_SECONDS,
     requestId: verification.metadata.requestId,
-    ingestionEnabled: false,
+    ingestionEnabled: true,
+    // Null when the agent named no desk, and also when it named one that does
+    // not exist: a misconfigured agent sees its own setting fail to come back.
+    deskId: known ? deskId : null,
   };
   return json(response);
 }

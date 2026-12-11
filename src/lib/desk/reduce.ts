@@ -20,6 +20,15 @@ import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
 import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
+import { INITIAL_ENGINE_STATE, type ProposalRecord } from "../engine/types";
+import {
+  DEGRADED_TEXT,
+  admitProposal,
+  degradedReason,
+  engineState,
+  remember,
+  withEngine,
+} from "./engine";
 import type { CommandResult, DeskCommand, DeskData, FeedState } from "./types";
 
 /**
@@ -106,7 +115,38 @@ export function seedDeskData(): DeskData {
     feed: INITIAL_FEED,
     dataEpoch: SEED_NOW_MS,
     loggedBreaches: [],
+    engine: INITIAL_ENGINE_STATE,
   };
+}
+
+/**
+ * What the desk can price right now, without moving anything.
+ *
+ * `advance` walks the modelled prices forward as part of a tick; this reads
+ * the current ones. A proposal arriving between ticks must be admitted against
+ * the prices the desk already holds, not against a fresh random walk that only
+ * happened because a proposal arrived.
+ */
+export function pricesFor(data: DeskData): {
+  prices: PriceMap;
+  spreads: Record<string, number>;
+} {
+  const spreads: Record<string, number> = {};
+
+  if (data.feed.status === "live") {
+    const live: Record<string, number> = {};
+    for (const [symbol, q] of Object.entries(data.feed.quotes)) {
+      live[symbol] = q.mid;
+      if (q.spread !== null) {
+        const meta = SYMBOLS.find((m) => m.canonical === symbol);
+        if (meta) spreads[symbol] = Math.round(q.spread / (meta.pipSize / 10));
+      }
+    }
+    return { prices: live, spreads };
+  }
+
+  for (const meta of SYMBOLS) spreads[meta.canonical] = meta.typicalSpreadPoints;
+  return { prices: data.simPrices, spreads };
 }
 
 const none = (data: DeskData): CommandResult => ({ data, events: [] });
@@ -518,6 +558,59 @@ export function applyCommand(data: DeskData, command: DeskCommand): CommandResul
       };
     }
 
+    /**
+     * Bind or release the desk.
+     *
+     * Journalled as a configuration change rather than silently flipped,
+     * because it changes where every future entry comes from. An operator
+     * reading the timeline a week later needs to see the moment the desk
+     * stopped generating its own setups.
+     */
+    case "setEngineBinding": {
+      const state = engineState(data);
+      if (state.bound === command.bound) return none(data);
+
+      const now = Date.now();
+      const next = withEngine(data, {
+        bound: command.bound,
+        boundAt: command.bound ? now : null,
+        // A released desk keeps its history but starts its degraded tracking
+        // afresh, so re-binding later journals the first outage again.
+        degraded: null,
+      });
+
+      return {
+        data: next,
+        events: [
+          makeEvent(
+            "engine.binding-changed",
+            "info",
+            command.bound
+              ? "Desk bound to the engine. New simulated entries now require an engine proposal; the built-in signal generator is no longer used."
+              : "Desk released from the engine. The built-in simulated signal generator supplies new paper entries again.",
+            { bound: command.bound, simulated: true, realExecution: false },
+            null,
+            null,
+          ),
+        ],
+      };
+    }
+
+    /** An authenticated agent reached the Worker for this desk. */
+    case "recordEngineSeen": {
+      return none(withEngine(data, { lastSeenAt: command.at }));
+    }
+
+    /**
+     * Decide one proposal.
+     *
+     * The route authenticated the agent and checked the payload's shape. This
+     * is where the desk decides, and it is allowed to say no to a proposal
+     * that passed every earlier check.
+     */
+    case "ingestProposal":
+      return decideProposal(data, command).result;
+
     case "resetDesk": {
       const now = Date.now();
       return none({ ...seedDeskData(), dataEpoch: now, lastHeartbeat: now });
@@ -689,7 +782,41 @@ export function advance(
   let botState = data.botState;
 
   /* --- 3. entries ------------------------------------------------ */
-  if (botState === "Running") {
+  //
+  // The one branch that decides where this desk's entries come from.
+  //
+  // An unbound desk is the product as it was before Master 03, down to the
+  // same call with the same arguments: the generator, its gates, its halts.
+  // Nothing above or below this branch changed for it.
+  //
+  // A bound desk does not reach the generator at all. That is the point of
+  // binding, and it has to be a branch rather than a filter: a bound desk that
+  // called `generateSignals` and discarded the result would still consume its
+  // cooldowns and frequency counters, so an engine proposal arriving a moment
+  // later would be refused by limits a coin flip had just spent.
+  let engine = engineState(data);
+
+  if (botState === "Running" && engine.bound) {
+    // Proposals are decided when they arrive, not on a tick. All a tick can
+    // do here is say why nothing is opening — and say it once.
+    const reason = degradedReason(engine, now);
+    if (engine.degraded?.reason !== reason) {
+      engine = { ...engine, degraded: { reason, since: now } };
+      simEvents.push({
+        type: "engine.degraded",
+        severity: "info",
+        message: DEGRADED_TEXT[reason],
+        details: {
+          reason,
+          bound: true,
+          simulated: true,
+          realExecution: false,
+        },
+        accountId: null,
+        symbol: null,
+      });
+    }
+  } else if (botState === "Running") {
     const signal = generateSignals({
       accounts: data.accounts,
       strategies: data.strategies,
@@ -728,7 +855,9 @@ export function advance(
     }
   }
 
-  if (!result.changed && simEvents.length === 0 && botState === data.botState) {
+  const engineChanged = engine !== engineState(data);
+
+  if (!result.changed && simEvents.length === 0 && botState === data.botState && !engineChanged) {
     return none({ ...data, lastHeartbeat: now, simPrices });
   }
 
@@ -745,9 +874,124 @@ export function advance(
       botState,
       simPrices,
       lastHeartbeat: now,
+      engine,
     },
     events: simEvents.map((e) =>
       makeEvent(e.type, e.severity, e.message, e.details, e.accountId, e.symbol),
     ),
   };
+}
+
+export interface ProposalDecision {
+  result: CommandResult;
+  /** What the desk decided, so a caller can report it without guessing. */
+  record: ProposalRecord;
+}
+
+/**
+ * Decide one proposal and say so out loud.
+ *
+ * Split out of the command switch because the Durable Object has to tell the
+ * agent what happened, and reading the answer back out of a snapshot is
+ * guesswork: a duplicate deliberately leaves no trace, so "did my proposal
+ * open anything?" would be unanswerable from state alone.
+ */
+export function decideProposal(
+  data: DeskData,
+  command: Extract<DeskCommand, { type: "ingestProposal" }>,
+): ProposalDecision {
+  const now = Date.now();
+    const { prices, spreads } = pricesFor(data);
+    const state = engineState(data);
+
+    const result = admitProposal({
+      data,
+      proposal: command.proposal,
+      deskId: command.deskId,
+      prices,
+      spreads,
+      receivedAt: command.receivedAt,
+      now,
+    });
+
+    const { record } = result;
+
+    // A duplicate changes nothing at all: not the stored record, not the
+    // processed list, not the journal. The desk already decided this id, and
+    // the earlier decision is the one that stands.
+    if (record.outcome.kind === "rejected" && record.outcome.reason === "duplicate") {
+      return { result: none(data), record };
+    }
+
+    const engine = {
+      ...state,
+      last: record,
+      processed: remember(state, command.proposal.proposalId),
+      // An accepted proposal ends whatever degraded episode was running, so
+      // the next outage is journalled as a new one.
+      degraded: record.outcome.kind === "accepted" ? null : state.degraded,
+    };
+
+    if (record.outcome.kind === "rejected") {
+      const { reason, detail } = record.outcome;
+      return {
+        record,
+        result: {
+          data: { ...data, engine },
+          events: [
+            makeEvent(
+              "engine.proposal-rejected",
+              "warning",
+              `Engine proposal refused: ${detail}`,
+              {
+                proposalId: record.proposalId,
+                reason,
+                symbol: record.symbol,
+                direction: record.direction,
+                simulated: true,
+                realExecution: false,
+              },
+              null,
+              record.symbol,
+            ),
+          ],
+        },
+      };
+    }
+
+    const { positionIds, entryPrice, entrySource } = record.outcome;
+    const accountId = result.positions[0]?.accountId ?? null;
+
+    return {
+      record,
+      result: {
+        data: {
+          ...data,
+          engine,
+          positions: [...result.positions, ...data.positions],
+        },
+        events: [
+          makeEvent(
+            "order.filled",
+            "info",
+            `Simulated ${record.direction === "long" ? "buy" : "sell"} setup on ${record.symbol} from an engine proposal: ${result.positions.length} order(s) at ${entryPrice}.`,
+            {
+              proposalId: record.proposalId,
+              symbol: record.symbol,
+              entry: entryPrice,
+              entrySource,
+              stopLoss: result.positions[0]?.stopLoss ?? null,
+              engineStrategy: record.strategyId,
+              regime: record.regime,
+              setupScore: record.setupScore,
+              positions: positionIds.length,
+              simulated: true,
+              realExecution: false,
+            },
+            accountId,
+            record.symbol,
+          ),
+        ],
+      },
+    };
 }

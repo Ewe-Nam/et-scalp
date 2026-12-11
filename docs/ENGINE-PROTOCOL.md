@@ -345,8 +345,9 @@ to a protocol two codebases have been written against.
 
 ## 7. Proposals
 
-Defined, validated, and **refused**. The route exists now so both sides can be
-built and exercised against one contract before either is allowed to act.
+Defined, validated, and — since Master 03 — **acted on**, by a desk the
+operator has bound. The schema below is unchanged from Master 02; what changed
+is the answer a valid proposal gets.
 
 ### Envelope
 
@@ -387,9 +388,9 @@ instruction to close at a profit and let the loss run unbounded — and it is
 exactly what a sign error in a strategy produces, arriving with valid
 credentials.
 
-A market entry has no price to compare against. The desk checks it against the
-fill at the moment it acts, which is Master 03's problem and is written here
-rather than skipped quietly.
+A market entry has no price to compare against at the edge. The desk re-checks
+the stop against the price it actually resolved, which is a different number;
+the edge check can only ever test a proposal against itself.
 
 ### Rejections
 
@@ -398,20 +399,75 @@ rather than skipped quietly.
 `expiry-too-distant`, `too-many-take-profits` — all 400, with the offending
 field named. The detail never echoes the submitted value.
 
-### Why validate before refusing
+### Four authorities, and what each one settles
 
-A valid proposal is answered **501 Not Implemented**, `ingestion-disabled`.
+A proposal passes four separate checks, and no one of them stands in for
+another. Collapsing any two is how an authenticated service ends up trading an
+account nobody pointed it at.
 
-Refusing before validating would be shorter and would make the endpoint
-useless: an engine author would get the same answer for a well-formed proposal
-and a malformed one, and would learn nothing until the phase that accepts them.
-So a bad proposal is rejected with the reason it is bad, and a good one is
-rejected because ingestion is off.
+| Authority | Settles | Where |
+|---|---|---|
+| The agent token | *Is this our engine?* | Edge |
+| The schema | *Is this a well-formed proposal?* | Edge |
+| The desk id | *Which operator's desk?* | Edge (existence) and the desk itself (match) |
+| The desk's own rules | *Should this happen?* | The Durable Object |
 
-501 rather than 403 is deliberate too. The request was correct and the caller
-is permitted to make it; the Worker has not implemented acting on it. That
-tells an engine author to keep the payload and wait, rather than go hunting for
-a permission to fix.
+Authentication says who sent it and nothing about whether it should happen. The
+desk refuses a proposal from a perfectly authenticated engine whenever it is
+unbound, paused, out of eligible accounts, or against any risk limit — and the
+refusal is recorded, not swallowed.
+
+### Statuses
+
+| Status | Meaning |
+|---|---|
+| `201` | Accepted. One or more simulated positions opened |
+| `422` | The desk refused it. `reason` names which rule |
+| `200` | Duplicate. Already decided; nothing happened |
+| `404` | No such desk |
+| `400` | Schema invalid; the offending field is named |
+| `503` | The desk could not be reached |
+
+The accepted response reports a **count** of positions, not their ids. The
+engine has no business addressing a position it cannot manage.
+
+### Which account
+
+The proposal **does not name an account**, and this is deliberate.
+
+A desk holds several, and the built-in signal generator falls back to the first
+eligible one. The proposal path does not: it uses the account the operator
+selected, or it refuses with `no-eligible-account`. Letting a proposal name an
+account would let an external service pick which of the operator's accounts to
+trade — including one they were not looking at, under limits that are not the
+ones on screen. The desk's `selectedAccountId` is explicit operator
+configuration and stays the only answer.
+
+### Binding
+
+A desk acts on proposals only while **bound**, and only the signed-in operator
+can bind it. A successful poll does not bind anything. The agent token cannot
+bind anything. There is no request an engine can make that changes a desk's
+binding — the command travels over the session-authenticated desk route, from
+a control that requires explicit confirmation and states the consequences both
+ways.
+
+A bound desk stops using the built-in signal generator entirely. It does not
+call it and discard the answer: that would still consume the cooldowns and
+frequency counters, so a proposal arriving a moment later would be refused by a
+limit a coin flip had just spent.
+
+### Deduplication
+
+`proposalId` is the key, and it is **desk state**, not a module variable: the
+last 200 decided ids are stored with the desk, so an evicted and rebuilt
+Durable Object still refuses a duplicate. This is a different mechanism from
+the request nonce, which protects the transport. A resent proposal after a
+timeout is answered `duplicate` rather than opening a second position — which
+is why the agent does not retry on its own.
+
+A proposal old enough to have fallen off a 200-entry list is also old enough to
+be refused as expired, so the bound is not load-bearing on its own.
 
 ### Expiry
 
@@ -426,6 +482,11 @@ The six states the desk distinguishes:
 | Engine stale | Polled, but not recently enough to rely on |
 | Proposal absent | Connected, nothing proposed |
 | Proposal expired | Proposed, past `expiresAt` |
+
+Of these, four are *degraded reasons* a bound desk reports: engine never seen,
+engine stale, engine absent, and no proposal. "Proposal expired" is not among
+them — an expired proposal is a rejection with its own journal row, and a desk
+whose last proposal expired is, a moment later, simply a desk with no proposal.
 | Proposal rejected | Failed validation or a desk rule |
 
 ---

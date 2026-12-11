@@ -5,10 +5,12 @@ import {
   advance,
   applyCommand,
   applyQuoteSnapshot,
+  decideProposal,
   markFeedFailure,
   seedDeskData,
   JOURNAL_LIMIT,
 } from "./reduce";
+import type { Proposal, ProposalRecord } from "../engine/types";
 import type { DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -200,6 +202,44 @@ export class DeskBot extends DurableObject<Env> {
     if ((await this.owner()) === null) {
       this.deskId = deskId;
       await this.ctx.storage.put("deskId", deskId);
+    }
+
+    /**
+     * An engine proposal, delivered by the agent-authenticated route.
+     *
+     * A path of its own rather than another entry in the command list,
+     * because the answer is the decision — accepted, refused and why — and the
+     * agent needs it. The command path returns a snapshot, and a duplicate
+     * deliberately leaves no trace in one, so "what happened to my proposal?"
+     * could not be answered from a snapshot at all.
+     *
+     * Nothing about reaching this method authorises anything. The desk still
+     * decides, and it refuses proposals for an unbound desk, a paused bot, a
+     * symbol its strategy does not trade, or any risk limit that binds.
+     */
+    if (request.method === "POST" && new URL(request.url).pathname === "/proposal") {
+      const body = (await request.json().catch(() => null)) as {
+        proposal?: Proposal;
+        receivedAt?: number;
+      } | null;
+      if (!body?.proposal) return new Response("proposal required", { status: 400 });
+
+      const data = await this.load();
+      const { result, record } = decideProposal(data, {
+        type: "ingestProposal",
+        proposal: body.proposal,
+        receivedAt: body.receivedAt ?? Date.now(),
+        // The desk's own id, not the proposal's claim about it.
+        deskId: await this.owner(),
+      });
+
+      await this.appendJournal(result.events);
+      await this.save(result.data);
+      // An accepted proposal opens a position, and a desk with a position has
+      // something to manage even if the bot is later paused.
+      await this.schedule(result.data);
+
+      return this.json({ record } satisfies { record: ProposalRecord });
     }
 
     if (request.method === "GET") {
