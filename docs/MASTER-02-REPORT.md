@@ -309,27 +309,30 @@ binding flag exists. Both belong to Master 03.
 
 ## 15. Known limitations
 
-1. **Nothing has been exercised against a deployed Worker.** Every test uses a
-   mocked transport or a fake D1. The first real exchange happens when the
-   operator sets the secret and runs the migration — see §18.
-2. **The migration has not been applied.** `drizzle/0002_engine_protocol.sql`
-   is written and not run, locally or remotely. Until it is, both agent routes
-   will fail at the nonce store and refuse with 503 — which is the correct
-   failure, but it is a failure.
-3. **`ENGINE_AGENT_TOKEN` is not declared in `cloudflare.config.ts`,** so
-   `Env` does not carry it and it is read defensively. Deliberate, and the
-   reason is in §9, but it means a typo in the secret's name reads as
-   "unconfigured" rather than as an error.
+1. ~~Nothing has been exercised against a deployed Worker.~~ **Closed on
+   2026-12-11** — see §19. The channel has now run against both the local dev
+   server and the deployed Worker, with a real nonce, a real replay refusal
+   and a real heartbeat row in each database.
+2. ~~The migration has not been applied.~~ **Closed.** `0002` is applied to
+   the local D1 and to `et-scalp-auth`
+   (`35678b18-55a4-406e-99e1-697dc4009cc3`).
+3. ~~`ENGINE_AGENT_TOKEN` is not declared.~~ **Closed.** The secret was set on
+   the Worker first, then declared, in that order. Declaring it is also what
+   lets the local loader read it from `.dev.vars`, which is what made the
+   local end-to-end test possible: undeclared keys are deliberately ignored.
 4. **One heartbeat row, keyed `default`.** The agent has no identity of its own;
    the token is the authority and there is one token. Per-agent identity is
    Master 03's problem if a second agent ever exists.
 5. **`readStatus` casts past `D1Like`** to reach `.first()`. The structural
    interface covers `prepare`/`batch` and not the read path. Contained to one
    line and commented, but it is a cast.
-6. **No deploy.** The Worker has not been redeployed with these routes, so they
-   are not live.
-7. **The agent has never run against anything but a mock.** `__main__.py` is
-   wiring and is not covered by a test.
+6. ~~No deploy.~~ **Closed.** Deployed as version
+   `85144963-5a1d-4389-b864-829302bebd63`.
+7. **The agent has not run for a sustained period.** It has completed four
+   polls in total. Backoff, recovery after an outage and long-run nonce-table
+   growth are still only proven by unit tests.
+8. **`__main__.py` has no test.** It is wiring, and it has now been executed,
+   but nothing asserts its behaviour.
 
 ## 16. Outstanding risks
 
@@ -368,25 +371,17 @@ request and returns typed metadata, asserted across 63 tests.
 path logs and waits. The proposal route answers 501 to every valid proposal.
 Five polls in sequence touch exactly one URL and submit nothing, asserted.
 
-The honest gap: this is proven against a mocked transport on one side and a
-fake D1 on the other, not against a deployed Worker. §18 is how that gap gets
-closed.
+That gap is now closed: §19 records the same assertions made against the
+deployed Worker and its own D1.
 
 ## 18. Recommendation for Master 03
 
-**Do not start Master 03 until the channel has run for real once.** Everything
-above is proven in isolation, and isolation is exactly where a protocol looks
-correct. Four steps, none of which needs new code:
-
-1. Apply the migration: `npm run db:migrate:local`, then
-   `npm run db:migrate:remote`.
-2. Generate the token and set it both places (`engine/README.md`).
-3. Add `ENGINE_AGENT_TOKEN: bindings.secret()` to `cloudflare.config.ts` **in
-   the same sitting** as step 2, then deploy. Not before — an undeclared-but-set
-   secret is fine; a declared-but-unset one blocks every deploy.
-4. Run the agent for an hour. Confirm `/api/engine/status` moves
-   `never-seen` → `connected`, that it reports `stale` and then `absent` after
-   the agent is stopped, and that the nonce table stays small.
+**The channel has run for real** (§19), so the precondition this section
+originally set is met. One thing is still outstanding: a sustained run. Start
+the agent, leave it for an hour, and confirm `/api/engine/status` moves
+`never-seen` → `connected`, that it reports `stale` and then `absent` after
+the agent is stopped, and that the nonce table stays small. That exercises
+backoff and expiry, which four polls cannot.
 
 Then **Master 03 should be ingestion and binding, and nothing else**: the
 `ingestProposal` command, the `engine` field on `DeskData`, the per-desk
@@ -405,3 +400,63 @@ Two things to carry into it specifically:
   journal inside an afternoon.
 
 Awaiting architectural review. Master 03 is not started.
+
+---
+
+## 19. Live verification (2026-12-11)
+
+Added after the report was first written. Every row below was run, not
+reasoned about.
+
+**Deployed version** `85144963-5a1d-4389-b864-829302bebd63`.
+**Migration** `0002` applied to the local D1 and to `et-scalp-auth`
+(`35678b18-55a4-406e-99e1-697dc4009cc3`).
+**Secret** `ENGINE_AGENT_TOKEN` set with `cf workers secrets update
+--type secret_text`, then declared.
+
+### Against the local dev server
+
+The real agent, not a test harness: two polls, thirty seconds apart, 200
+each time. The heartbeat row read back `default / 0.2.0 / idle /
+poll_count 2` — which also proves the agent-reported version and state
+survive the round trip and are stored capped.
+
+| Case | Result |
+|---|---|
+| No token | 401 `missing-authorization` |
+| Wrong token | 401 `invalid-token` |
+| Same nonce twice | 200, then 409 `replayed-nonce` |
+| Timestamp 5 minutes old | 401 `timestamp-outside-window` |
+| `/status` without a session | 401 `unauthenticated` |
+| Well-formed proposal | **501 `ingestion-disabled`** |
+| Stop on the wrong side | 400, naming `stopLoss` |
+| Already expired | 400, naming `expiresAt` |
+| Unknown symbol | 400 `unknown-symbol` |
+
+### Against the deployed Worker
+
+| Case | Result |
+|---|---|
+| No token | 401 `missing-authorization` |
+| `/status` without a session | 401 `unauthenticated` |
+| `/preview/*` | 404 — the throwaway harness is not in the build |
+| Valid poll | 200, `work: "none"`, `ingestionEnabled: false` |
+| Same nonce replayed | **409 `replayed-nonce`** |
+
+The replay refusal is the important one. Before this it rested on a fake D1
+modelling SQLite; it now rests on SQLite.
+
+### Two corrections this exposed
+
+**The documented command for setting the secret was wrong.** `cf secret put`
+is not a command in this CLI version — it fails with "Unknown commands" and
+sets nothing, so the token appeared to be set and was not. Corrected in
+`engine/README.md`, `docs/MASTER-01-AUDIT.md` and `cloudflare.config.ts`,
+where the same wrong spelling was already standing against the Exness
+secrets and would have failed the same way later.
+
+**The dev server binds IPv6 only.** `localhost:3001` and `[::1]:3001` answer;
+`127.0.0.1:3001` does not. This affects local testing only — the deployed
+Worker is reached by name — but it is why `engine/.env` should use
+`localhost`, not `127.0.0.1`, when pointed at `vite dev`. It does not change
+the rule that the engine's own FastAPI service binds `127.0.0.1`.
