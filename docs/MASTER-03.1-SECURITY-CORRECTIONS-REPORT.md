@@ -377,7 +377,12 @@ Branch `feature/python-engine-foundation`, pushed. `main` untouched.
 |---|---|
 | `89a1e91` | `fix(engine): authorize engines per desk and make proposals idempotent` |
 | `8542d5e` | `docs(engine): report the Master 03.1 security corrections` |
-| `8b1736e` | this section (the two hashes above could not name themselves) |
+| `cf4358b` | this hash table (the two above could not name themselves) |
+
+`cf4358b` was first written here as `8b1736e`, the hash it carried before
+an amend changed it. Corrected in the commit that follows it, which is
+the branch tip at the time of writing. Left on the record rather than
+rewritten away.
 
 Deployed Worker version at the time of the verification in §9:
 `c0696cab-4ece-4e0d-a0b3-efc82f97b81c`.
