@@ -371,7 +371,18 @@ exposure. No new runtime dependency. The Python test harness remains off unless
 
 ## 15. Commit hashes
 
-Recorded on completion. See the commit trailer of this file's own commit.
+Branch `feature/python-engine-foundation`, pushed. `main` untouched.
+
+| Commit | What |
+|---|---|
+| `89a1e91` | `fix(engine): authorize engines per desk and make proposals idempotent` |
+| `8542d5e` | `docs(engine): report the Master 03.1 security corrections` |
+| `8b1736e` | this section (the two hashes above could not name themselves) |
+
+Deployed Worker version at the time of the verification in §9:
+`c0696cab-4ece-4e0d-a0b3-efc82f97b81c`.
+
+No history was rewritten.
 
 ---
 
