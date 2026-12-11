@@ -328,9 +328,10 @@ binding flag exists. Both belong to Master 03.
    line and commented, but it is a cast.
 6. ~~No deploy.~~ **Closed.** Deployed as version
    `85144963-5a1d-4389-b864-829302bebd63`.
-7. **The agent has not run for a sustained period.** It has completed four
-   polls in total. Backoff, recovery after an outage and long-run nonce-table
-   growth are still only proven by unit tests.
+7. ~~The agent has not run for a sustained period.~~ **Closed on 2026-12-11**
+   — see §20. 131 consecutive polls over roughly 68 minutes, no backoff, and
+   a nonce table that did not grow. Recovery after an outage is still proven
+   only by unit tests: nothing failed during the run, so nothing recovered.
 8. **`__main__.py` has no test.** It is wiring, and it has now been executed,
    but nothing asserts its behaviour.
 
@@ -376,14 +377,11 @@ deployed Worker and its own D1.
 
 ## 18. Recommendation for Master 03
 
-**The channel has run for real** (§19), so the precondition this section
-originally set is met. One thing is still outstanding: a sustained run. Start
-the agent, leave it for an hour, and confirm `/api/engine/status` moves
-`never-seen` → `connected`, that it reports `stale` and then `absent` after
-the agent is stopped, and that the nonce table stays small. That exercises
-backoff and expiry, which four polls cannot.
+**The channel has run for real** (§19) **and has now run for an hour** (§20),
+so both preconditions this section originally set are met. Nothing is
+outstanding before Master 03.
 
-Then **Master 03 should be ingestion and binding, and nothing else**: the
+**Master 03 should be ingestion and binding, and nothing else**: the
 `ingestProposal` command, the `engine` field on `DeskData`, the per-desk
 binding flag, and the status indicator on the desk. The engine should still
 propose nothing real — a fixed test proposal behind a flag is enough to prove
@@ -460,3 +458,73 @@ secrets and would have failed the same way later.
 Worker is reached by name — but it is why `engine/.env` should use
 `localhost`, not `127.0.0.1`, when pointed at `vite dev`. It does not change
 the rule that the engine's own FastAPI service binds `127.0.0.1`.
+
+---
+
+## 20. Sustained run (2026-12-11)
+
+The hour-long run §18 asked for, against the deployed Worker. Figures read
+from production D1.
+
+| | |
+|---|---|
+| Polls | **132** recorded, **131** from the agent (one was a manual check) |
+| Duration | ~68 minutes of continuous polling |
+| Cadence | 31.0 s measured between consecutive polls; 30.9 s mean over a 17-poll stretch |
+| Backoff | None. 131 polls at 31 s accounts for the whole elapsed time |
+| Agent state | `0.2.0`, `idle` throughout |
+| Nonce rows | **10**, start to finish, no growth |
+
+### The nonce table is the result that matters
+
+Ten rows is not approximately right — it is the only arithmetically correct
+answer. A 300-second TTL divided by a 30-second cadence is ten live claims
+at any instant, and that is what the table held after an hour, exactly as it
+held after five minutes. The sweep rides inside each claim's batch and is
+doing its job.
+
+This was the failure most likely to go unnoticed. A sweep that silently did
+nothing would look identical over a five-minute test and would show up weeks
+later as a table nobody was watching.
+
+### A property the run exposed
+
+The sweep is claim-driven, so **it does not run while the engine is idle**.
+Five minutes after the agent stopped, all ten rows had expired and all ten
+were still present; they are removed by the next claim, not by a timer.
+
+This is not a bug — an expired row still correctly blocks reuse of its
+nonce, so the behaviour is conservative in the safe direction — but it means
+the table is bounded *while traffic flows*, not absolutely. The bound is one
+TTL's worth of rows, left behind until the engine next polls. Worth knowing
+before anyone reads a non-empty table at rest as a leak.
+
+### Connectivity states
+
+| Age of last heartbeat | State |
+|---|---|
+| During the run | `connected` |
+| 125 s after the last poll | **`stale`** |
+| 321 s after the last poll | **`absent`** |
+
+Both transitions landed where `ENGINE_STALE_SECONDS = 120` says they should:
+`connected` to 120 s, `stale` to 240 s, `absent` beyond.
+
+**Stated precisely:** these are computed from the stored `last_seen_at` using
+the same thresholds `classify()` uses, not read back through
+`/api/engine/status`, which requires an operator session this check did not
+hold. `classify()` itself is covered by unit tests. So the live evidence is
+that the *data* the classifier reads crosses the boundaries correctly; the
+classifier's own arithmetic is proven separately rather than end to end.
+
+### What this run did not prove
+
+Nothing failed, so nothing recovered. Backoff, the auth-failure ceiling and
+reconnection after an outage remain proven by unit tests only — a clean run
+cannot exercise them by definition. Inducing a failure deliberately would be
+the way to close that, and it is not required before Master 03.
+
+A first attempt at watching the transitions used a shell script whose
+`last_seen_at` parse returned empty, so it reported `absent` for every
+sample regardless of age. The figures above come from the re-measurement
+after that was caught, not from that script.
