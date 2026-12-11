@@ -269,7 +269,7 @@ retained unchanged.
 
 ## 15. Security finding — a live credential in git history
 
-**Found during this phase, unrelated to its work, and not yet fixed.**
+**Found during this phase, unrelated to its work. Now rotated.**
 
 `engine/.env.example` — a committed file — had two lines appended to it
 containing the **live** `ENGINE_AGENT_TOKEN`, identical to the value in
@@ -278,16 +278,31 @@ containing the **live** `ENGINE_AGENT_TOKEN`, identical to the value in
 
 The repository is private, which limits but does not eliminate the exposure.
 
-- The lines have been **removed from the working tree** in this phase.
+- The lines have been **removed from the working tree**.
 - The token remains in **git history** at `63071e6`, which removal does not
-  change.
-- **The token has not been rotated.** Rotating it changes a live security
-  control on the deployed Worker and was left for the operator to authorise.
+  change. That is why rotation, not deletion, is the fix.
+- **The token was rotated on the operator's instruction**, and the rotation was
+  verified against the deployed Worker rather than assumed:
 
-Recommended, in order: generate a new token; set it with
-`npx cf workers secrets update ENGINE_AGENT_TOKEN --type secret_text`; update
-`engine/.env`; then treat `63071e6`'s value as burned regardless of whether the
-history is rewritten.
+| Token | Expected | Observed |
+|---|---|---|
+| Rotated | `200` | `200` accepted |
+| Burned — git history | `401` | `401 invalid-token` |
+| Burned — see below | `401` | `401 invalid-token` |
+
+### A second exposure, during the rotation itself
+
+The first rotation attempt ran `cf` through `npx`, and npm's own run-notice
+echoed the full command line — including the new token — into the session
+transcript. So that token was burned the moment it was set.
+
+It was rotated **again** immediately, calling `node_modules/.bin/cf` directly
+so npm printed nothing. The table above shows both burned values being refused
+by the live Worker.
+
+The lesson is recorded rather than tidied away: a secret passed as a CLI
+argument is exposed by anything that logs command lines, and `npx` is one of
+those things. Prefer the direct binary, or stdin, for any future secret.
 
 `engine/.env` and `.dev.vars` were both confirmed gitignored. The leak was
 confined to `.env.example`.
