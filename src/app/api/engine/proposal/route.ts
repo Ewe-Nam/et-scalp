@@ -4,6 +4,7 @@ import type { EngineErrorBody, ProposalRecord } from "@/lib/engine/types";
 import { deskExists } from "@/lib/engine/desks";
 import { DESK_NOT_AUTHORIZED, deskAuthorized } from "@/lib/engine/authorization";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
+import { decisionFromDesk, unavailableBody } from "@/lib/engine/deskCall";
 
 /**
  * Where a proposal arrives.
@@ -87,24 +88,34 @@ export async function POST(request: Request): Promise<Response> {
     return json({ ...DESK_NOT_AUTHORIZED, requestId }, 403);
   }
 
+  /**
+   * Ask the desk, and classify whatever comes back.
+   *
+   * The three ways this can fail — the stub rejecting, a non-success
+   * response, and a success that is not a decision — are told apart in
+   * `decisionFromDesk`, along with why they all end in the same answer and
+   * why that answer says *unknown* rather than *rejected*. Nothing is
+   * retried from here.
+   */
   const stub = env.DESK.get(env.DESK.idFromName(proposal.deskId));
-  const response = await stub.fetch("https://desk.internal/proposal?desk=" + encodeURIComponent(proposal.deskId), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ proposal, receivedAt: Date.now() }),
-  });
+  const decision = await decisionFromDesk(() =>
+    stub.fetch("https://desk.internal/proposal?desk=" + encodeURIComponent(proposal.deskId), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ proposal, receivedAt: Date.now() }),
+    }),
+  );
 
-  if (!response.ok) {
-    // Reachable now that the desk catches its own failures rather than letting
-    // them propagate across the stub as a thrown exception. The engine learns
-    // that the desk could not decide; it learns nothing about why.
-    return json(
-      { error: "desk-unavailable", detail: "The desk could not decide the proposal.", requestId },
-      503,
-    );
+  if (decision.kind === "unavailable") {
+    console.error("[engine] desk could not decide", {
+      requestId,
+      failure: decision.failure,
+      status: decision.status,
+    });
+    return json(unavailableBody(requestId), 503);
   }
 
-  const { record } = (await response.json()) as { record: ProposalRecord };
+  const { record } = decision;
 
   if (record.outcome.kind === "accepted") {
     return json(

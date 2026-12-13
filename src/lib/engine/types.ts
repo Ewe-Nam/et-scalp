@@ -157,6 +157,19 @@ export type PollResponse = {
    * nobody owns would otherwise look identical to one polling correctly.
    */
   deskId: string | null;
+  /**
+   * Whether this poll's check-in actually reached the desk.
+   *
+   * A poll reports the agent's liveness, and a desk that could not record the
+   * check-in does not make the agent any less alive — so this never fails the
+   * poll. It is reported rather than swallowed because the two are not the
+   * same thing: before this existed, a desk that had silently stopped
+   * recording check-ins looked exactly like a healthy one from here, while
+   * its own panel drifted towards "engine absent" with no explanation.
+   *
+   * `not-requested` when the agent named no desk.
+   */
+  deskCheckIn: "recorded" | "unavailable" | "not-requested";
 };
 
 /* ----------------------------------------------------------- proposals */

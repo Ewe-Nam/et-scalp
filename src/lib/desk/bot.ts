@@ -12,15 +12,14 @@ import {
 } from "./reduce";
 import type { Proposal, ProposalRecord } from "../engine/types";
 import {
-  LEDGER_PREFIX,
-  LEDGER_PRUNE_INTERVAL_MS,
-  LEDGER_PRUNED_AT_KEY,
   classifyClaim,
-  expiredLedgerKeys,
   fingerprint,
   ledgerKey,
+  pruneLedgerSafely,
   type LedgerEntry,
+  type LedgerStore,
 } from "./ledger";
+import { deskBoundary } from "./boundary";
 import type { DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -77,22 +76,21 @@ export class DeskBot extends DurableObject<Env> {
    * guarantee is documented in `ledger.ts` and is bounded on purpose — 24
    * hours against a proposal lifetime capped at ten minutes.
    *
-   * Failures are swallowed. A sweep that does not happen costs storage; a
-   * sweep that throws would fail a proposal that has already been decided.
+   * The sweep itself lives in `ledger.ts`, with the gate passed in rather
+   * than reached for, so the concurrency correction is inside the function
+   * under test instead of resting on this class remembering to wrap it. The
+   * race it fixes, and why the gate is the fix, are documented there.
+   *
+   * The cost is honest and bounded: the desk is held shut for one prefix list
+   * over at most 24 hours of proposals, at most once an hour.
    */
   private async pruneLedger(): Promise<void> {
-    try {
-      const now = Date.now();
-      const last = (await this.ctx.storage.get<number>(LEDGER_PRUNED_AT_KEY)) ?? 0;
-      if (now - last < LEDGER_PRUNE_INTERVAL_MS) return;
-
-      const entries = await this.ctx.storage.list<LedgerEntry>({ prefix: LEDGER_PREFIX });
-      const stale = expiredLedgerKeys(entries, now);
-      if (stale.length > 0) await this.ctx.storage.delete(stale);
-      await this.ctx.storage.put(LEDGER_PRUNED_AT_KEY, now);
-    } catch (error) {
-      console.warn("[desk] ledger sweep skipped", error);
-    }
+    const result = await pruneLedgerSafely(
+      (fn) => this.ctx.blockConcurrencyWhile(fn),
+      this.ctx.storage as unknown as LedgerStore,
+      Date.now,
+    );
+    if (result.failed !== undefined) console.warn("[desk] ledger sweep skipped", result.failed);
   }
 
   private async owner(): Promise<string | null> {
@@ -229,7 +227,33 @@ export class DeskBot extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The object's only entry point, and the only place an unexpected failure
+   * is allowed to become a response.
+   *
+   * A Durable Object that throws does not hand its caller a 500 — the
+   * exception travels back across the stub and is *thrown* in the Worker, so
+   * a route checking `response.ok` never runs at all. Everything below the
+   * boundary therefore runs inside it, including the parts that used to sit
+   * outside the proposal handler's own `try`: parsing the URL, reading the
+   * owner out of storage, and recording it on first contact. Each of those is
+   * a real failure mode, and each used to escape.
+   *
+   * What comes back is deliberately empty: a status and a stable error name.
+   * The message is logged for an operator and never returned, because a
+   * proposal's contents and the desk's internals are not an engine's
+   * business. Expected refusals — a bad request, an unbound desk, a risk
+   * limit — are decided below and keep their own meaningful statuses; this
+   * catch only sees the ones nobody planned for.
+   */
   override async fetch(request: Request): Promise<Response> {
+    return deskBoundary(
+      { method: request.method, path: new URL(request.url).pathname },
+      () => this.handle(request),
+    );
+  }
+
+  private async handle(request: Request): Promise<Response> {
     // The caller has already checked the session; this is the operator it
     // belongs to. It is recorded on first contact so an alarm, which arrives
     // with no request behind it, still knows whose journal it is writing.
@@ -260,7 +284,6 @@ export class DeskBot extends DurableObject<Env> {
       } | null;
       if (!body?.proposal) return new Response("proposal required", { status: 400 });
 
-      try {
       const proposal = body.proposal;
       const receivedAt = body.receivedAt ?? Date.now();
       // Computed before the gate below, because hashing is not a storage
@@ -360,27 +383,6 @@ export class DeskBot extends DurableObject<Env> {
       }
 
       return this.json({ record: decided.record } satisfies { record: ProposalRecord });
-      } catch (error) {
-        /**
-         * The boundary this branch was missing.
-         *
-         * A Durable Object that throws does not return a 500 to its caller —
-         * the exception propagates across the stub, so the route's own
-         * `!response.ok` branch never runs and the operator gets an opaque
-         * 500 with nothing behind it. Found the hard way while verifying this
-         * phase against the deployed Worker.
-         *
-         * Caught here so the failure becomes a response, which is what lets
-         * the route answer its intended `desk-unavailable` 503. The message
-         * is logged, never returned: an engine learns that the desk could not
-         * decide, and nothing about why.
-         */
-        console.error("[desk] proposal failed", error);
-        return new Response(JSON.stringify({ error: "proposal-failed" }), {
-          status: 500,
-          headers: { "content-type": "application/json; charset=utf-8" },
-        });
-      }
     }
 
     if (request.method === "GET") {

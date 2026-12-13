@@ -8,6 +8,7 @@ import {
   wellFormedDeskId,
 } from "@/lib/engine/authorization";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";
+import { checkInWithDesk } from "@/lib/engine/deskCall";
 
 /**
  * The engine asks whether there is anything to do. There is not.
@@ -91,18 +92,30 @@ export async function POST(request: Request): Promise<Response> {
 
   const deskId = claimedDesk;
 
+  /**
+   * The desk check-in, which must not be able to fail the poll.
+   *
+   * Non-fatal by design — the global heartbeat above already proved the agent
+   * is alive — but reported rather than swallowed, so a desk that has quietly
+   * stopped recording check-ins stops looking like a healthy poll.
+   */
+  let deskCheckIn: PollResponse["deskCheckIn"] = "not-requested";
+
   if (deskId !== null) {
-    try {
-      const stub = env.DESK.get(env.DESK.idFromName(deskId));
-      await stub.fetch(`https://desk.internal/?desk=${encodeURIComponent(deskId)}`, {
+    const stub = env.DESK.get(env.DESK.idFromName(deskId));
+    const outcome = await checkInWithDesk(() =>
+      stub.fetch(`https://desk.internal/?desk=${encodeURIComponent(deskId)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ commands: [{ type: "recordEngineSeen", at: now }] }),
+      }),
+    );
+    deskCheckIn = outcome.state;
+    if (outcome.state === "unavailable") {
+      console.warn("[engine] desk check-in not recorded", {
+        failure: outcome.failure,
+        status: outcome.status,
       });
-    } catch (error) {
-      // A desk that cannot record a check-in must not fail the poll. The agent
-      // is up either way, and the global heartbeat above already proves it.
-      console.warn("[engine] desk check-in not recorded", error);
     }
   }
 
@@ -116,6 +129,7 @@ export async function POST(request: Request): Promise<Response> {
     // An agent naming no desk gets null; one naming a desk it may not reach
     // never arrives here at all.
     deskId,
+    deskCheckIn,
   };
   return json(response);
 }

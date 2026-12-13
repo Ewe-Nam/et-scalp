@@ -152,3 +152,92 @@ export function expiredLedgerKeys(
   }
   return stale;
 }
+
+/* ------------------------------------------------------------- sweeping */
+
+/**
+ * The slice of Durable Object storage a sweep needs.
+ *
+ * Narrow on purpose. The sweep is the one piece of ledger handling that can
+ * destroy a guarantee rather than merely fail to uphold one, so it is written
+ * against an interface a test can drive rather than hidden inside a class
+ * that only workerd can instantiate.
+ */
+export interface LedgerStore {
+  get<T>(key: string): Promise<T | undefined>;
+  list<T>(options: { prefix: string }): Promise<Map<string, T>>;
+  delete(keys: string[]): Promise<unknown>;
+  put(key: string, value: unknown): Promise<unknown>;
+}
+
+/**
+ * Runs `fn` with no other event delivered to the object meanwhile.
+ *
+ * In production this is `ctx.blockConcurrencyWhile`. It is a parameter so the
+ * sweep's use of it is part of the function under test, rather than something
+ * a caller is trusted to remember.
+ */
+export type ConcurrencyGate = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/** What a sweep did, for tests and for logging. */
+export interface SweepResult {
+  /** Keys removed. */
+  swept: string[];
+  /** True when the rate limit held and nothing was listed. */
+  rateLimited: boolean;
+}
+
+/**
+ * One sweep, assuming the caller has already closed the gate.
+ *
+ * Separated from `pruneLedger` only so the unsafe ordering can be exercised
+ * directly in a test: calling this WITHOUT a gate is the bug, and a test that
+ * can reproduce the bug is the only way to know the fix is doing anything.
+ */
+export async function sweepLedger(store: LedgerStore, now: number): Promise<SweepResult> {
+  const last = (await store.get<number>(LEDGER_PRUNED_AT_KEY)) ?? 0;
+  if (now - last < LEDGER_PRUNE_INTERVAL_MS) return { swept: [], rateLimited: true };
+
+  const entries = await store.list<LedgerEntry>({ prefix: LEDGER_PREFIX });
+  const stale = expiredLedgerKeys(entries, now);
+  if (stale.length > 0) await store.delete(stale);
+  await store.put(LEDGER_PRUNED_AT_KEY, now);
+  return { swept: stale, rateLimited: false };
+}
+
+/**
+ * Prune the ledger without any chance of deleting a claim that is still live.
+ *
+ * The whole sweep — the rate-limit read, the listing, the expiry decision and
+ * the delete — happens inside one gate. That is the correction, and the
+ * reason for it is a race that could silently undo idempotency:
+ *
+ *   1. the sweep lists the prefix and sees `proposal:X`, expired;
+ *   2. the gate is open between storage calls, so other events are delivered;
+ *   3. a new proposal reusing id `X` is decided and writes a FRESH entry at
+ *      `proposal:X`, opening a position;
+ *   4. the sweep deletes `proposal:X` on the strength of its stale listing;
+ *   5. a retry of `X` finds no claim, is treated as new, and opens a second
+ *      position for one proposal.
+ *
+ * Inside the gate, step 3 cannot happen between steps 1 and 4. Keeping the
+ * rate-limit read inside it is what makes two concurrent sweeps safe: they
+ * serialise, and the second sees the timestamp the first wrote.
+ *
+ * Failures are swallowed by design. A sweep that does not happen costs
+ * storage; a sweep that throws would fail a proposal already decided and
+ * already persisted. The error is returned rather than only logged so a
+ * caller — or a test — can tell the difference between "nothing to do" and
+ * "could not look".
+ */
+export async function pruneLedgerSafely(
+  gate: ConcurrencyGate,
+  store: LedgerStore,
+  now: () => number,
+): Promise<SweepResult & { failed?: unknown }> {
+  try {
+    return await gate(async () => sweepLedger(store, now()));
+  } catch (error) {
+    return { swept: [], rateLimited: false, failed: error };
+  }
+}
