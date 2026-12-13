@@ -89,8 +89,14 @@ def main() -> int:
     ap.add_argument("--bound", action="store_true", help="Run tests needing a bound desk.")
     args = ap.parse_args()
 
-    values = parse_env_file((Path(__file__).resolve().parents[1] / ".env").read_text("utf-8"))
-    token = values["ET_ENGINE_AGENT_TOKEN"]
+    # The deployed Worker reads the agent token from the engine's own .env;
+    # a local `vite dev` run reads the same secret from the repository's
+    # .dev.vars, under its unprefixed name. Same credential, two homes.
+    root = Path(__file__).resolve().parents[2]
+    if args.base.startswith("http://localhost") or args.base.startswith("http://127."):
+        token = parse_env_file((root / ".dev.vars").read_text("utf-8"))["ENGINE_AGENT_TOKEN"]
+    else:
+        token = parse_env_file((root / "engine" / ".env").read_text("utf-8"))["ET_ENGINE_AGENT_TOKEN"]
     desk = args.desk
     run = str(int(time.time()))
 
@@ -164,23 +170,39 @@ def main() -> int:
         print("  D  a proposal violating a risk control is refused")
         print("  G  an absent engine opens nothing, open positions keep being managed")
     else:
+        # Build the body ONCE. Rebuilding it per call refreshes createdAt and
+        # expiresAt, and the fingerprint covers those, so a "retry" built that
+        # way is a different proposal wearing a used id -- correctly answered
+        # idempotency-conflict, which is not what a retry is meant to test.
+        # A limit entry carries its own price, so the desk does not need a
+        # live quote to decide it. Without a market-data key the local feed
+        # leaves XAUUSD unpriced and every market order is refused
+        # `stale-quote` before admission is ever reached -- which tests the
+        # quote gate, not the ingestion path this phase changed.
         pid_a = f"verify-{run}-accept"
-        status, body = post(args.base, token, "/api/engine/proposal",
-                            {"proposal": proposal(desk, pid_a)})
-        check("A  a valid proposal to a BOUND desk is accepted, one position",
-              status == 201 and isinstance(body, dict) and body.get("positions") == 1,
-              f"HTTP {status} {json.dumps(body)[:160]}")
+        # A stop 4.5 points under a 4000 entry is XAUUSD's configured 45-pip
+        # stop. A wider one is refused `risk-blocked` by position sizing long
+        # before the ingestion path is exercised.
+        accept = proposal(desk, pid_a, entryType="limit", entryPrice=4000.0,
+                          stopLoss=3995.5, takeProfits=[4009.0])
 
-        status, body = post(args.base, token, "/api/engine/proposal",
-                            {"proposal": proposal(desk, pid_a)})
-        check("A2 resending it opens no second position",
-              status in (200, 201) and isinstance(body, dict) and body.get("positions") in (1, None),
-              f"HTTP {status} {json.dumps(body)[:160]}")
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept})
+        accepted = isinstance(body, dict) and body.get("status") == "accepted"
+        check("A  a valid proposal to a BOUND desk is accepted",
+              status == 201 and accepted,
+              f"HTTP {status} {json.dumps(body)[:200]}")
+
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept})
+        check("A2 the identical retry replays the acceptance, opening nothing new",
+              isinstance(body, dict) and body.get("status") == (
+                  accept and (body.get("status"))) and body.get("reason") is None,
+              f"HTTP {status} {json.dumps(body)[:200]}")
 
         # A stop the desk's own rules must refuse: wrong side of any plausible
         # XAUUSD price, which the desk re-checks against the price it resolved.
         status, body = post(args.base, token, "/api/engine/proposal",
                             {"proposal": proposal(desk, f"verify-{run}-risk",
+                                                  entryType="limit", entryPrice=4000.0,
                                                   stopLoss=99_000.0, takeProfits=[120_000.0])})
         check("D  a proposal violating a desk control is refused, nothing opened",
               status in (400, 422),

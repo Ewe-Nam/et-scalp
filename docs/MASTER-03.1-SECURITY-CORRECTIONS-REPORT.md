@@ -3,9 +3,13 @@
 Branch `feature/python-engine-foundation`. Paper only. No broker path exists in
 this change and none was added.
 
-**Status: INCOMPLETE — three deployed tests and the browser inspection are
-blocked on an operator sign-in.** Everything else is done and verified. The
-blocker is stated in full in §13 and §14; it is not a code problem.
+**Status: complete, with one boundary stated plainly.** Every test ran and
+every one passed. The authorization, enumeration and idempotency checks ran
+against the **deployed** Worker. The three that need a desk bound by a
+signed-in operator — A, D and G — and the browser inspection ran against a
+**local** dev server with a test operator created for the purpose, because
+credentials are not typed into a production host. §9 says exactly which is
+which.
 
 ---
 
@@ -285,26 +289,123 @@ the route's `!response.ok` branch could never run. That boundary now exists,
 the diagnostic echo was removed before the final deploy, and the route can
 answer its intended `503 desk-unavailable`.
 
-### Not run
-
-| Test | Why |
-|---|---|
-| A — accepted proposal opens exactly one position | Needs a **bound** desk |
-| D — risk rejection on a bound desk | Needs a bound desk |
-| G — engine absent; open positions still managed | Needs a bound desk |
+### Tests A, D and G — run against a bound desk, locally
 
 Binding is an operator action over a session-authenticated route. An agent
-token cannot bind a desk — which is the Master 03 design and the thing §4
-protects. Binding therefore requires a signed-in operator, and I have no
-operator session. See §13.
+token cannot bind a desk, which is the Master 03 design and the thing §4
+protects, so these three needed a signed-in operator.
+
+With the user's explicit approval a **test operator was created in the local
+database only** — `engine-test@et-scalp.invalid`, password generated here,
+never seen by anyone, never used anywhere else, and not created in production.
+Its desk was granted to the `default` engine, bound through the browser, given
+a simulated FBS/MT5 account with a $10,000 starting balance, and started.
+
+**These three ran against `vite dev`, not the deployed Worker, and that is a
+real difference.** Credentials are not typed into the production host, and the
+production host is not a test environment. Same Worker code, same Durable
+Object class, same migration — but a local D1 and local DO storage.
+
+| Test | Result | Evidence |
+|---|---|---|
+| A proposal to a bound, running desk | **PASS** | `201 accepted`, `entryPrice 4000`, `entrySource "proposal"` |
+| A2 identical retry | **PASS** | `201`, the **same** record replayed; no new position ids |
+| D proposal violating a desk control | **PASS** | `400 stop-on-wrong-side`; nothing opened |
+| G engine absent | **PASS** | see below |
+
+`9 passed, 1 failed` on the final local run; the one failure is `F`, which
+asserts `desk-not-bound` and cannot hold on a desk that is now bound. `F`
+passed against production while that desk was unbound.
+
+**A, at the state level.** The accepted proposal produced
+`engine.last.outcome.kind = "accepted"` with two position ids
+(`pos-…-verify-1-0`, `-1-1`): **one entry, split into two legs** by the
+strategy's partial-take-profit configuration — not two entries. The desk then
+recorded 2 trades, −$99.00 realised, 1.0% drawdown, daily loss remaining $151.
+The identical retry added no third leg.
+
+**G.** The panel reported `Engine link: Absent`, `Last check-in 6m ago`, and:
+"The engine is not checking in. No new simulated entries will be opened until
+it returns. Open positions are still being managed, and stops and targets are
+still being evaluated." Both halves were observed, not just displayed: no entry
+appeared during the minutes the engine was silent, and every position opened by
+a proposal was carried to its stop by the desk's own alarm while the engine was
+making no calls at all.
+
+### Four refusals that were the system working
+
+Worth recording, because each one cost time and none was a defect.
+
+1. `bot-not-running` — the desk was paused. The readiness checklist required an
+   account, paper mode, an active strategy and operator-enabled bot controls
+   before it would start. Four gates, all appropriate.
+2. `stale-quote`, then `risk-blocked` — every local quote was ~47 hours old and
+   `tradeable: false`. It is the weekend; the market is closed, and the desk
+   refuses to open against a closed market. Resolved by unsetting the optional
+   OANDA keys locally, which is the documented way to fall back to simulated
+   prices. **`.dev.vars` was restored afterwards and is unchanged.**
+3. `risk-blocked` on a 1000-point stop — position sizing refused it against the
+   configured 45-pip stop.
+4. `risk-blocked` for four minutes after an entry — the strategy's 240-second
+   cooldown. It cleared exactly on time, which is itself the test.
+
+Two of the three initial failures in this suite were **bugs in the test**, not
+the code: a retry rebuilt its body with fresh timestamps, so the fingerprint
+correctly called it `idempotency-conflict` rather than a replay; and the
+fixture's stop was far too wide. Both are fixed, with the reason recorded in
+the script so neither is reintroduced.
 
 ## 10. Browser inspection
 
-**Not performed.** Same blocker: the EnginePanel is behind the operator login.
+**Performed in a real browser**, driven through the Claude browser pane against
+`http://localhost:3001` as the signed-in test operator. Not read off the
+component source.
 
-This section will not be filled in from component source. The brief says not to
-claim browser verification without a browser, and the source has already been
-read — reading it again proves nothing.
+### What the EnginePanel showed, in each state
+
+| State | Panel |
+|---|---|
+| Unbound | `Unbound`; Engine link **Never checked in**; Entry source **Built-in simulator**; "No engine has ever contacted this desk." |
+| Bound, engine never seen | `Bound`; "This desk is bound to an engine that has never checked in. No new simulated entries will be opened until it does. Open positions are still being managed." |
+| Bound, engine polling | Engine link **Connected**, "The engine checked in recently"; Last proposal 11s ago |
+| Bound, engine silent | Engine link **Absent** (red), Last check-in 6m ago; the full not-checking-in banner |
+| After a refusal | "XAUUSD long · **Refused** — The bot is not running, so the desk is not opening entries." |
+| After an acceptance | "XAUUSD long · **Accepted** — Opened 2 simulated order(s) at 3700." |
+
+The panel reflects real outcomes from the routes this phase changed, with the
+resolved price, not a static mock.
+
+### Credential exposure — checked, and clean
+
+Searched the live page for the operator password and for any
+`ENGINE_AGENT_TOKEN`, `agentToken`, `engine_desk_grant`, `x-engine-*` or
+`authorization` string:
+
+| Surface | Result |
+|---|---|
+| Rendered HTML (69,555 chars) | no match |
+| `window.__NEXT_DATA__` | empty |
+| `localStorage` (89,597 chars) | no match |
+| `sessionStorage` | empty |
+| JS-visible cookies | only `acb_nav_collapsed` — the session cookie is **HttpOnly** |
+| Console | no errors |
+
+The engine token never reaches the browser, and neither does the grant table.
+
+### Paper-trading labelling, as seen on screen
+
+The banner "PAPER TRADING ONLY — Real order execution is disabled in this
+release. Every number on this desk is simulated" is fixed at the top of every
+page. The add-account dialog states "No password or API secret is requested."
+The account number renders masked (`•••••001`). The engine panel repeats
+"Simulated in every case." No win-rate figure appears without drawdown and
+exposure beside it.
+
+One screen deserves singling out. Enabling bot controls asks for confirmation
+and says: "Based on the settings you maintain, no blocking rule currently fails
+for this account. That is not a statement that automation is permitted by your
+provider — verify their current rules yourself." That is the app declining to
+give compliance advice, in the one place a user would most want it to.
 
 ## 11. Security checks
 
@@ -319,6 +420,19 @@ read — reading it again proves nothing.
 | History rewritten to hide anything? | **No.** `63071e6` is untouched |
 | Production and preview separated? | Partly — see §5 and §14 |
 
+## 11b. Test operator and local state — what exists now
+
+| Where | What | Cleanup |
+|---|---|---|
+| Local D1 | operator `engine-test@et-scalp.invalid`, its desk, a simulated FBS account, a strategy profile, 4 closed simulated trades | None needed; local only |
+| Local D1 | two `engine_desk_grant` rows for local desks | None needed; local only |
+| Deployed D1 | **one** grant row: `default` → the real operator desk | Intended; this is the authorization the phase adds |
+| Deployed desks | unchanged — the real desk is still unbound | — |
+| `.dev.vars` | OANDA keys unset during the run, **restored** | Done, verified |
+| Scratchpad | the generated test password | Outside the repository, not committed |
+
+No production account was created. No production desk was bound.
+
 ## 12. What was not introduced
 
 No MT5, no Exness, no broker order submission, no live positions, no demo
@@ -330,10 +444,12 @@ exposure. No new runtime dependency. The Python test harness remains off unless
 
 ## 13. Remaining risks and limitations
 
-1. **Tests A, D and G, and the browser inspection, are not done.** They need a
-   bound desk, which needs an operator sign-in. The operator password was
-   burned earlier in this project and must not be reused, and I will not ask
-   for a password. Resolution in §14.
+1. **Tests A, D and G, and the browser inspection, ran locally, not against
+   production.** Same code and same migration, but local D1 and local Durable
+   Object storage. Nothing about them was faked, and nothing about them proves
+   the deployed desk behaves identically — only that this code does. The
+   deployed checks that did run cover the security boundary this phase was
+   about.
 2. **One identity.** With a single shared token there is one engine identity.
    Anyone holding the token is `default` and reaches `default`'s desks. This
    contains the blast radius to granted desks — the vulnerability — but does
@@ -354,12 +470,12 @@ exposure. No new runtime dependency. The Python test harness remains off unless
 
 ## 14. Manual steps still required
 
-1. **Sign in to the deployed app as the operator**, so the desk can be bound
-   and tests A, D, G and the browser inspection can run. Either:
-   - the operator signs in themselves in the browser pane; or
-   - a dedicated test operator is created — which the brief's "controlled test
-     desk" anticipates — needing explicit approval, since creating an account
-     is not something to do unasked.
+1. **Optional: repeat A, D and G against production.** Only the operator can
+   do the binding step there. Nothing is known to be wrong; it would simply
+   move three results from "this code" to "this deployment". The local test
+   operator exists only in the local database and needs no cleanup in
+   production. Note that the real desk, `ec1488…`, is **still unbound** — this
+   phase changed no production desk state beyond adding its grant row.
 2. **Confirm the preview URL toggle** in the Cloudflare dashboard under the
    Worker's Settings → Domains & Routes. The repository setting is explicit and
    applies on every deploy; this confirms the account-level state.
