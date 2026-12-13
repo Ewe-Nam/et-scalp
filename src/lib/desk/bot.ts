@@ -247,9 +247,10 @@ export class DeskBot extends DurableObject<Env> {
    * catch only sees the ones nobody planned for.
    */
   override async fetch(request: Request): Promise<Response> {
-    return deskBoundary(
-      { method: request.method, path: new URL(request.url).pathname },
-      () => this.handle(request),
+    // The raw url, deliberately unparsed: see DeskRequestContext. Nothing
+    // here may throw, or it throws outside the boundary it is building.
+    return deskBoundary({ method: request.method, url: request.url }, () =>
+      this.handle(request),
     );
   }
 

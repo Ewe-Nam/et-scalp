@@ -22,10 +22,34 @@
  * own meaningful statuses.
  */
 
-/** What the failing request was, for the log only. Never returned. */
+/**
+ * What the failing request was, for the log only. Never returned.
+ *
+ * This holds the raw `url`, not a parsed path, and the reason is the whole
+ * point of the boundary. `new URL(request.url)` can throw, and an argument is
+ * evaluated before the call it is an argument to -- so parsing the URL to
+ * build this context would happen *outside* the boundary meant to catch it.
+ * The parse is done in here instead, where it is already guarded.
+ */
 export interface DeskRequestContext {
   method: string;
-  path: string;
+  url: string;
+}
+
+/**
+ * The path, for the log line.
+ *
+ * Guarded on its own because it runs inside the catch block: a throw there
+ * would escape the boundary and produce the opaque platform 500 this module
+ * exists to prevent, which would be a sorry way to fail while reporting a
+ * failure.
+ */
+function pathFor(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "<unparseable>";
+  }
 }
 
 /** The single body an unexpected desk failure produces. */
@@ -50,7 +74,7 @@ export async function deskBoundary(
   } catch (error) {
     log("[desk] request failed", {
       method: context.method,
-      path: context.path,
+      path: pathFor(context.url),
       // The message, for an operator reading logs. Not returned to anyone.
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
