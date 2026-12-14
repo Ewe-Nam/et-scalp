@@ -673,7 +673,7 @@ D3 ceiling phase still needs its own run against a tightened desk
 | | |
 |---|---|
 | Starting commit | `e747d46` |
-| Final commit | FINAL_COMMIT |
+| Final commit | `da6db09` |
 | `main` | `9c10f72` — untouched, unmerged, unmodified |
 | Branch pushed | Yes |
 | Working tree | Clean |
@@ -684,7 +684,7 @@ D3 ceiling phase still needs its own run against a tightened desk
 | `6c74c6b` | W3 — security headers on every response |
 | `4fe7533` | W1 — compressed IPv6 expanded before taking the /48 |
 | `335f7ad` | G3 — judging a position closing while the engine is away |
-| FINAL_COMMIT | This report |
+| `da6db09` | This report |
 
 Files changed: `src/lib/auth/account-limit.ts` (new),
 `src/lib/auth/account-limit.test.ts` (new), `src/lib/auth/index.ts`,
