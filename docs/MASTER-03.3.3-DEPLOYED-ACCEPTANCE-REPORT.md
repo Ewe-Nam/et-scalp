@@ -285,7 +285,9 @@ Master 04 has not been started.
 
 ## 11. Git
 
-Three commits on `feature/python-engine-foundation`: `221288b` the first
+Four commits on `feature/python-engine-foundation`: `221288b` the first
 harness correction with its tests, `b84f669` the three outage corrections with
-theirs, and the commit carrying this report. `main` is untouched at `9c10f72`
-and the working tree is clean.
+theirs, `124397c` this report and the protocol note, and a documentation-only
+follow-up recording these hashes — `124397c` could not name itself, and
+amending a pushed commit to tidy that is not worth rewriting history for.
+`main` is untouched at `9c10f72` and the working tree is clean.
