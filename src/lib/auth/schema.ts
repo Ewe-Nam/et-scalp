@@ -94,6 +94,26 @@ export const rateLimit = sqliteTable("rate_limit", {
   lastRequest: integer("last_request").notNull(),
 });
 
+/**
+ * The desk's own sign-in attempt counters.
+ *
+ * Deliberately not Better Auth's `rate_limit` table, which these rows lived in
+ * first. Better Auth prunes that table itself — `deleteExpiredRows` in its
+ * rate limiter deletes every row older than the longest window *it* knows
+ * about, which is its own five minutes. Rows belonging to a fifteen-minute
+ * rule were collateral: the window silently reset every five minutes, and an
+ * attacker pacing slower than that would have accumulated nothing at all.
+ *
+ * Observed in production, not reasoned about: ten attempts spread over two
+ * batches five and a half minutes apart left a counter reading five.
+ */
+export const signInAttempt = sqliteTable("sign_in_attempt", {
+  /** The salted hash; see `./account-limit.ts`. Holds no address. */
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  lastRequest: integer("last_request").notNull(),
+});
+
 export const userRelations = relations(user, ({ many }) => ({
   sessions: many(session),
   accounts: many(account),

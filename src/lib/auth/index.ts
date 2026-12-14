@@ -18,6 +18,26 @@ import * as schema from "./schema";
 const SIGN_IN_PATH = "/sign-in/email";
 
 /**
+ * The attempting client's address, as Cloudflare reports it.
+ *
+ * `cf-connecting-ip` is set by Cloudflare itself and overwrites whatever the
+ * client sent, which is why `authOptions` already trusts it for Better Auth's
+ * own limiter. Both places the middleware can carry headers are tried,
+ * because which one is populated is the framework's business and getting
+ * `null` here is not harmless: the per-subnet bucket would collapse back to
+ * one bucket per account, which is precisely the design that let a stranger
+ * lock the operator out. It still would not open a hole — the key is salted
+ * and scoped per account either way — but the lockout would return unnoticed.
+ */
+function clientIp(ctx: { headers?: Headers; request?: Request }): string | null {
+  return (
+    ctx.headers?.get("cf-connecting-ip") ??
+    ctx.request?.headers?.get("cf-connecting-ip") ??
+    null
+  );
+}
+
+/**
  * Count one attempt against an account and say whether it may proceed.
  *
  * The statement is the whole of `stepAttempt` from `./account-limit`, written
@@ -26,19 +46,28 @@ const SIGN_IN_PATH = "/sign-in/email";
  * that function's two branches: a window that has run out starts again at one,
  * and a window still open counts up without moving its own start. `RETURNING`
  * hands back what was stored, so nothing has to be read again to judge it.
+ *
+ * The rows live in `sign_in_attempt` and not in Better Auth's `rate_limit`,
+ * where they started. Better Auth prunes that table on its own schedule —
+ * `deleteExpiredRows` in its rate limiter removes every row older than the
+ * longest window *it* knows about, five minutes — and it took these with it.
+ * A fifteen-minute window silently reset every five, and an attacker pacing
+ * slower than that accumulated nothing. That was found in production, by ten
+ * attempts across two batches leaving a counter reading five, not by reading
+ * the library.
  */
 async function countSignInAttempt(key: string, now: number, rule: LimitRule) {
   const row = await env.DB.prepare(
-    `INSERT INTO rate_limit (id, key, count, last_request)
-     VALUES (?1, ?2, 1, ?3)
+    `INSERT INTO sign_in_attempt (key, count, last_request)
+     VALUES (?1, 1, ?2)
      ON CONFLICT(key) DO UPDATE SET
-       count = CASE WHEN ?3 - rate_limit.last_request >= ?4
-                    THEN 1 ELSE rate_limit.count + 1 END,
-       last_request = CASE WHEN ?3 - rate_limit.last_request >= ?4
-                           THEN ?3 ELSE rate_limit.last_request END
+       count = CASE WHEN ?2 - sign_in_attempt.last_request >= ?3
+                    THEN 1 ELSE sign_in_attempt.count + 1 END,
+       last_request = CASE WHEN ?2 - sign_in_attempt.last_request >= ?3
+                           THEN ?2 ELSE sign_in_attempt.last_request END
      RETURNING count, last_request`,
   )
-    .bind(key, key, now, rule.windowMs)
+    .bind(key, now, rule.windowMs)
     .first<{ count: number; last_request: number }>();
 
   // Fail closed only on a missing row, which RETURNING should make impossible;
@@ -102,7 +131,7 @@ function createAuth() {
         if (typeof email !== "string" || email.length === 0) return;
 
         const now = Date.now();
-        const ip = ctx.headers?.get("cf-connecting-ip") ?? null;
+        const ip = clientIp(ctx);
 
         // Both buckets are spent on every attempt, so neither can be starved
         // by an attacker who only ever trips the other.
@@ -110,6 +139,13 @@ function createAuth() {
           countSignInAttempt(await subnetKey(email, ip, secret), now, SIGN_IN_SUBNET_RULE),
           countSignInAttempt(await accountKey(email, secret), now, SIGN_IN_ACCOUNT_RULE),
         ]);
+
+        // Nothing else prunes this table now, which is the point of having
+        // it. Sign-ins on a one-operator desk are rare enough that clearing
+        // dead rows on each attempt costs nothing and needs no scheduler.
+        await env.DB.prepare("DELETE FROM sign_in_attempt WHERE last_request < ?1")
+          .bind(now - SIGN_IN_ACCOUNT_RULE.windowMs)
+          .run();
 
         const verdict = !bySubnet.allowed ? bySubnet : byAccount;
         if (verdict.allowed) return;
@@ -134,14 +170,14 @@ function createAuth() {
         const email = (ctx.body as { email?: unknown } | undefined)?.email;
         if (typeof email !== "string" || email.length === 0) return;
 
-        const ip = ctx.headers?.get("cf-connecting-ip") ?? null;
+        const ip = clientIp(ctx);
         const keys = await Promise.all([
           subnetKey(email, ip, secret),
           accountKey(email, secret),
         ]);
         await env.DB.batch(
           keys.map((key) =>
-            env.DB.prepare("DELETE FROM rate_limit WHERE key = ?1").bind(key),
+            env.DB.prepare("DELETE FROM sign_in_attempt WHERE key = ?1").bind(key),
           ),
         );
       }),
