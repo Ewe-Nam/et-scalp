@@ -193,10 +193,11 @@ implementation evidence in §4 and §6 is local, and is recorded as local.
 ## 9. Git
 
 Three commits on `feature/python-engine-foundation`: `b46f510` the harness
-correction with its tests, `5361397` these documents, and a follow-up adding
+correction with its tests, `5361397` these documents, and `84c0fef` adding
 these hashes to this section -- a plain commit rather than an amend, because
 `5361397` was already pushed and rewriting a pushed commit is not worth the
-tidier history. Working tree clean, branch synchronized with origin, `main` untouched at `9c10f72`.
+tidier history. (`84c0fef` could not name itself; a fourth commit,
+documentation-only, records it.) Working tree clean, branch synchronized with origin, `main` untouched at `9c10f72`.
 No commit was reset, rebased or rewritten. No credential appears in this
 report or in Git.
 
