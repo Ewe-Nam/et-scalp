@@ -1,0 +1,573 @@
+"""The judgements the deployed acceptance harness makes.
+
+Separated from the script that performs the requests, for one reason: a
+judgement that cannot be tested is a judgement nobody should trust, and this
+module exists because one of them was not.
+
+`verify_deployed.py` previously asserted a retry this way:
+
+    body.get("status") == (accept and (body.get("status")))
+
+`accept` is the proposal dict, which is always truthy, so the right-hand side
+collapses to `body.get("status")` and the test compared the response with
+itself. It could not fail. It passed against a desk that had answered anything
+at all, including a second acceptance that had opened a second position --
+precisely the defect Test A2 exists to catch.
+
+Everything here is pure: dictionaries in, verdicts out. No network, no clock,
+no file system. The tests in `tests/test_acceptance.py` drive these exact
+functions, so a corrected assertion is corrected in the thing production runs
+rather than in a copy of it.
+
+Nothing here decides anything about a trade. It reads answers the deployed
+desk has already given and says whether they are the answers the brief asks
+for. It opens nothing, and it cannot: it performs no I/O.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+# Mirrors ENGINE_STALE_SECONDS in src/lib/engine/types.ts. Beyond it a poll is
+# stale; beyond twice it the engine is absent.
+ENGINE_STALE_SECONDS = 120
+
+ENTRY_SOURCES = frozenset({"proposal", "quote-ask", "quote-bid", "sim-mid"})
+
+#: Desk rejections that mean the proposal was turned away *before* it reached
+#: whatever control a test was aiming at. Getting one of these is not a pass
+#: and not a failure of the system: it is a blocker, and the harness says so
+#: rather than quietly counting an unrelated refusal as the expected one.
+UNRELATED_REJECTIONS = frozenset(
+    {
+        "desk-not-bound",
+        "wrong-desk",
+        "duplicate",
+        "idempotency-conflict",
+        "expired",
+        "bot-not-running",
+        "no-strategy",
+        "symbol-not-in-strategy",
+        "no-eligible-account",
+        "account-not-connected",
+        "no-quote",
+        "stale-quote",
+        "untradeable-quote",
+    }
+)
+
+#: Rejections decided by the desk's own trade controls, after binding, the
+#: account gate and price resolution. These are what Test D is aiming at.
+#:
+#: A caution about `risk-blocked`: the desk returns it both for an exposure cap
+#: and for a spread wider than the strategy allows, and from outside they are
+#: indistinguishable. A test expecting `risk-blocked` therefore cannot prove
+#: *which* limit fired, which is why the harness prefers `invalid-take-profit`
+#: as its primary D: that one has exactly one cause.
+DESK_CONTROL_REJECTIONS = frozenset(
+    {
+        "stop-on-wrong-side",
+        "invalid-take-profit",
+        "risk-blocked",
+        "limit-halt",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The outcome of one judgement.
+
+    `blocker` is set when the check could not be carried out as intended --
+    the proposal never reached the control, the market refused it first, a
+    precondition was missing. A blocker is reported as a failure, never as a
+    pass, and it names what stopped the test rather than what the test wanted.
+    """
+
+    ok: bool
+    detail: str
+    blocker: str | None = None
+
+    def __bool__(self) -> bool:  # pragma: no cover - convenience only
+        return self.ok
+
+
+def _ok(detail: str) -> Verdict:
+    return Verdict(True, detail)
+
+
+def _no(detail: str, blocker: str | None = None) -> Verdict:
+    return Verdict(False, detail, blocker)
+
+
+@dataclass(frozen=True)
+class DeskAnswer:
+    """One response from `/api/engine/proposal`, read into named parts.
+
+    `kind` is the first thing every judgement looks at:
+
+      accepted / duplicate / rejected -- the desk decided, and said so
+      edge-error                      -- refused before the desk saw it
+      malformed                       -- not a shape this protocol defines
+    """
+
+    http: int
+    kind: str
+    proposal_id: str | None = None
+    reason: str | None = None
+    positions: int | None = None
+    entry_price: float | None = None
+    entry_source: str | None = None
+    detail: str = ""
+
+    @property
+    def decided(self) -> bool:
+        return self.kind in ("accepted", "duplicate", "rejected")
+
+
+def read_answer(http: int, body: Any) -> DeskAnswer:
+    """Parse a proposal response, refusing to guess at anything missing.
+
+    A malformed answer is a failure of the test, not a detail to be worked
+    around: an acceptance harness that tolerates a response it cannot read is
+    an acceptance harness that will tolerate the day the route starts
+    returning something else.
+    """
+    if not isinstance(body, Mapping):
+        return DeskAnswer(http, "malformed", detail="the body is not a JSON object")
+
+    status = body.get("status")
+    if status in ("accepted", "duplicate", "rejected"):
+        pid = body.get("proposalId")
+        if not isinstance(pid, str) or not pid:
+            return DeskAnswer(http, "malformed", detail="no proposalId on a decided answer")
+
+        if status == "accepted":
+            count = body.get("positions")
+            price = body.get("entryPrice")
+            source = body.get("entrySource")
+            if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                return DeskAnswer(http, "malformed", proposal_id=pid,
+                                  detail="accepted without a usable position count")
+            if not isinstance(price, (int, float)) or isinstance(price, bool) or price <= 0:
+                return DeskAnswer(http, "malformed", proposal_id=pid,
+                                  detail="accepted without a usable entry price")
+            if source not in ENTRY_SOURCES:
+                return DeskAnswer(http, "malformed", proposal_id=pid,
+                                  detail=f"unknown entrySource {source!r}")
+            return DeskAnswer(http, "accepted", proposal_id=pid, positions=count,
+                              entry_price=float(price), entry_source=source)
+
+        reason = body.get("reason")
+        if not isinstance(reason, str) or not reason:
+            return DeskAnswer(http, "malformed", proposal_id=pid,
+                              detail=f"{status} without a reason")
+        return DeskAnswer(http, status, proposal_id=pid, reason=reason,
+                          detail=str(body.get("detail", "")))
+
+    if isinstance(body.get("error"), str):
+        return DeskAnswer(http, "edge-error", reason=body["error"],
+                          detail=str(body.get("detail", "")))
+
+    return DeskAnswer(http, "malformed", detail="neither a decision nor an error")
+
+
+# ------------------------------------------------------------------ Test A
+
+
+def judge_acceptance(
+    answer: DeskAnswer,
+    *,
+    proposal_id: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """Test A: a valid proposal was accepted, and opened what it claims.
+
+    The response's own `positions` count is cross-checked against the desk
+    snapshot read before and after. That is the part that makes this an
+    acceptance test rather than a transcript: the route could report anything,
+    and only the desk's own position list says what actually happened.
+    """
+    if answer.kind == "malformed":
+        return _no(f"the answer could not be read: {answer.detail}")
+    if answer.kind == "edge-error":
+        return _no(
+            f"refused at the edge as {answer.reason}; the desk never saw it",
+            blocker=f"edge-{answer.reason}",
+        )
+    if answer.kind == "rejected":
+        return _no(f"the desk refused it: {answer.reason}", blocker=answer.reason)
+    if answer.kind == "duplicate":
+        return _no(
+            "this proposal id had already been decided, so nothing new was judged",
+            blocker="duplicate",
+        )
+    if answer.http != 201:
+        return _no(f"accepted but answered HTTP {answer.http}, not 201")
+    if answer.proposal_id != proposal_id:
+        return _no(f"answered for {answer.proposal_id!r}, not the id sent")
+
+    opened = positions_after - positions_before
+    if opened < 1:
+        return _no(
+            f"accepted, but the desk holds {opened} more positions than before",
+            blocker="accepted-nothing-opened",
+        )
+    if answer.positions != opened:
+        return _no(
+            f"claimed {answer.positions} position(s), the desk gained {opened}"
+        )
+
+    return _ok(
+        f"accepted, {opened} position(s) opened at {answer.entry_price} "
+        f"({answer.entry_source})"
+    )
+
+
+# ----------------------------------------------------------------- Test A2
+
+
+def judge_retry(
+    first: DeskAnswer,
+    retry: DeskAnswer,
+    *,
+    proposal_id: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """Test A2: the identical retry replays the first decision and opens nothing.
+
+    Every comparison here is against `first`, captured before the retry was
+    sent. Nothing is compared with itself.
+    """
+    if not first.decided:
+        return _no(
+            "there is no first decision to replay",
+            blocker="no-accepted-original",
+        )
+    if first.kind != "accepted":
+        return _no(
+            f"the original was {first.kind} ({first.reason}), so this is not an "
+            "accepted-retry test",
+            blocker="original-not-accepted",
+        )
+    if retry.kind == "malformed":
+        return _no(f"the retry could not be read: {retry.detail}")
+    if retry.kind == "edge-error":
+        return _no(f"the retry was refused at the edge as {retry.reason}")
+
+    if retry.proposal_id != proposal_id or first.proposal_id != proposal_id:
+        return _no(
+            f"the retry must reuse the original id: sent {proposal_id!r}, "
+            f"first answered {first.proposal_id!r}, retry answered {retry.proposal_id!r}"
+        )
+    if retry.kind != first.kind:
+        return _no(f"the retry answered {retry.kind}, the original {first.kind}")
+    if retry.http != first.http:
+        return _no(f"the retry answered HTTP {retry.http}, the original {first.http}")
+    if retry.reason is not None:
+        return _no(f"the retry carries a reason the original did not: {retry.reason}")
+    if retry.positions != first.positions:
+        return _no(
+            f"the retry reports {retry.positions} position(s), the original "
+            f"{first.positions}"
+        )
+    if retry.entry_price != first.entry_price or retry.entry_source != first.entry_source:
+        return _no(
+            f"the retry priced it at {retry.entry_price} ({retry.entry_source}), "
+            f"the original {first.entry_price} ({first.entry_source})"
+        )
+
+    opened = positions_after - positions_before
+    if opened != 0:
+        return _no(f"the retry changed the desk's position count by {opened}")
+
+    return _ok(
+        f"replayed the original acceptance for {proposal_id}; the desk's position "
+        "count is unchanged"
+    )
+
+
+# ------------------------------------------------------------------ Test D
+
+
+def judge_desk_rejection(
+    answer: DeskAnswer,
+    *,
+    proposal_id: str,
+    expected_reason: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """Test D: the desk's own control refused it, for exactly the reason expected.
+
+    An unrelated 400 or 422 is not a pass here. The point of the test is that
+    the proposal travelled the whole way to the control under examination, and
+    a refusal collected on the way there proves nothing about it.
+    """
+    if answer.kind == "malformed":
+        return _no(f"the answer could not be read: {answer.detail}")
+
+    if answer.kind == "edge-error":
+        return _no(
+            f"refused at the edge as {answer.reason} (HTTP {answer.http}); the "
+            f"desk never applied {expected_reason}",
+            blocker=f"edge-{answer.reason}",
+        )
+    if answer.kind == "accepted":
+        return _no(
+            f"the desk ACCEPTED a proposal that {expected_reason} should have refused"
+        )
+    if answer.kind == "duplicate":
+        return _no(
+            "this proposal id had already been decided, so no control was applied",
+            blocker="duplicate",
+        )
+
+    if answer.reason != expected_reason:
+        if answer.reason in UNRELATED_REJECTIONS:
+            return _no(
+                f"refused as {answer.reason}, so it never reached {expected_reason}",
+                blocker=answer.reason,
+            )
+        return _no(
+            f"a different control fired: {answer.reason}, not {expected_reason}",
+            blocker=answer.reason,
+        )
+    if answer.http != 422:
+        return _no(f"refused as {expected_reason} but answered HTTP {answer.http}, not 422")
+    if answer.proposal_id != proposal_id:
+        return _no(f"answered for {answer.proposal_id!r}, not the id sent")
+
+    opened = positions_after - positions_before
+    if opened != 0:
+        return _no(f"refused as {expected_reason}, yet the desk gained {opened} position(s)")
+
+    return _ok(f"refused as {expected_reason}; no position opened")
+
+
+# ------------------------------------------- the desk's own record of it all
+
+
+def count_positions(snapshot: Any) -> int | None:
+    """How many simulated positions the desk holds, or None if unreadable."""
+    if not isinstance(snapshot, Mapping):
+        return None
+    positions = snapshot.get("positions")
+    if not isinstance(positions, Sequence) or isinstance(positions, (str, bytes)):
+        return None
+    return len(positions)
+
+
+def last_record(snapshot: Any) -> Mapping[str, Any] | None:
+    """The last proposal the desk decided, as the desk itself stored it."""
+    if not isinstance(snapshot, Mapping):
+        return None
+    engine = snapshot.get("engine")
+    if not isinstance(engine, Mapping):
+        return None
+    record = engine.get("last")
+    return record if isinstance(record, Mapping) else None
+
+
+def judge_record(
+    snapshot: Any,
+    *,
+    proposal_id: str,
+    expected_kind: str,
+    expected_reason: str | None = None,
+) -> Verdict:
+    """The desk's persisted decision agrees with what the route reported.
+
+    This is the journal-side half of A and D. The route's answer is a claim
+    about what happened; this is the desk's own record of it, read back
+    through the operator's authenticated view.
+    """
+    record = last_record(snapshot)
+    if record is None:
+        return _no("the desk snapshot carries no engine record", blocker="no-record")
+    if record.get("proposalId") != proposal_id:
+        return _no(
+            f"the desk's last decision is for {record.get('proposalId')!r}, "
+            f"not {proposal_id!r}",
+            blocker="record-is-for-another-proposal",
+        )
+    outcome = record.get("outcome")
+    if not isinstance(outcome, Mapping):
+        return _no("the stored record has no outcome")
+    if outcome.get("kind") != expected_kind:
+        return _no(
+            f"the desk recorded {outcome.get('kind')!r}, expected {expected_kind!r}"
+        )
+    if expected_kind == "rejected":
+        if outcome.get("reason") != expected_reason:
+            return _no(
+                f"the desk recorded reason {outcome.get('reason')!r}, "
+                f"expected {expected_reason!r}"
+            )
+    if expected_kind == "accepted":
+        ids = outcome.get("positionIds")
+        if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes)) or not ids:
+            return _no("the desk recorded an acceptance with no position ids")
+    return _ok(f"the desk's own record agrees: {expected_kind}"
+               + (f" / {expected_reason}" if expected_reason else ""))
+
+
+# ------------------------------------------------------------------ Test G
+
+
+def connectivity(last_seen_at: int | None, now_ms: int) -> str:
+    """The desk's own rule for how it sees its agent. Mirrors engine.ts."""
+    if last_seen_at is None:
+        return "never-seen"
+    seconds = (now_ms - last_seen_at) / 1000
+    if seconds <= ENGINE_STALE_SECONDS:
+        return "connected"
+    if seconds <= ENGINE_STALE_SECONDS * 2:
+        return "stale"
+    return "absent"
+
+
+def engine_last_seen(snapshot: Any) -> int | None:
+    if not isinstance(snapshot, Mapping):
+        return None
+    engine = snapshot.get("engine")
+    if not isinstance(engine, Mapping):
+        return None
+    seen = engine.get("lastSeenAt")
+    return seen if isinstance(seen, int) else None
+
+
+def judge_connectivity(snapshot: Any, *, now_ms: int, expected: str) -> Verdict:
+    if not isinstance(snapshot, Mapping) or not isinstance(snapshot.get("engine"), Mapping):
+        return _no("the desk snapshot carries no engine state", blocker="no-engine-state")
+    engine = snapshot["engine"]
+    if engine.get("bound") is not True:
+        return _no("the desk is not bound to an engine", blocker="desk-not-bound")
+    seen = engine_last_seen(snapshot)
+    actual = connectivity(seen, now_ms)
+    if actual != expected:
+        return _no(f"the desk sees its engine as {actual}, expected {expected}",
+                   blocker=f"connectivity-{actual}")
+    return _ok(f"the desk sees its engine as {actual}")
+
+
+def degraded_events(journal: Any, reason: str) -> list[Mapping[str, Any]]:
+    """Every `engine.degraded` entry naming this reason, oldest first."""
+    if not isinstance(journal, Sequence) or isinstance(journal, (str, bytes)):
+        return []
+    found = []
+    for event in journal:
+        if not isinstance(event, Mapping):
+            continue
+        if event.get("type") != "engine.degraded":
+            continue
+        details = event.get("details")
+        if isinstance(details, Mapping) and details.get("reason") == reason:
+            found.append(event)
+    return found
+
+
+def judge_absence(
+    snapshot: Any,
+    *,
+    now_ms: int,
+    positions_before: int,
+    expected_reason: str = "engine-absent",
+) -> Verdict:
+    """Test G, the absence half.
+
+    Three things at once, because they are only meaningful together: the desk
+    knows the engine is gone, it opened nothing while it was, and it said so
+    once rather than once per tick.
+    """
+    state = judge_connectivity(snapshot, now_ms=now_ms, expected="absent")
+    if not state.ok:
+        return state
+
+    now_holding = count_positions(snapshot)
+    if now_holding is None:
+        return _no("the desk snapshot carries no position list", blocker="no-positions")
+    if now_holding > positions_before:
+        return _no(
+            f"the desk opened {now_holding - positions_before} position(s) while "
+            "its engine was absent"
+        )
+
+    events = degraded_events(snapshot.get("journal"), expected_reason)
+    if not events:
+        return _no(
+            f"the desk never journalled {expected_reason}",
+            blocker="no-degraded-entry",
+        )
+    if len(events) > 1:
+        return _no(
+            f"the desk journalled {expected_reason} {len(events)} times; one "
+            "episode must be logged once"
+        )
+
+    return _ok(
+        f"engine absent, {now_holding} position(s) held and none opened, "
+        f"{expected_reason} journalled exactly once"
+    )
+
+
+def judge_still_managed(
+    before: Any,
+    after: Any,
+) -> Verdict:
+    """Test G: the desk kept running its own loop while the engine was away.
+
+    Evidence that the Durable Object is still ticking: its heartbeat moved.
+    Positions are *managed* by that tick -- marked, trailed, closed on a
+    target -- so a heartbeat that has not moved means nothing is managing
+    anything, whatever the position list says.
+    """
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        return _no("a desk snapshot could not be read", blocker="no-snapshot")
+    first = before.get("lastHeartbeat")
+    second = after.get("lastHeartbeat")
+    if not isinstance(first, int) or not isinstance(second, int):
+        return _no("the desk reports no heartbeat", blocker="no-heartbeat")
+    if second <= first:
+        return _no(
+            f"the desk's heartbeat has not advanced ({first} -> {second}): "
+            "nothing is managing the open positions"
+        )
+    held = count_positions(after)
+    return _ok(
+        f"the desk is still ticking (heartbeat +{second - first} ms) with "
+        f"{held} position(s) open"
+    )
+
+
+def judge_recovery(
+    snapshot: Any,
+    *,
+    now_ms: int,
+    accepted: DeskAnswer | None = None,
+    proposal_id: str | None = None,
+    positions_before: int | None = None,
+    positions_after: int | None = None,
+) -> Verdict:
+    """Test G: the agent came back and the desk is taking proposals again.
+
+    A reconnection that is not followed by an accepted proposal proves only
+    that polling resumed, so the proposal half is checked too when one was
+    sent.
+    """
+    state = judge_connectivity(snapshot, now_ms=now_ms, expected="connected")
+    if not state.ok:
+        return state
+    if accepted is None:
+        return _ok("the engine is connected again")
+    if proposal_id is None or positions_before is None or positions_after is None:
+        return _no("a recovery proposal was judged without its position counts")
+    return judge_acceptance(
+        accepted,
+        proposal_id=proposal_id,
+        positions_before=positions_before,
+        positions_after=positions_after,
+    )

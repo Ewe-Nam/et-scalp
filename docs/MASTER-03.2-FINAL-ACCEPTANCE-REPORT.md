@@ -390,7 +390,14 @@ local run**, and remain unverified in production.
    not in this report).
 2. On `/bot`, bind the desk, create a simulated paper account, enable bot
    controls, add a strategy profile and resume the bot.
-3. Run `engine/scripts/verify_deployed.py --desk <test desk id> --bound`.
+3. Run `engine/scripts/verify_deployed.py --desk <test desk id> --bound
+   --session-file <cookie file>`, and `--g` for Test G.
+
+> **Updated 2026-12-14.** The harness these steps run was corrected in Master
+> 03.2.1: the A2 assertion compared a response with itself and could not fail,
+> Test D accepted any 400 or 422, and Test G did not exist. See
+> [`MASTER-03.2.1-HARNESS-CORRECTION.md`](MASTER-03.2.1-HARNESS-CORRECTION.md).
+> The bound tests now require `--session-file` and refuse to run without it.
 4. Test G additionally: stop the Python agent, confirm no new entries are
    accepted while existing positions keep being managed, then restart it and
    confirm recovery.

@@ -15,6 +15,21 @@ Tests needing a *bound* desk are skipped unless `--bound` is passed, since
 binding is an operator action taken in the browser and cannot be performed
 with an agent token — which is the entire point of the Master 03.1
 authorization work.
+
+The bound tests also need `--session-file`: a file holding the test operator's
+own `Cookie` header, so the harness can read `GET /api/desk` and see what the
+desk actually holds. That is not a convenience. A proposal route's answer is a
+*claim* about what happened; only the desk's position list and its own stored
+record say what did. Every bound test here cross-checks the two, and without
+the session they are reported as NOT RUN rather than run blind.
+
+The session is the test operator's, used through the ordinary sign-in it
+already has. Nothing here bypasses authentication, and the cookie is read from
+a file so it never reaches a command line, a log or this script's output.
+
+Each judgement lives in `et_engine.acceptance`, which is pure and has its own
+unit tests. The A2 assertion this script carried until Master 03.2.1 compared
+a response with itself and could not fail; that is the reason for the split.
 """
 
 from __future__ import annotations
@@ -29,6 +44,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from et_engine import acceptance as acc  # noqa: E402
 from et_engine.config import parse_env_file  # noqa: E402
 from et_engine.protocol import new_envelope  # noqa: E402
 
@@ -36,6 +52,7 @@ PROD = "https://et-scalp.stowentechnologies.workers.dev"
 
 passed: list[str] = []
 failed: list[str] = []
+blockers: list[str] = []
 
 
 def short(desk: str) -> str:
@@ -59,6 +76,52 @@ def post(base: str, token: str, path: str, body: dict) -> tuple[int, dict | str]
 def check(label: str, condition: bool, detail: str) -> None:
     (passed if condition else failed).append(label)
     print(f"{'PASS' if condition else 'FAIL'}  {label}\n        {detail}")
+
+
+def say(label: str, verdict: acc.Verdict, status: int) -> None:
+    """Report one judged check, and keep its blocker if it has one.
+
+    A blocker means the check could not be carried out as intended — the
+    proposal never reached the control, the market refused it first. It is
+    counted as a failure and named separately, because "this did not prove
+    what it set out to prove" and "the system is wrong" are different things
+    and a report that blurs them is worthless.
+    """
+    (passed if verdict.ok else failed).append(label)
+    if verdict.blocker:
+        blockers.append(f"{label}: {verdict.blocker}")
+    prefix = "PASS" if verdict.ok else "FAIL"
+    http = f"HTTP {status} " if status else ""
+    print(f"{prefix}  {label}\n        {http}{verdict.detail}")
+
+
+def read_cookie(path: str | None) -> str | None:
+    """The operator's `Cookie` header, from a file. Never printed, never logged."""
+    if not path:
+        return None
+    raw = Path(path).read_text("utf-8").strip()
+    return raw or None
+
+
+def desk(base: str, cookie: str) -> dict | None:
+    """The desk as its owner sees it: positions, journal, engine state.
+
+    The one read in this script that is *not* made with the agent token. An
+    engine has no business reading a desk's contents, and this harness is not
+    pretending otherwise — it is standing in for the operator, with the
+    operator's own session, to check the engine's claims against the truth.
+    """
+    try:
+        response = httpx.get(f"{base}/api/desk", headers={"cookie": cookie}, timeout=30.0)
+    except Exception:
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def proposal(desk: str, pid: str, **over) -> dict:
@@ -87,6 +150,12 @@ def main() -> int:
     ap.add_argument("--desk", required=True, help="The authorized desk id.")
     ap.add_argument("--base", default=PROD)
     ap.add_argument("--bound", action="store_true", help="Run tests needing a bound desk.")
+    ap.add_argument("--session-file", dest="session_file",
+                    help="File holding the test operator's Cookie header. Required by --bound.")
+    ap.add_argument("--g", action="store_true",
+                    help="Run Test G. It waits out the engine's absence window.")
+    ap.add_argument("--g-wait", dest="g_wait", type=int, default=260,
+                    help="Seconds of silence before G reads the desk. Default 260.")
     args = ap.parse_args()
 
     # The deployed Worker reads the agent token from the engine's own .env;
@@ -97,11 +166,11 @@ def main() -> int:
         token = parse_env_file((root / ".dev.vars").read_text("utf-8"))["ENGINE_AGENT_TOKEN"]
     else:
         token = parse_env_file((root / "engine" / ".env").read_text("utf-8"))["ET_ENGINE_AGENT_TOKEN"]
-    desk = args.desk
+    desk_id = args.desk
     run = str(int(time.time()))
 
     print(f"target {args.base}")
-    print(f"desk   {short(desk)}  (authorized)")
+    print(f"desk   {short(desk_id)}  (authorized)")
     print(f"run    {run}\n")
 
     # ---------------------------------------------------------------- E
@@ -130,9 +199,9 @@ def main() -> int:
     # ---------------------------------------------------------------- auth
     status, body = post(args.base, token, "/api/engine/poll",
                         {"agentVersion": "verify", "state": "idle", "startedAt": 0,
-                         "deskId": desk})
+                         "deskId": desk_id})
     check("A0 poll against the authorized desk succeeds",
-          status == 200 and isinstance(body, dict) and body.get("deskId") == desk,
+          status == 200 and isinstance(body, dict) and body.get("deskId") == desk_id,
           f"HTTP {status} work={body.get('work') if isinstance(body, dict) else body}")
 
     # ---------------------------------------------------------------- F / B / C
@@ -140,7 +209,7 @@ def main() -> int:
     # refuses, and a refusal is a decision, so it lands in the ledger and the
     # idempotency cases work against it.
     pid = f"verify-{run}-idem"
-    first = proposal(desk, pid)
+    first = proposal(desk_id, pid)
 
     status, body = post(args.base, token, "/api/engine/proposal", {"proposal": first})
     reason = body.get("reason") if isinstance(body, dict) else None
@@ -157,7 +226,7 @@ def main() -> int:
           f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
 
     status, body = post(args.base, token, "/api/engine/proposal",
-                        {"proposal": proposal(desk, pid, direction="short",
+                        {"proposal": proposal(desk_id, pid, direction="short",
                                               stopLoss=4200.0, takeProfits=[3000.0])})
     check("C  the same id with a different trade is an idempotency conflict",
           status == 422 and isinstance(body, dict) and body.get("reason") == "idempotency-conflict",
@@ -167,51 +236,176 @@ def main() -> int:
     if not args.bound:
         print("\nSkipped (need a desk bound by the operator in the browser):")
         print("  A  accepted proposal opens exactly one paper position")
-        print("  D  a proposal violating a risk control is refused")
+        print("  D  a proposal violating a desk control is refused")
         print("  G  an absent engine opens nothing, open positions keep being managed")
-    else:
-        # Build the body ONCE. Rebuilding it per call refreshes createdAt and
-        # expiresAt, and the fingerprint covers those, so a "retry" built that
-        # way is a different proposal wearing a used id -- correctly answered
-        # idempotency-conflict, which is not what a retry is meant to test.
-        # A limit entry carries its own price, so the desk does not need a
-        # live quote to decide it. Without a market-data key the local feed
-        # leaves XAUUSD unpriced and every market order is refused
-        # `stale-quote` before admission is ever reached -- which tests the
-        # quote gate, not the ingestion path this phase changed.
-        pid_a = f"verify-{run}-accept"
-        # A stop 4.5 points under a 4000 entry is XAUUSD's configured 45-pip
-        # stop. A wider one is refused `risk-blocked` by position sizing long
-        # before the ingestion path is exercised.
-        accept = proposal(desk, pid_a, entryType="limit", entryPrice=4000.0,
-                          stopLoss=3995.5, takeProfits=[4009.0])
+        return report()
 
-        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept})
-        accepted = isinstance(body, dict) and body.get("status") == "accepted"
-        check("A  a valid proposal to a BOUND desk is accepted",
-              status == 201 and accepted,
-              f"HTTP {status} {json.dumps(body)[:200]}")
+    cookie = read_cookie(args.session_file)
+    if cookie is None:
+        print("\nNOT RUN (A, D, G): no operator session was supplied.")
+        print("  These tests assert what the DESK holds, not what the route said.")
+        print("  Pass --session-file <path> holding the test operator's Cookie header.")
+        failed.append("A/D/G could not be run: no --session-file")
+        return report()
 
-        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept})
-        check("A2 the identical retry replays the acceptance, opening nothing new",
-              isinstance(body, dict) and body.get("status") == (
-                  accept and (body.get("status"))) and body.get("reason") is None,
-              f"HTTP {status} {json.dumps(body)[:200]}")
+    snap = desk(args.base, cookie)
+    if snap is None:
+        print("\nNOT RUN (A, D, G): the operator session did not return a desk.")
+        failed.append("A/D/G could not be run: the session is not valid")
+        return report()
 
-        # A stop the desk's own rules must refuse: wrong side of any plausible
-        # XAUUSD price, which the desk re-checks against the price it resolved.
+    state = acc.judge_connectivity(snap, now_ms=int(time.time() * 1000), expected="connected")
+    print(f"desk   bound={isinstance(snap.get('engine'), dict) and snap['engine'].get('bound')}"
+          f"  positions={acc.count_positions(snap)}  botState={snap.get('botState')}")
+    if not state.ok and state.blocker == "desk-not-bound":
+        print("\nNOT RUN (A, D, G): the test desk is not bound to an engine.")
+        failed.append("A/D/G could not be run: the test desk is not bound")
+        return report()
+
+    # ------------------------------------------------------------------ A
+    # Build the body ONCE. Rebuilding it per call refreshes createdAt and
+    # expiresAt, and the fingerprint covers those, so a "retry" built that way
+    # is a different proposal wearing a used id -- correctly answered
+    # idempotency-conflict, which is not what a retry is meant to test.
+    #
+    # A limit entry carries its own price, so the desk resolves it from the
+    # proposal rather than from a quote. That keeps A and D independent of
+    # whether the market is open, which a market order cannot be.
+    pid_a = f"verify-{run}-accept"
+    accept_body = proposal(desk_id, pid_a, entryType="limit", entryPrice=4000.0,
+                           stopLoss=3995.5, takeProfits=[4009.0])
+
+    before = acc.count_positions(snap) or 0
+    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
+    first = acc.read_answer(status, body)
+    snap_a = desk(args.base, cookie) or {}
+    after = acc.count_positions(snap_a)
+    verdict = acc.judge_acceptance(first, proposal_id=pid_a, positions_before=before,
+                                   positions_after=after if after is not None else before)
+    say("A  a valid proposal to a BOUND desk is accepted", verdict, status)
+
+    if verdict.ok:
+        say("A1 the desk's own record agrees with the answer",
+            acc.judge_record(snap_a, proposal_id=pid_a, expected_kind="accepted"), status)
+
+    # ----------------------------------------------------------------- A2
+    # Every comparison is against `first`, captured above, and the position
+    # count is read from the desk before and after. The retry must replay the
+    # original decision and change nothing.
+    before_retry = acc.count_positions(snap_a)
+    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
+    retry = acc.read_answer(status, body)
+    snap_r = desk(args.base, cookie) or {}
+    after_retry = acc.count_positions(snap_r)
+    say("A2 the identical retry replays the acceptance, opening nothing new",
+        acc.judge_retry(first, retry, proposal_id=pid_a,
+                        positions_before=before_retry if before_retry is not None else -1,
+                        positions_after=after_retry if after_retry is not None else -2),
+        status)
+
+    # ------------------------------------------------------------------ D
+    # Each D names the exact control it is aiming at. An unrelated refusal is
+    # reported as a blocker, never counted as a pass: a proposal turned away
+    # on the way to a control proves nothing about that control.
+    for label, over, expected in (
+        ("D1 a take-profit on the wrong side is refused by the desk",
+         dict(entryType="limit", entryPrice=4000.0, stopLoss=3995.5, takeProfits=[3990.0]),
+         "invalid-take-profit"),
+        ("D2 a stop on the wrong side of the price the DESK resolved is refused",
+         dict(entryType="market", entryPrice=None, stopLoss=99_000.0, takeProfits=[120_000.0]),
+         "stop-on-wrong-side"),
+    ):
+        pid_d = f"verify-{run}-{expected}"
+        snap_before = desk(args.base, cookie) or {}
+        held = acc.count_positions(snap_before)
         status, body = post(args.base, token, "/api/engine/proposal",
-                            {"proposal": proposal(desk, f"verify-{run}-risk",
-                                                  entryType="limit", entryPrice=4000.0,
-                                                  stopLoss=99_000.0, takeProfits=[120_000.0])})
-        check("D  a proposal violating a desk control is refused, nothing opened",
-              status in (400, 422),
-              f"HTTP {status} {json.dumps(body)[:160]}")
+                            {"proposal": proposal(desk_id, pid_d, **over)})
+        answer = acc.read_answer(status, body)
+        snap_after = desk(args.base, cookie) or {}
+        held_after = acc.count_positions(snap_after)
+        verdict = acc.judge_desk_rejection(
+            answer, proposal_id=pid_d, expected_reason=expected,
+            positions_before=held if held is not None else -1,
+            positions_after=held_after if held_after is not None else -2)
+        say(label, verdict, status)
+        if verdict.ok:
+            say(f"   the desk's own record agrees: {expected}",
+                acc.judge_record(snap_after, proposal_id=pid_d, expected_kind="rejected",
+                                 expected_reason=expected), status)
 
+    # ------------------------------------------------------------------ G
+    if not args.g:
+        print("\nSkipped (pass --g; it waits out the engine's absence window):")
+        print("  G  an absent engine opens nothing, open positions keep being managed")
+        return report()
+
+    wait = args.g_wait
+    print(f"\nG  stopping contact for {wait}s to cross the absence threshold "
+          f"({acc.ENGINE_STALE_SECONDS * 2}s). Stop the Python agent NOW.")
+    status, body = post(args.base, token, "/api/engine/poll",
+                        {"agentVersion": "verify", "state": "idle", "startedAt": 0,
+                         "deskId": desk_id})
+    snap_live = desk(args.base, cookie) or {}
+    say("G1 the bound desk sees a connected engine",
+        acc.judge_connectivity(snap_live, now_ms=int(time.time() * 1000), expected="connected"),
+        status)
+
+    held_before = acc.count_positions(snap_live) or 0
+    time.sleep(wait)
+
+    snap_gone = desk(args.base, cookie) or {}
+    now_ms = int(time.time() * 1000)
+    say("G2 the engine is absent, nothing opened, the episode logged once",
+        acc.judge_absence(snap_gone, now_ms=now_ms, positions_before=held_before), 0)
+    say("G3 the desk kept managing what it holds",
+        acc.judge_still_managed(snap_live, snap_gone), 0)
+
+    # The brief expects an absent engine's proposal to open nothing. The desk
+    # has no connectivity gate on admission -- see admitProposal -- so this is
+    # an observation of what the deployed system actually does, and it fails
+    # loudly if a position opens. It is reported, never worked around.
+    pid_g = f"verify-{run}-absent"
+    status, body = post(args.base, token, "/api/engine/proposal",
+                        {"proposal": proposal(desk_id, pid_g, entryType="limit",
+                                              entryPrice=4000.0, stopLoss=3995.5,
+                                              takeProfits=[4009.0])})
+    snap_after = desk(args.base, cookie) or {}
+    opened = (acc.count_positions(snap_after) or 0) - (acc.count_positions(snap_gone) or 0)
+    say("G4 a proposal arriving while the engine is absent opens no position",
+        acc.Verdict(opened == 0,
+                    f"HTTP {status}, the desk gained {opened} position(s)",
+                    None if opened == 0 else "absent-engine-proposal-opened-a-position"),
+        status)
+
+    # Recovery: contact resumes, and the desk takes proposals again.
+    post(args.base, token, "/api/engine/poll",
+         {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
+    snap_back = desk(args.base, cookie) or {}
+    say("G5 the engine reconnects and the desk sees it",
+        acc.judge_recovery(snap_back, now_ms=int(time.time() * 1000)), 0)
+
+    pid_r = f"verify-{run}-recovered"
+    held = acc.count_positions(snap_back) or 0
+    status, body = post(args.base, token, "/api/engine/proposal",
+                        {"proposal": proposal(desk_id, pid_r, entryType="limit",
+                                              entryPrice=4000.0, stopLoss=3995.5,
+                                              takeProfits=[4009.0])})
+    snap_final = desk(args.base, cookie) or {}
+    say("G6 normal proposal processing has recovered",
+        acc.judge_acceptance(acc.read_answer(status, body), proposal_id=pid_r,
+                             positions_before=held,
+                             positions_after=acc.count_positions(snap_final) or held),
+        status)
+
+    return report()
+
+
+def report() -> int:
     print(f"\n{len(passed)} passed, {len(failed)} failed")
-    if failed:
-        for f in failed:
-            print(f"  FAILED: {f}")
+    for f in failed:
+        print(f"  FAILED: {f}")
+    for b in blockers:
+        print(f"  BLOCKER: {b}")
     return 0 if not failed else 1
 
 
