@@ -271,6 +271,13 @@ def main() -> int:
     # A limit entry carries its own price, so the desk resolves it from the
     # proposal rather than from a quote. That keeps A and D independent of
     # whether the market is open, which a market order cannot be.
+    # From Master 03.3 the desk refuses a proposal from an engine it has not
+    # heard from inside the freshness window, so A begins with a check-in.
+    # The poll is the only thing that records contact; a proposal cannot
+    # vouch for its own sender.
+    post(args.base, token, "/api/engine/poll",
+         {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
+
     pid_a = f"verify-{run}-accept"
     accept_body = proposal(desk_id, pid_a, entryType="limit", entryPrice=4000.0,
                            stopLoss=3995.5, takeProfits=[4009.0])
@@ -333,6 +340,36 @@ def main() -> int:
                 acc.judge_record(snap_after, proposal_id=pid_d, expected_kind="rejected",
                                  expected_reason=expected), status)
 
+    # ----------------------------------------------------------------- D3
+    # A genuine risk limit, not a validation rule. The precondition is read
+    # rather than created: the harness never edits the desk's limits, because
+    # a test that arranges its own result proves only that it can edit.
+    snap_r3 = desk(args.base, cookie) or {}
+    ready = acc.at_position_ceiling(snap_r3)
+    if not ready.ok:
+        print(f"NOT RUN  D3 the position ceiling refuses a further entry\n"
+              f"        {ready.detail}")
+        print("        Set the test desk's maxOpenPositions to the number of "
+              "positions it holds, then re-run.")
+        failed.append("D3 could not be run: the ceiling would not bind")
+        blockers.append(f"D3: {ready.blocker}")
+    else:
+        pid_r3 = f"verify-{run}-ceiling"
+        held = acc.count_positions(snap_r3)
+        status, body = post(args.base, token, "/api/engine/proposal",
+                            {"proposal": proposal(desk_id, pid_r3, entryType="limit",
+                                                  entryPrice=4000.0, stopLoss=3995.5,
+                                                  takeProfits=[4009.0])})
+        snap_r3_after = desk(args.base, cookie) or {}
+        say("D3 a genuine risk limit (max-open-positions) refuses the entry",
+            acc.judge_risk_control_rejection(
+                acc.read_answer(status, body), snap_r3_after, proposal_id=pid_r3,
+                expected_control="max-open-positions",
+                positions_before=held if held is not None else -1,
+                positions_after=acc.count_positions(snap_r3_after)
+                if acc.count_positions(snap_r3_after) is not None else -2),
+            status)
+
     # ------------------------------------------------------------------ G
     if not args.g:
         print("\nSkipped (pass --g; it waits out the engine's absence window):")
@@ -357,25 +394,31 @@ def main() -> int:
     now_ms = int(time.time() * 1000)
     say("G2 the engine is absent, nothing opened, the episode logged once",
         acc.judge_absence(snap_gone, now_ms=now_ms, positions_before=held_before), 0)
-    say("G3 the desk kept managing what it holds",
-        acc.judge_still_managed(snap_live, snap_gone), 0)
+    say("G3 the desk kept managing the book it already held",
+        acc.judge_positions_managed(snap_live, snap_gone), 0)
 
-    # The brief expects an absent engine's proposal to open nothing. The desk
-    # has no connectivity gate on admission -- see admitProposal -- so this is
-    # an observation of what the deployed system actually does, and it fails
-    # loudly if a position opens. It is reported, never worked around.
+    # Master 03.3. Before it, this was an observation: the desk had no
+    # connectivity gate on admission, so a proposal arriving during an outage
+    # was judged on its merits. It is now a refusal with a reason of its own,
+    # and this asserts it rather than watching it.
     pid_g = f"verify-{run}-absent"
+    held_gone = acc.count_positions(snap_gone)
     status, body = post(args.base, token, "/api/engine/proposal",
                         {"proposal": proposal(desk_id, pid_g, entryType="limit",
                                               entryPrice=4000.0, stopLoss=3995.5,
                                               takeProfits=[4009.0])})
     snap_after = desk(args.base, cookie) or {}
-    opened = (acc.count_positions(snap_after) or 0) - (acc.count_positions(snap_gone) or 0)
-    say("G4 a proposal arriving while the engine is absent opens no position",
-        acc.Verdict(opened == 0,
-                    f"HTTP {status}, the desk gained {opened} position(s)",
-                    None if opened == 0 else "absent-engine-proposal-opened-a-position"),
+    say("G4 a proposal from an absent engine is refused, opening nothing",
+        acc.judge_connectivity_rejection(
+            acc.read_answer(status, body), proposal_id=pid_g,
+            positions_before=held_gone if held_gone is not None else -1,
+            positions_after=acc.count_positions(snap_after)
+            if acc.count_positions(snap_after) is not None else -2),
         status)
+    if acc.last_record(snap_after):
+        say("   the desk's own record agrees: engine-not-connected",
+            acc.judge_record(snap_after, proposal_id=pid_g, expected_kind="rejected",
+                             expected_reason="engine-not-connected"), 0)
 
     # Recovery: contact resumes, and the desk takes proposals again.
     post(args.base, token, "/api/engine/poll",

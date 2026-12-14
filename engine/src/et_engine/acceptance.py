@@ -54,8 +54,16 @@ UNRELATED_REJECTIONS = frozenset(
         "no-quote",
         "stale-quote",
         "untradeable-quote",
+        # Master 03.3. A control of its own, and unrelated to every other
+        # test: a risk test that passed on this would be proving that the
+        # engine was away, not that a limit bound.
+        "engine-not-connected",
     }
 )
+
+#: What the desk calls each connectivity state. Mirrors `connectivity()` in
+#: src/lib/desk/engine.ts, and the harness asserts the thresholds against it.
+CONNECTIVITY_STATES = frozenset({"never-seen", "connected", "stale", "absent"})
 
 #: Rejections decided by the desk's own trade controls, after binding, the
 #: account gate and price resolution. These are what Test D is aiming at.
@@ -348,6 +356,160 @@ def judge_desk_rejection(
     return _ok(f"refused as {expected_reason}; no position opened")
 
 
+# ------------------------------------------- Master 03.3: connectivity gate
+
+
+def judge_connectivity_rejection(
+    answer: DeskAnswer,
+    *,
+    proposal_id: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """The desk refused a proposal because its engine is not checking in.
+
+    A thin wrapper over `judge_desk_rejection`, and it exists to keep the
+    three refusals the brief insists on separating from collapsing back into
+    one: a schema refusal, a connectivity refusal and a risk-limit refusal are
+    three different claims about the system, and one generic "D passed" hides
+    which of them was actually demonstrated.
+    """
+    return judge_desk_rejection(
+        answer,
+        proposal_id=proposal_id,
+        expected_reason="engine-not-connected",
+        positions_before=positions_before,
+        positions_after=positions_after,
+    )
+
+
+def judge_risk_control_rejection(
+    answer: DeskAnswer,
+    snapshot: Any,
+    *,
+    proposal_id: str,
+    expected_control: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """A named risk limit refused it -- and the desk's record says which one.
+
+    `risk-blocked` on the wire is a family, not a limit: the desk answers it
+    for an exposure cap, a position ceiling, a spread cap and more. Passing
+    this on the wire reason alone would let a wide weekend spread stand in for
+    a risk control that was never exercised. So the stored record is read back
+    and its `control` has to name the limit the test aimed at.
+    """
+    wire = judge_desk_rejection(
+        answer,
+        proposal_id=proposal_id,
+        expected_reason="risk-blocked",
+        positions_before=positions_before,
+        positions_after=positions_after,
+    )
+    if not wire.ok:
+        return wire
+
+    record = last_record(snapshot)
+    if record is None:
+        return _no("the desk kept no record of the refusal", blocker="no-record")
+    if record.get("proposalId") != proposal_id:
+        return _no(
+            f"the desk's last decision is for {record.get('proposalId')!r}",
+            blocker="record-is-for-another-proposal",
+        )
+    outcome = record.get("outcome")
+    control = outcome.get("control") if isinstance(outcome, Mapping) else None
+    if control != expected_control:
+        return _no(
+            f"the limit that fired was {control!r}, not {expected_control!r}",
+            blocker=f"control-{control}",
+        )
+    return _ok(f"refused by {expected_control}; no position opened")
+
+
+def position_ceiling(snapshot: Any) -> tuple[int, int] | None:
+    """(positions held, the desk's `maxOpenPositions`), or None if unreadable.
+
+    Read so the harness can check the precondition for the risk-control test
+    instead of creating it. The harness never edits the desk's limits: making
+    a limit bind by moving it would test the edit, and an acceptance test that
+    arranges its own result is not evidence of anything.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    held = count_positions(snapshot)
+    defaults = snapshot.get("defaults")
+    if held is None or not isinstance(defaults, Mapping):
+        return None
+    ceiling = defaults.get("maxOpenPositions")
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool):
+        return None
+    return held, ceiling
+
+
+def at_position_ceiling(snapshot: Any) -> Verdict:
+    """Whether another entry would be refused by the position ceiling."""
+    read = position_ceiling(snapshot)
+    if read is None:
+        return _no("the desk's position ceiling could not be read",
+                   blocker="no-position-ceiling")
+    held, ceiling = read
+    if ceiling <= 0:
+        return _no("the desk has no position ceiling configured",
+                   blocker="no-position-ceiling-set")
+    if held < ceiling:
+        return _no(
+            f"the desk holds {held} of {ceiling} positions, so the ceiling "
+            "would not bind",
+            blocker="ceiling-not-reached",
+        )
+    return _ok(f"the desk holds {held} of {ceiling} positions: the ceiling binds")
+
+
+def judge_positions_managed(before: Any, after: Any) -> Verdict:
+    """The open book kept moving while the engine was away.
+
+    Stronger than `judge_still_managed`, which only asks whether the Durable
+    Object is ticking. This asks what the tick did to the positions that were
+    already there: every one of them is still present or has legitimately
+    closed, none is stranded, and nothing new appeared.
+    """
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        return _no("a desk snapshot could not be read", blocker="no-snapshot")
+
+    ticking = judge_still_managed(before, after)
+    if not ticking.ok:
+        return ticking
+
+    def ids(snap: Mapping[str, Any], key: str) -> set:
+        rows = snap.get(key)
+        if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+            return set()
+        return {r.get("id") for r in rows if isinstance(r, Mapping)}
+
+    was_open = ids(before, "positions")
+    now_open = ids(after, "positions")
+    now_closed = ids(after, "closedTrades")
+
+    appeared = now_open - was_open
+    if appeared:
+        return _no(f"{len(appeared)} position(s) opened while the engine was away")
+
+    stranded = was_open - now_open - now_closed
+    if stranded:
+        return _no(
+            f"{len(stranded)} position(s) vanished without being closed",
+            blocker="positions-stranded",
+        )
+
+    kept = len(was_open & now_open)
+    closed = len(was_open & now_closed)
+    return _ok(
+        f"{kept} position(s) still managed, {closed} closed normally, none opened"
+    )
+
+
 # ------------------------------------------- the desk's own record of it all
 
 
@@ -378,6 +540,7 @@ def judge_record(
     proposal_id: str,
     expected_kind: str,
     expected_reason: str | None = None,
+    expected_control: str | None = None,
 ) -> Verdict:
     """The desk's persisted decision agrees with what the route reported.
 
@@ -407,6 +570,11 @@ def judge_record(
                 f"the desk recorded reason {outcome.get('reason')!r}, "
                 f"expected {expected_reason!r}"
             )
+    if expected_control is not None and outcome.get("control") != expected_control:
+        return _no(
+            f"the desk recorded control {outcome.get('control')!r}, "
+            f"expected {expected_control!r}"
+        )
     if expected_kind == "accepted":
         ids = outcome.get("positionIds")
         if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes)) or not ids:

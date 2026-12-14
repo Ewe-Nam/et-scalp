@@ -462,3 +462,211 @@ class TestCountingPositions:
     @pytest.mark.parametrize("snap", [None, "text", {"positions": "two"}, {}, 42])
     def test_anything_unreadable_counts_as_nothing_knowable(self, snap):
         assert acc.count_positions(snap) is None
+
+
+# ------------------------------------------ Master 03.3: connectivity gate
+
+
+def record_snapshot(pid: str, outcome: dict, **over) -> dict:
+    return snapshot(
+        engine={"bound": True, "lastSeenAt": 1, "degraded": None,
+                "last": {"proposalId": pid, "outcome": outcome}},
+        **over,
+    )
+
+
+class TestJudgingAConnectivityRefusal:
+    def test_the_expected_refusal_passes(self):
+        verdict = acc.judge_connectivity_rejection(
+            acc.read_answer(422, rejected_body("engine-not-connected")),
+            proposal_id=PID, positions_before=1, positions_after=1)
+        assert verdict.ok
+
+    def test_an_acceptance_fails(self):
+        verdict = acc.judge_connectivity_rejection(
+            accepted(), proposal_id=PID, positions_before=1, positions_after=3)
+        assert not verdict.ok
+
+    def test_a_position_opened_anyway_fails(self):
+        verdict = acc.judge_connectivity_rejection(
+            acc.read_answer(422, rejected_body("engine-not-connected")),
+            proposal_id=PID, positions_before=1, positions_after=2)
+        assert not verdict.ok
+
+    @pytest.mark.parametrize("reason", ["stale-quote", "risk-blocked", "desk-not-bound"])
+    def test_another_refusal_cannot_stand_in_for_it(self, reason):
+        verdict = acc.judge_connectivity_rejection(
+            acc.read_answer(422, rejected_body(reason)),
+            proposal_id=PID, positions_before=1, positions_after=1)
+        assert not verdict.ok
+        assert verdict.blocker == reason
+
+    def test_an_edge_refusal_cannot_stand_in_for_it(self):
+        verdict = acc.judge_connectivity_rejection(
+            acc.read_answer(400, {"error": "missing-field"}),
+            proposal_id=PID, positions_before=1, positions_after=1)
+        assert not verdict.ok
+
+    def test_a_connectivity_refusal_cannot_pass_a_risk_test(self):
+        # The separation the brief insists on, stated as a test: proving the
+        # engine was away is not proving a limit bound.
+        verdict = acc.judge_desk_rejection(
+            acc.read_answer(422, rejected_body("engine-not-connected")),
+            proposal_id=PID, expected_reason="risk-blocked",
+            positions_before=1, positions_after=1)
+        assert not verdict.ok
+        assert verdict.blocker == "engine-not-connected"
+
+
+class TestJudgingARiskControlRefusal:
+    def blocked(self, control: str | None = "max-open-positions", pid: str = PID) -> dict:
+        outcome: dict = {"kind": "rejected", "reason": "risk-blocked",
+                         "detail": "An existing risk limit refused the entry."}
+        if control is not None:
+            outcome["control"] = control
+        return record_snapshot(pid, outcome, positions=1)
+
+    def answer(self, reason: str = "risk-blocked", pid: str = PID) -> acc.DeskAnswer:
+        return acc.read_answer(422, rejected_body(reason, pid))
+
+    def test_the_named_limit_firing_passes(self):
+        verdict = acc.judge_risk_control_rejection(
+            self.answer(), self.blocked(), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=1)
+        assert verdict.ok
+
+    def test_a_different_limit_firing_fails(self):
+        # The case the wire reason cannot catch: a weekend spread answers
+        # `risk-blocked` too, and would otherwise have passed.
+        verdict = acc.judge_risk_control_rejection(
+            self.answer(), self.blocked("spread-too-wide"), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=1)
+        assert not verdict.ok
+        assert verdict.blocker == "control-spread-too-wide"
+
+    def test_a_record_with_no_control_at_all_fails(self):
+        verdict = acc.judge_risk_control_rejection(
+            self.answer(), self.blocked(None), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=1)
+        assert not verdict.ok
+
+    def test_an_unrelated_wire_reason_fails_before_the_record_is_read(self):
+        verdict = acc.judge_risk_control_rejection(
+            self.answer("stale-quote"), self.blocked(), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=1)
+        assert not verdict.ok
+        assert verdict.blocker == "stale-quote"
+
+    def test_an_acceptance_fails(self):
+        verdict = acc.judge_risk_control_rejection(
+            accepted(), self.blocked(), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=3)
+        assert not verdict.ok
+
+    def test_a_position_created_during_the_refusal_fails(self):
+        verdict = acc.judge_risk_control_rejection(
+            self.answer(), self.blocked(), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=2)
+        assert not verdict.ok
+
+    def test_a_record_for_another_proposal_fails(self):
+        verdict = acc.judge_risk_control_rejection(
+            self.answer(), self.blocked(pid="someone-else"), proposal_id=PID,
+            expected_control="max-open-positions",
+            positions_before=1, positions_after=1)
+        assert not verdict.ok
+        assert verdict.blocker == "record-is-for-another-proposal"
+
+    def test_the_record_judge_can_assert_the_control_too(self):
+        assert acc.judge_record(self.blocked(), proposal_id=PID, expected_kind="rejected",
+                                expected_reason="risk-blocked",
+                                expected_control="max-open-positions").ok
+        assert not acc.judge_record(self.blocked("exposure-cap"), proposal_id=PID,
+                                    expected_kind="rejected",
+                                    expected_reason="risk-blocked",
+                                    expected_control="max-open-positions").ok
+
+
+class TestJudgingTheBookDuringAnOutage:
+    def book(self, ids: list[str], closed: list[str] | None = None,
+             heartbeat: int = 1_000_000) -> dict:
+        return {
+            "positions": [{"id": i} for i in ids],
+            "closedTrades": [{"id": i} for i in (closed or [])],
+            "journal": [],
+            "lastHeartbeat": heartbeat,
+            "botState": "Running",
+            "engine": {"bound": True, "lastSeenAt": 1, "last": None, "degraded": None},
+        }
+
+    def test_a_book_that_kept_ticking_passes(self):
+        before = self.book(["p1", "p2"])
+        after = self.book(["p1", "p2"], heartbeat=1_002_500)
+        verdict = acc.judge_positions_managed(before, after)
+        assert verdict.ok
+        assert "2 position(s) still managed" in verdict.detail
+
+    def test_a_position_closing_normally_is_management_not_loss(self):
+        before = self.book(["p1", "p2"])
+        after = self.book(["p1"], closed=["p2"], heartbeat=1_002_500)
+        assert acc.judge_positions_managed(before, after).ok
+
+    def test_a_new_position_during_the_outage_fails(self):
+        before = self.book(["p1"])
+        after = self.book(["p1", "p2"], heartbeat=1_002_500)
+        verdict = acc.judge_positions_managed(before, after)
+        assert not verdict.ok
+        assert "1 position(s) opened" in verdict.detail
+
+    def test_a_position_that_vanished_fails(self):
+        before = self.book(["p1", "p2"])
+        after = self.book(["p1"], heartbeat=1_002_500)
+        verdict = acc.judge_positions_managed(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "positions-stranded"
+
+    def test_a_frozen_desk_fails_before_anything_else_is_judged(self):
+        before = self.book(["p1"])
+        after = self.book(["p1"])
+        assert not acc.judge_positions_managed(before, after).ok
+
+    def test_an_unreadable_snapshot_is_a_blocker(self):
+        assert acc.judge_positions_managed(None, self.book(["p1"])).blocker == "no-snapshot"
+
+
+class TestThePositionCeilingPrecondition:
+    def desk_at(self, held: int, ceiling: int) -> dict:
+        snap = snapshot(positions=held)
+        snap["defaults"] = {"maxOpenPositions": ceiling}
+        return snap
+
+    def test_a_full_book_binds(self):
+        assert acc.at_position_ceiling(self.desk_at(2, 2)).ok
+
+    def test_more_than_the_ceiling_still_binds(self):
+        assert acc.at_position_ceiling(self.desk_at(3, 2)).ok
+
+    def test_room_to_spare_is_a_blocker_not_a_pass(self):
+        verdict = acc.at_position_ceiling(self.desk_at(1, 4))
+        assert not verdict.ok
+        assert verdict.blocker == "ceiling-not-reached"
+
+    def test_no_ceiling_configured_is_a_blocker(self):
+        assert acc.at_position_ceiling(self.desk_at(3, 0)).blocker == "no-position-ceiling-set"
+
+    @pytest.mark.parametrize("defaults", [None, {}, {"maxOpenPositions": "two"},
+                                          {"maxOpenPositions": True}])
+    def test_an_unreadable_ceiling_is_a_blocker(self, defaults):
+        snap = snapshot(positions=1)
+        if defaults is not None:
+            snap["defaults"] = defaults
+        assert acc.at_position_ceiling(snap).blocker == "no-position-ceiling"
+
+    def test_the_pair_is_reported_for_the_log(self):
+        assert acc.position_ceiling(self.desk_at(2, 5)) == (2, 5)
