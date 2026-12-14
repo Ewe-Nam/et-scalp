@@ -97,6 +97,12 @@ Two D checks are run, chosen for what they can prove:
 | D1 take-profit on the wrong side of a limit entry | `invalid-take-profit` | No — a limit entry resolves from the proposal's own price |
 | D2 stop on the wrong side of the price the **desk** resolved | `stop-on-wrong-side` | Yes — only a market order can diverge from the edge's view, and that needs a live quote |
 
+> **Superseded in part by Master 03.3.** Both of these are proposal
+> *validation* tests, not evidence that a risk limit refused an entry. A third
+> check, D3, now targets `max-open-positions` and asserts the control named on
+> the desk's own stored record, which is what makes `risk-blocked` usable as
+> an assertion at all.
+
 **A finding worth recording:** `risk-blocked` would have been the obvious
 reason to expect, and it is unusable as an assertion. The desk returns it both
 for an exposure cap and for a spread wider than the strategy allows
@@ -134,6 +140,13 @@ harness states this rather than quietly redefining G around it. G4 will fail if
 a position opens. **No code was changed to close the gap** — that is a
 behaviour change, outside a test-quality correction, and it needs its own
 decision.
+
+> **Closed in Master 03.3 (2026-12-14).** The gap was accepted as real and
+> fixed: `admitProposal` now refuses a proposal from an engine it has not
+> heard from inside the connected window, with its own reason
+> `engine-not-connected`, failing closed on unreadable state. G4 is no longer
+> an observation — it asserts the refusal. See
+> [`MASTER-03.3-CONNECTIVITY-AND-RISK-ENFORCEMENT-REPORT.md`](MASTER-03.3-CONNECTIVITY-AND-RISK-ENFORCEMENT-REPORT.md).
 
 ### 2.4 The operator session, and why the bound tests now demand one
 
@@ -195,7 +208,7 @@ rests on them.
 | Deployed Tests D1 / D2 | **NOT RUN** — same (D2 additionally needs an open market) |
 | Deployed Test G | **NOT RUN** — same |
 | Cloudflare dashboard preview confirmation | **PENDING MANUAL CONFIRMATION** |
-| G4's missing connectivity gate | **Open finding** — recorded, not fixed |
+| G4's missing connectivity gate | **Closed** in Master 03.3 (`engine-not-connected`) |
 
 To run them once a session exists:
 

@@ -399,6 +399,54 @@ the edge check can only ever test a proposal against itself.
 `expiry-too-distant`, `too-many-take-profits` — all 400, with the offending
 field named. The detail never echoes the submitted value.
 
+Past the edge, the desk decides, and its refusals are 422 with a `reason` from
+its own list: `desk-not-bound`, `engine-not-connected`, `wrong-desk`,
+`expired`, `bot-not-running`, `no-strategy`, `symbol-not-in-strategy`,
+`no-eligible-account`, `account-not-connected`, `no-quote`, `stale-quote`,
+`untradeable-quote`, `stop-on-wrong-side`, `invalid-take-profit`,
+`risk-blocked`, `limit-halt`. A repeated id is `duplicate` (200, replaying the
+original decision) or `idempotency-conflict` (422).
+
+`risk-blocked` is a family, not a limit: the desk answers it for the position
+ceiling, open-setup and frequency limits, an exposure cap and a spread cap
+alike. **Which** limit fired is recorded on the desk's own stored record, as
+`outcome.control`, and is deliberately not returned on the wire. An operator
+may know which of their limits bound; an engine has no use for it, and telling
+it would describe the desk's contents to the least trusted component in the
+system. Added in Master 03.3 so that an acceptance test can assert the control
+it aimed at rather than the family it belongs to.
+
+### Connectivity — `engine-not-connected`
+
+**Added in Master 03.3.** A bound desk refuses a proposal unless it has
+recorded an authenticated check-in from its engine inside the connected window
+(120 s — the same thresholds as the table in §5, from the same function).
+
+Three things make this a gate rather than a hint:
+
+- It is checked **inside the Durable Object**, in `admitProposal`, which is
+  the only code path that can open a position. Not in the route: a route check
+  holds until somebody adds a second caller.
+- It reads only `lastSeenAt`, which the desk writes when an authenticated
+  *poll* arrives and at no other time. **A proposal is not evidence that its
+  sender is connected.** Nothing in the request body — a timestamp, a claimed
+  state, an extra field — is consulted, and deciding a proposal never updates
+  the heartbeat it was judged against.
+- It **fails closed**. Absent, null, `NaN`, infinite, a string left by a bad
+  migration, or a value more than one window in the future: all of them are
+  "not connected". A desk that cannot tell when it last heard from its engine
+  has not heard from it.
+
+Admission resumes only after the desk itself records a fresh check-in. The
+refusal is journalled once per outage rather than once per proposal, while
+every individual decision is still recorded in full on the ledger and in
+`engine.last`.
+
+**This does not stop the desk.** The tick that marks, trails and closes open
+positions does not go through admission, and an engine going quiet must never
+strand an open book. Existing positions keep their normal paper lifecycle
+throughout; what stops is the opening of new ones.
+
 ### Authorization — who may reach which desk
 
 **Added in Master 03.1, and it is the half Master 03 was missing.**

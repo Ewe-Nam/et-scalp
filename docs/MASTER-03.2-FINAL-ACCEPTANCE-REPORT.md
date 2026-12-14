@@ -393,6 +393,13 @@ local run**, and remain unverified in production.
 3. Run `engine/scripts/verify_deployed.py --desk <test desk id> --bound
    --session-file <cookie file>`, and `--g` for Test G.
 
+> **Updated 2026-12-14 (Master 03.3).** The deployment under test has moved on
+> to version `92fc89fe-7d10-44b7-b33e-ae45c92ae311`, which adds a server-side
+> engine-connectivity gate on proposal admission and a named risk control on
+> the desk's stored record. A, D and G are unchanged in status — still NOT RUN,
+> same blocker. See
+> [`MASTER-03.3-CONNECTIVITY-AND-RISK-ENFORCEMENT-REPORT.md`](MASTER-03.3-CONNECTIVITY-AND-RISK-ENFORCEMENT-REPORT.md).
+>
 > **Updated 2026-12-14.** The harness these steps run was corrected in Master
 > 03.2.1: the A2 assertion compared a response with itself and could not fail,
 > Test D accepted any 400 or 422, and Test G did not exist. See
