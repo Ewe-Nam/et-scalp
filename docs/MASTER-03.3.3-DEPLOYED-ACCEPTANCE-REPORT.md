@@ -263,11 +263,15 @@ first 24 characters of the 81-character cookie were printed to the session
 transcript. The remaining 57 were not, so the value is not reconstructable
 from it, but the session should be signed out rather than left to expire at
 19:32Z. No password, token or secret appears in this repository.
+*(Master 03.3.4 records the supported revocation for that session.)*
 
 Outstanding across phases, unchanged by this one:
 
 - **W4 — rotate the operator password burned into a terminal scrollback in an
   earlier session.** Still outstanding, still the highest-priority item.
+  *(Master 03.3.4, 2026-12-14: the account is identified and the procedure
+  established — see `MASTER-03.3.4-W4-CREDENTIAL-ROTATION-READINESS.md`. The
+  rotation itself remains the operator's to perform.)*
 - W1 per-email sign-in rate limit; W3 security headers.
 - The Cloudflare dashboard preview confirmation.
 - The loss-limit decision (audit 10.4) and Exness phase B's four open
