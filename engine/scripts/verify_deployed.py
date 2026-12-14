@@ -182,6 +182,12 @@ def main() -> int:
     ap.add_argument("--pace", type=int, default=65,
                     help="Seconds to wait after A's fills so the desk's "
                          "per-minute order limit does not refuse D. 0 to skip.")
+    ap.add_argument("--g-tp", dest="g_tp", type=float, default=0.40,
+                    help="How far above the mark to put the take-profit on the "
+                         "position opened for G3, in price units. Small enough "
+                         "that the desk's own marking should reach it inside the "
+                         "outage window; 0 opens no such position and leaves G3 "
+                         "to whatever the book already holds.")
     ap.add_argument("--g-wait", dest="g_wait", type=int, default=260,
                     help="Seconds of silence before G reads the desk. Default 260.")
     args = ap.parse_args()
@@ -573,6 +579,46 @@ def main() -> int:
         acc.judge_connectivity(snap_live, now_ms=int(time.time() * 1000), expected="connected"),
         status)
 
+    # Master 03.4. G3 needs a position that can actually reach a close while
+    # the engine is away, and the book will not supply one: the entries the
+    # main phase opens carry a take-profit 1.5% out, which gold does not
+    # travel in four minutes. So one position is opened here on purpose with
+    # its target a few tenths above the mark.
+    #
+    # Nothing about it is special pleading. It is an ordinary proposal through
+    # the ordinary route, admitted by the ordinary gates; the only thing
+    # chosen is where its take-profit sits, which is the proposing engine's to
+    # choose. The desk closes it, or does not, entirely on its own.
+    watch: list = []
+    if args.g_tp > 0:
+        ready = acc.will_take_an_entry(snap_live, now_ms=int(time.time() * 1000))
+        mid_now = acc.live_mid(snap_live)
+        if not ready.ok or mid_now is None:
+            why = ready.detail if not ready.ok else "the desk's feed is not live"
+            print(f"NOT RUN  G3a-G3d a position that closes during the outage\n"
+                  f"         {why}")
+            skipped.append("G3a-G3d: no position could be opened to close")
+        else:
+            pid_c = f"verify-{run}-outage-close"
+            before_open = acc.open_tickets(snap_live)
+            held_c = acc.count_positions(snap_live) or 0
+            status, body = post(args.base, token, "/api/engine/proposal",
+                                {"proposal": proposal(desk_id, pid_c,
+                                                      entryType="market",
+                                                      stopLoss=mid_now * 0.99,
+                                                      takeProfits=[mid_now + args.g_tp])})
+            snap_live = desk(args.base, cookie) or snap_live
+            held_c_after = acc.count_positions(snap_live)
+            say("G0 a position is opened for the outage to close",
+                acc.judge_acceptance(acc.read_answer(status, body), proposal_id=pid_c,
+                                     positions_before=held_c,
+                                     positions_after=held_c_after
+                                     if held_c_after is not None else held_c),
+                status)
+            watch = sorted(acc.open_tickets(snap_live) - before_open, key=str)
+            print(f"         target {mid_now + args.g_tp:.2f}, mark {mid_now:.2f}; "
+                  f"watching ticket(s) {', '.join(str(t) for t in watch) or 'none'}")
+
     held_before = acc.count_positions(snap_live) or 0
     # The journal as it stood when the episode began. Without it, "logged
     # once" is counted across the desk's whole history, and a test desk that
@@ -587,6 +633,28 @@ def main() -> int:
                           journal_before=journal_before), 0)
     say("G3 the desk kept managing the book it already held",
         acc.judge_positions_managed(snap_live, snap_gone), 0)
+
+    # Master 03.4: the half of G3 that Master 03.3.3 could not show. Holding a
+    # book through an outage was proved then; closing one through it was not,
+    # because nothing closed in the window.
+    closed_through = acc.judge_closed_through_lifecycle(snap_live, snap_gone)
+    say("G3a a held position reached its close with the engine absent",
+        closed_through, 0)
+    if closed_through.ok:
+        shut = sorted(acc.open_tickets(snap_live) - acc.open_tickets(snap_gone), key=str)
+        say("G3b the closed trade is in history under its own ticket",
+            acc.judge_closure_history(snap_gone, shut), 0)
+        say("G3c the journal records the closure once",
+            acc.judge_closure_journalled(snap_gone, journal_before, shut), 0)
+        say("G3d nothing was duplicated by the outage",
+            acc.judge_no_duplicate_book(snap_live, snap_gone), 0)
+    else:
+        # Not a failure of the desk. The market did not travel far enough
+        # inside the window, so the evidence simply is not there, and saying
+        # so is the whole point of reporting a blocker rather than a pass.
+        print("NOT RUN  G3b-G3d the closure could not be inspected\n"
+              f"         {closed_through.detail}")
+        skipped.append("G3b-G3d: nothing closed inside the outage window")
 
     # Master 03.3. Before it, this was an observation: the desk had no
     # connectivity gate on admission, so a proposal arriving during an outage

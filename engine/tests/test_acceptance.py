@@ -1368,3 +1368,168 @@ class TestNamingTheControlThatActuallyFired:
             self.answer(), proposal_id=PID, expected_reason="invalid-take-profit",
             positions_before=0, positions_after=0, snapshot=self.blocked(None))
         assert "a different control fired: risk-blocked," in verdict.detail
+
+
+class TestAPositionClosingWhileTheEngineIsAway:
+    """
+    The half of G3 that Master 03.3.3 could not demonstrate.
+
+    That phase proved a bound desk keeps *holding* its book through an outage.
+    It never proved a position can still reach its close, land in history under
+    the right ticket, and be journalled once -- because nothing closed inside
+    the window, and the ticket matching went to production carried by unit
+    tests alone. These are those tests, plus the ones for what the harness now
+    asks of the deployed desk.
+    """
+
+    def book(self, open_tickets, closed=(), journal=()):
+        return {
+            "positions": [{"id": f"pos-{t}", "ticket": t} for t in open_tickets],
+            "closedTrades": [
+                {
+                    "id": f"trade-{t}-fresh",
+                    "ticket": t,
+                    "exitPrice": 3703.9,
+                    "closedAt": "2026-12-14T16:40:00.000Z",
+                    "pnl": 4.2,
+                    "exitReason": "take-profit",
+                }
+                for t in closed
+            ],
+            "journal": list(journal),
+        }
+
+    def closure(self, ticket, jid=None, kind="order.closed"):
+        return {
+            "id": jid or f"j-{ticket}",
+            "type": kind,
+            "message": f"Simulated position {ticket} on XAUUSD closed by take profit",
+        }
+
+    # -- did anything close at all ------------------------------------------
+
+    def test_a_position_that_closed_during_the_window_is_recognised(self):
+        before = self.book([11, 12])
+        after = self.book([12], closed=[11], journal=[self.closure(11)])
+        assert acc.judge_closed_through_lifecycle(before, after).ok
+
+    def test_nothing_closing_is_a_blocker_and_not_a_failure(self):
+        # The market not travelling far enough is not a defect in the desk.
+        # Reporting it as one would be the harness lying in the other
+        # direction from a false pass.
+        before = self.book([11, 12])
+        verdict = acc.judge_closed_through_lifecycle(before, self.book([11, 12]))
+        assert not verdict.ok
+        assert verdict.blocker == "no-close-in-window"
+
+    def test_a_position_that_vanished_without_a_trade_is_not_a_close(self):
+        # This is the shape of a genuine bug: the book lost a position and
+        # history has nothing to account for it.
+        before = self.book([11, 12])
+        verdict = acc.judge_closed_through_lifecycle(before, self.book([12]))
+        assert not verdict.ok
+        assert verdict.blocker == "position-vanished"
+
+    def test_an_empty_book_cannot_demonstrate_anything(self):
+        verdict = acc.judge_closed_through_lifecycle(self.book([]), self.book([]))
+        assert not verdict.ok
+        assert verdict.blocker == "no-position-to-close"
+
+    # -- history -------------------------------------------------------------
+
+    def test_history_is_joined_to_the_book_by_ticket_not_by_id(self):
+        # closedTrade() in src/lib/sim/engine.ts is handed a fresh nextId(),
+        # so the closed trade's id is not the position's. The ticket is the
+        # only thing that survives the close, and the only thing to match on.
+        after = self.book([], closed=[11])
+        assert after["closedTrades"][0]["id"] != after["closedTrades"][0]["ticket"]
+        assert acc.judge_closure_history(after, [11]).ok
+
+    def test_a_ticket_closed_twice_in_history_is_refused(self):
+        after = self.book([], closed=[11])
+        after["closedTrades"].append(dict(after["closedTrades"][0], id="trade-11-again"))
+        verdict = acc.judge_closure_history(after, [11])
+        assert not verdict.ok
+        assert verdict.blocker == "duplicate-trade"
+
+    def test_a_closed_trade_missing_its_outcome_is_refused(self):
+        after = self.book([], closed=[11])
+        after["closedTrades"][0]["pnl"] = None
+        verdict = acc.judge_closure_history(after, [11])
+        assert not verdict.ok
+        assert verdict.blocker == "incomplete-trade"
+
+    def test_a_close_with_no_history_row_is_refused(self):
+        verdict = acc.judge_closure_history(self.book([]), [11])
+        assert not verdict.ok
+        assert verdict.blocker == "missing-trade"
+
+    # -- the journal ---------------------------------------------------------
+
+    def test_a_closure_is_journalled_once(self):
+        after = self.book([], closed=[11], journal=[self.closure(11)])
+        assert acc.judge_closure_journalled(after, [], [11]).ok
+
+    def test_each_kind_the_desk_writes_on_a_close_is_recognised(self):
+        for kind in acc.CLOSE_EVENT_TYPES:
+            after = self.book([], closed=[11], journal=[self.closure(11, kind=kind)])
+            assert acc.judge_closure_journalled(after, [], [11]).ok, kind
+
+    def test_a_closure_journalled_twice_is_refused(self):
+        after = self.book([], closed=[11],
+                          journal=[self.closure(11, "j-a"), self.closure(11, "j-b")])
+        verdict = acc.judge_closure_journalled(after, [], [11])
+        assert not verdict.ok
+        assert verdict.blocker == "duplicate-closure-event"
+
+    def test_a_close_the_operator_was_never_told_about_is_refused(self):
+        after = self.book([], closed=[11], journal=[])
+        verdict = acc.judge_closure_journalled(after, [], [11])
+        assert not verdict.ok
+        assert verdict.blocker == "closure-not-journalled"
+
+    def test_earlier_closures_in_the_journal_are_not_counted(self):
+        # The defect Master 03.3.3 corrected in the absence judgement, in the
+        # place it would next have appeared. A desk that has traded all day
+        # carries closure entries for this very ticket from earlier episodes.
+        old = self.closure(11, "j-old")
+        after = self.book([], closed=[11], journal=[old, self.closure(11, "j-new")])
+        assert acc.judge_closure_journalled(after, [old], [11]).ok
+
+    def test_another_ticket_closing_does_not_stand_in_for_this_one(self):
+        after = self.book([], closed=[11], journal=[self.closure(99)])
+        verdict = acc.judge_closure_journalled(after, [], [11])
+        assert not verdict.ok
+        assert verdict.blocker == "closure-not-journalled"
+
+    # -- duplication ---------------------------------------------------------
+
+    def test_a_clean_outage_duplicates_nothing(self):
+        before = self.book([11, 12])
+        after = self.book([12], closed=[11], journal=[self.closure(11)])
+        assert acc.judge_no_duplicate_book(before, after).ok
+
+    def test_a_ticket_open_twice_is_refused(self):
+        before = self.book([11])
+        after = self.book([11, 11])
+        verdict = acc.judge_no_duplicate_book(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "duplicate-position"
+
+    def test_a_ticket_both_open_and_closed_is_refused(self):
+        # A retry or a restarted Durable Object closing a position it had
+        # already closed would look exactly like this.
+        before = self.book([11])
+        after = self.book([11], closed=[11], journal=[self.closure(11)])
+        verdict = acc.judge_no_duplicate_book(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "open-and-closed"
+
+    def test_a_position_opened_during_the_outage_is_refused(self):
+        # The desk must reject new entries with the engine absent. A book that
+        # grew during the window is that rule failing, whatever else held.
+        before = self.book([11])
+        after = self.book([11, 12])
+        verdict = acc.judge_no_duplicate_book(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "position-opened"

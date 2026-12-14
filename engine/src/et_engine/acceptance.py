@@ -29,7 +29,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 # Mirrors ENGINE_STALE_SECONDS in src/lib/engine/types.ts. Beyond it a poll is
 # stale; beyond twice it the engine is absent.
@@ -1410,3 +1410,184 @@ def will_take_an_entry(snapshot: Any, *, now_ms: int) -> Verdict:
             )
 
     return _ok("no concurrency or frequency limit would refuse an entry first")
+
+
+# --------------------------------------------------------------------------
+# Master 03.4 — a position reaching its close while the engine is absent.
+#
+# Master 03.3.3 proved the desk keeps *holding* a book through an outage. It
+# never proved the other half: that a position can still reach its close, be
+# written to history under the right ticket, and be journalled once. That half
+# was not provable then because nothing closed during the window, and the
+# judgement that matches closed trades by ticket went to production carried by
+# a unit test alone.
+#
+# These judge the real thing. None of them manufactures a close: the desk's own
+# lifecycle has to do it, and if it does not, they say so instead.
+# --------------------------------------------------------------------------
+
+#: The journal entries `src/lib/sim/engine.ts` writes when a position closes.
+CLOSE_EVENT_TYPES = ("stop.loss-hit", "order.partial-tp", "order.closed")
+
+
+def _rows(snapshot: Any, key: str) -> list[Mapping]:
+    rows = snapshot.get(key) if isinstance(snapshot, Mapping) else None
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        return []
+    return [r for r in rows if isinstance(r, Mapping)]
+
+
+def open_tickets(snapshot: Any) -> set:
+    """The tickets the desk is holding open."""
+    return {r.get("ticket") for r in _rows(snapshot, "positions") if r.get("ticket") is not None}
+
+
+def closed_rows_for(snapshot: Any, ticket: Any) -> list[Mapping]:
+    """Every closed-trade row carrying `ticket`."""
+    return [r for r in _rows(snapshot, "closedTrades") if r.get("ticket") == ticket]
+
+
+def judge_closed_through_lifecycle(before: Any, after: Any) -> Verdict:
+    """
+    Did a position the desk held before the outage reach its close during it?
+
+    This is the precondition for everything after it, and the one thing the
+    harness cannot arrange. A proposal can ask for a take-profit a few tenths
+    away from the mark, but whether the market travels that far inside the
+    window is the market's business. When it does not, this reports a blocker
+    rather than a failure: nothing is broken, the evidence simply is not there.
+    """
+    was_open = open_tickets(before)
+    if not was_open:
+        return _no("the desk held no position when the outage began",
+                   blocker="no-position-to-close")
+
+    still_open = open_tickets(after)
+    closed_now = {t for t in was_open - still_open if closed_rows_for(after, t)}
+
+    if not closed_now:
+        vanished = was_open - still_open
+        if vanished:
+            return _no(
+                f"{len(vanished)} position(s) left the book with no closed trade to show "
+                f"for them", blocker="position-vanished")
+        return _no(
+            f"nothing closed in the window: all {len(was_open)} position(s) are still open, "
+            f"so the close path was not exercised", blocker="no-close-in-window")
+
+    return _ok(f"{len(closed_now)} position(s) reached a close while the engine was absent "
+                f"(ticket{'s' if len(closed_now) > 1 else ''} "
+                f"{', '.join(str(t) for t in sorted(closed_now, key=str))})")
+
+
+def judge_closure_history(after: Any, tickets: Iterable) -> Verdict:
+    """
+    Each closed position appears in history exactly once, under its own ticket.
+
+    The ticket is the whole point. `closedTrade()` gives a closing position a
+    fresh `id`, so history and the book can only be joined on the ticket the
+    position carried. A second row under one ticket would be a double close.
+    """
+    wanted = list(tickets)
+    if not wanted:
+        return _no("no ticket to look for", blocker="no-close-in-window")
+
+    for ticket in wanted:
+        rows = closed_rows_for(after, ticket)
+        if not rows:
+            return _no(f"ticket {ticket} closed but is not in history", blocker="missing-trade")
+        if len(rows) > 1:
+            return _no(f"ticket {ticket} appears {len(rows)} times in history",
+                       blocker="duplicate-trade")
+        row = rows[0]
+        missing = [f for f in ("exitPrice", "closedAt", "pnl", "exitReason") if row.get(f) is None]
+        if missing:
+            return _no(f"ticket {ticket} is in history without {', '.join(missing)}",
+                       blocker="incomplete-trade")
+        if row.get("id") == ticket:
+            return _no(f"ticket {ticket} was written with its ticket as its id",
+                       blocker="id-is-ticket")
+
+    return _ok(f"{len(wanted)} closed trade(s) in history, one row each, "
+                f"joined to the book by ticket")
+
+
+def closure_events(journal: Any, tickets: Iterable) -> list[Mapping]:
+    """Journal entries that record one of `tickets` closing."""
+    wanted = {str(t) for t in tickets}
+    found = []
+    for entry in _rows({"journal": journal}, "journal"):
+        if entry.get("type") not in CLOSE_EVENT_TYPES:
+            continue
+        text = " ".join(
+            str(entry.get(field, "")) for field in ("message", "detail", "summary"))
+        if any(t in text for t in wanted):
+            found.append(entry)
+    return found
+
+
+def judge_closure_journalled(snapshot: Any, journal_before: Any, tickets: Iterable) -> Verdict:
+    """
+    The operator's journal records each closure once, and only once.
+
+    Counted within the episode. A desk that has traded all day has closure
+    entries for other tickets and earlier outages; neither is evidence about
+    this one, and counting them was the defect Master 03.3.3 corrected in the
+    absence judgement.
+    """
+    wanted = list(tickets)
+    if not wanted:
+        return _no("no ticket to look for", blocker="no-close-in-window")
+
+    already = journal_ids(journal_before)
+    events = [e for e in closure_events(snapshot.get("journal"), wanted)
+              if e.get("id") not in already]
+
+    for ticket in wanted:
+        mine = [e for e in events
+                if str(ticket) in " ".join(
+                    str(e.get(f, "")) for f in ("message", "detail", "summary"))]
+        if not mine:
+            return _no(f"ticket {ticket} closed without a journal entry",
+                       blocker="closure-not-journalled")
+        if len(mine) > 1:
+            return _no(f"ticket {ticket} was journalled as closing {len(mine)} times",
+                       blocker="duplicate-closure-event")
+
+    kinds = sorted({str(e.get("type")) for e in events})
+    return _ok(f"{len(events)} closure entr{'y' if len(events) == 1 else 'ies'} "
+                f"({', '.join(kinds)}), one per ticket")
+
+
+def judge_no_duplicate_book(before: Any, after: Any) -> Verdict:
+    """
+    Nothing was duplicated by the outage: not a position, not a trade.
+
+    An outage is exactly the situation that produces doubles — a retry, an
+    alarm that fires twice, a Durable Object restarted mid-step. The book
+    should come out of it with every ticket appearing once in one place.
+    """
+    open_now = [r.get("ticket") for r in _rows(after, "positions")]
+    dup_open = {t for t in open_now if open_now.count(t) > 1}
+    if dup_open:
+        return _no(f"ticket(s) {sorted(dup_open, key=str)} are open more than once",
+                   blocker="duplicate-position")
+
+    closed_now = [r.get("ticket") for r in _rows(after, "closedTrades")]
+    dup_closed = {t for t in closed_now if closed_now.count(t) > 1}
+    if dup_closed:
+        return _no(f"ticket(s) {sorted(dup_closed, key=str)} are closed more than once",
+                   blocker="duplicate-trade")
+
+    both = set(open_now) & set(closed_now)
+    if both:
+        return _no(f"ticket(s) {sorted(both, key=str)} are open and closed at once",
+                   blocker="open-and-closed")
+
+    gained = len(open_tickets(after) - open_tickets(before))
+    if gained:
+        return _no(f"{gained} position(s) opened while the engine was absent",
+                   blocker="position-opened")
+
+    return _ok(f"no ticket duplicated: {len(open_now)} open, {len(closed_now)} closed, "
+                f"none in both")
