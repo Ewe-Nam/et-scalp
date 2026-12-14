@@ -11,6 +11,25 @@ build is this source tree; only documentation changed after the deploy
 Four findings from the Master 03.3 review, closed. No architecture was
 redesigned and no feature was added.
 
+> **Corrected 2026-12-14 (Master 03.3.2).** One defect in the harness added
+> here, found in review of this phase:
+>
+> **D3's retry was not a retry.** It called the proposal builder a second
+> time with the same id, and that builder stamps `createdAt` and `expiresAt`
+> from the clock. The desk fingerprints the whole proposal rather than its
+> id, so the second request was a *different* proposal wearing the same name.
+> Deployed, it would have been answered `idempotency-conflict` — correct
+> production behaviour, and the wrong question for the test to have asked, so
+> D3c would have failed rather than passed falsely. The payload is now built
+> once and resent unchanged, and the harness asserts that identity itself
+> before sending. 21 regression tests cover it, including one per field that
+> must not change.
+>
+> **D3 was NOT RUN deployed before the correction and is NOT RUN after it**,
+> for the same unrelated reason: the test desk is unbound. Nothing in the
+> deployed evidence below changes. See
+> [`MASTER-03.3.2-D3-REPLAY-CORRECTION-REPORT.md`](MASTER-03.3.2-D3-REPLAY-CORRECTION-REPORT.md).
+
 ---
 
 ## 1. Task A — concurrency between a check-in and a proposal
@@ -361,4 +380,9 @@ retained. **Master 04 has not been started.**
 
 Four commits on `feature/python-engine-foundation`: `5bcc3be` the critical
 section, `3da5ac9` the heartbeat classification and the journalled control,
-`6f7e0db` the harness, `44df9c0` these documents. `main` remains at `9c10f72`.
+`6f7e0db` the harness, `acd361a` these documents. `main` remains at `9c10f72`.
+
+> **Corrected 2026-12-14 (Master 03.3.2).** This line previously named
+> `44df9c0` as the documentation commit. That was the hash before the commit
+> was amended to carry these very hashes, and `acd361a` is the one that
+> exists. Nothing else in this report is changed by that correction.
