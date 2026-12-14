@@ -1060,3 +1060,158 @@ class TestReplayingTheOriginalRequest:
         )
         assert not verdict.ok
         assert "idempotency-conflict" in verdict.detail
+
+
+# ------------------------------------------- reading the desk's own conditions
+
+
+def live_feed(mid: float = 3702.94, status: str = "live", **over) -> dict:
+    numeric = isinstance(mid, (int, float)) and not isinstance(mid, bool)
+    quote = {"symbol": "XAUUSD",
+             "bid": mid - 0.26 if numeric else mid,
+             "ask": mid + 0.26 if numeric else mid,
+             "mid": mid, "spread": 0.52, "tradeable": True}
+    quote.update(over)
+    return {"status": status, "quotes": {"XAUUSD": quote}}
+
+
+class TestWhetherTheDeskIsBound:
+    def test_a_bound_desk_reads_as_bound(self):
+        assert acc.desk_bound(snapshot()) is True
+
+    def test_an_unbound_desk_reads_as_unbound(self):
+        snap = snapshot()
+        snap["engine"] = {**snap["engine"], "bound": False}
+        assert acc.desk_bound(snap) is False
+
+    @pytest.mark.parametrize("snap", [None, 7, "desk", [], {}, {"engine": None},
+                                      {"engine": {}}, {"engine": {"bound": "yes"}}])
+    def test_anything_unreadable_is_not_guessed(self, snap):
+        assert acc.desk_bound(snap) is None
+
+
+class TestTheMidTheDeskIsMarkingAgainst:
+    def test_a_live_quote_is_read(self):
+        assert acc.live_mid(snapshot(feed=live_feed())) == 3702.94
+
+    def test_a_simulated_feed_is_not_a_live_mid(self):
+        assert acc.live_mid(snapshot(feed=live_feed(status="simulated"))) is None
+
+    def test_a_failed_feed_is_not_a_live_mid(self):
+        assert acc.live_mid(snapshot(feed=live_feed(status="failed"))) is None
+
+    def test_an_untradeable_quote_is_refused(self):
+        assert acc.live_mid(snapshot(feed=live_feed(tradeable=False))) is None
+
+    def test_a_symbol_the_feed_does_not_carry_is_none(self):
+        assert acc.live_mid(snapshot(feed=live_feed()), symbol="US30") is None
+
+    @pytest.mark.parametrize("mid", [None, "3702", True, float("nan"),
+                                     float("inf"), float("-inf"), 0, -1.0])
+    def test_a_mid_that_is_not_a_usable_price_is_refused(self, mid):
+        assert acc.live_mid(snapshot(feed=live_feed(mid=mid))) is None
+
+    @pytest.mark.parametrize("snap", [None, 7, {}, {"feed": None}, {"feed": {}},
+                                      {"feed": {"status": "live"}},
+                                      {"feed": {"status": "live", "quotes": 3}}])
+    def test_anything_unreadable_is_not_guessed(self, snap):
+        assert acc.live_mid(snap) is None
+
+
+class TestPlacingLevelsAroundTheMid:
+    def test_the_entry_is_the_mid(self):
+        assert acc.price_levels(3702.94)["entry"] == 3702.94
+
+    def test_the_stop_is_below_the_entry_and_the_target_above(self):
+        lv = acc.price_levels(3702.94)
+        assert lv["stop"] < lv["entry"] < lv["target"]
+
+    def test_the_wrong_side_target_is_below_the_entry(self):
+        lv = acc.price_levels(3702.94)
+        assert lv["wrong_side_target"] < lv["entry"]
+
+    def test_the_stop_is_far_enough_that_drift_will_not_reach_it(self):
+        lv = acc.price_levels(3702.94)
+        assert lv["entry"] - lv["stop"] > 30
+
+    def test_the_levels_scale_with_the_instrument(self):
+        cheap = acc.price_levels(1.0855)
+        assert cheap["stop"] < cheap["entry"] < cheap["target"]
+
+    @pytest.mark.parametrize("mid", [0, -1.0, float("nan"), float("inf")])
+    def test_an_unusable_mid_is_refused(self, mid):
+        with pytest.raises(ValueError):
+            acc.price_levels(mid)
+
+    @pytest.mark.parametrize("mid", [None, "3702", True])
+    def test_a_mid_that_is_not_a_number_is_refused(self, mid):
+        with pytest.raises(TypeError):
+            acc.price_levels(mid)
+
+
+class TestWhetherAnythingNewWasOpened:
+    def test_an_unchanged_book_opened_nothing(self):
+        ids = acc.position_ids(snapshot(positions=2))
+        assert acc.judge_opened_nothing_new(ids, ids).ok
+
+    def test_a_new_position_is_caught(self):
+        before = acc.position_ids(snapshot(positions=1))
+        after = acc.position_ids(snapshot(positions=3))
+        verdict = acc.judge_opened_nothing_new(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "position-opened"
+
+    def test_a_position_closing_underneath_is_not_a_failure(self):
+        before = acc.position_ids(snapshot(positions=3))
+        after = acc.position_ids(snapshot(positions=1))
+        verdict = acc.judge_opened_nothing_new(before, after)
+        assert verdict.ok
+        assert "2 closed" in verdict.detail
+
+    def test_one_closing_while_another_opens_is_still_caught(self):
+        before = frozenset({"pos-0", "pos-1"})
+        after = frozenset({"pos-1", "pos-9"})
+        assert not acc.judge_opened_nothing_new(before, after).ok
+
+    def test_ids_are_read_from_the_snapshot(self):
+        assert acc.position_ids(snapshot(positions=2)) == frozenset({"pos-0", "pos-1"})
+
+    @pytest.mark.parametrize("snap", [None, 7, {}, {"positions": None},
+                                      {"positions": "two"}, {"positions": [1]},
+                                      {"positions": [{"id": 3}]}])
+    def test_unreadable_positions_are_not_guessed(self, snap):
+        assert acc.position_ids(snap) is None
+
+    @pytest.mark.parametrize("before,after", [(None, frozenset()), (frozenset(), None),
+                                              (None, None), (set(), frozenset())])
+    def test_an_unreadable_book_blocks_rather_than_passes(self, before, after):
+        verdict = acc.judge_opened_nothing_new(before, after)
+        assert not verdict.ok
+        assert verdict.blocker == "positions-unreadable"
+
+
+class TestWhetherAnEntryHasRoom:
+    # The same desk builder the ceiling tests use, so the two
+    # judgements are proved inverse on identical inputs.
+    desk_at = TestThePositionCeilingPrecondition.desk_at
+
+    def test_an_empty_book_has_room(self):
+        assert acc.has_entry_room(self.desk_at(held=0, ceiling=6, per_setup=2)).ok
+
+    def test_a_book_one_setup_short_still_has_room(self):
+        assert acc.has_entry_room(self.desk_at(held=4, ceiling=6, per_setup=2)).ok
+
+    def test_a_full_book_has_none(self):
+        verdict = acc.has_entry_room(self.desk_at(held=6, ceiling=6, per_setup=2))
+        assert not verdict.ok
+        assert verdict.blocker == "max-open-positions"
+
+    def test_it_is_the_exact_inverse_of_the_ceiling_check(self):
+        for held in range(0, 9):
+            snap = self.desk_at(held=held, ceiling=6, per_setup=2)
+            assert acc.has_entry_room(snap).ok != acc.at_position_ceiling(snap).ok
+
+    def test_no_eligible_account_blocks_rather_than_passes(self):
+        verdict = acc.has_entry_room(snapshot())
+        assert not verdict.ok
+        assert verdict.blocker

@@ -1114,3 +1114,167 @@ def judge_identical_payload(first: Any, retry: Any) -> Verdict:
                 blocker=f"payload-differs-{field}",
             )
     return _ok(f"the retry resends all {len(first)} fields unchanged")
+
+
+# ---------------------------------------------------------------------------
+# Master 03.3.3: reading the desk's own conditions before asserting anything.
+#
+# The three corrections below all answer the same mistake. The harness used to
+# describe the desk instead of reading it: it assumed the desk was unbound, it
+# assumed gold traded near 4000, and it assumed its own fills were free. Each
+# assumption was true when it was written and silently false later, and a test
+# built on a stale assumption reports a product fault that is really its own.
+# ---------------------------------------------------------------------------
+
+
+def desk_bound(snapshot: Any) -> bool | None:
+    """Whether the desk is bound to an engine, or None if unreadable.
+
+    Binding decides which tests are even meaningful. `F` asserts that an
+    UNBOUND desk refuses a proposal with `desk-not-bound`; run against a bound
+    desk it fails while the desk is behaving perfectly, which is the worst
+    kind of test result -- a true statement about the wrong system.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    engine = snapshot.get("engine")
+    if not isinstance(engine, Mapping):
+        return None
+    bound = engine.get("bound")
+    return bound if isinstance(bound, bool) else None
+
+
+def live_mid(snapshot: Any, symbol: str = "XAUUSD") -> float | None:
+    """The mid the DESK is currently marking `symbol` against, or None.
+
+    Only a live feed counts. A simulated or failed feed gives a number the
+    desk is not pricing against, and a position opened away from the price the
+    desk marks is closed by its own stop within a tick -- which is exactly
+    what happened to Test A when the harness's hard-coded 4000 drifted 300
+    away from the market.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    feed = snapshot.get("feed")
+    if not isinstance(feed, Mapping) or feed.get("status") != "live":
+        return None
+    quotes = feed.get("quotes")
+    if not isinstance(quotes, Mapping):
+        return None
+    quote = quotes.get(symbol)
+    if not isinstance(quote, Mapping) or quote.get("tradeable") is False:
+        return None
+    mid = quote.get("mid")
+    if not isinstance(mid, (int, float)) or isinstance(mid, bool):
+        return None
+    mid = float(mid)
+    if mid != mid or mid in (float("inf"), float("-inf")) or mid <= 0:
+        return None
+    return mid
+
+
+def price_levels(mid: float) -> dict[str, float]:
+    """Entry, stop and targets for a long, placed around the live mid.
+
+    Proportional rather than absolute, so the distances stay sensible whatever
+    the instrument is quoting. The stop sits 1% away: far enough that ordinary
+    drift during a run cannot reach it, which is what makes the retry in A2 a
+    test of idempotency rather than a race against the market.
+
+    `wrong_side_target` is below the entry of a long, so it is invalid by
+    construction -- that is Test D1's whole subject.
+    """
+    if not isinstance(mid, (int, float)) or isinstance(mid, bool):
+        raise TypeError("mid must be a number")
+    mid = float(mid)
+    if mid != mid or mid in (float("inf"), float("-inf")) or mid <= 0:
+        raise ValueError("mid must be finite and positive")
+    return {
+        "entry": round(mid, 2),
+        "stop": round(mid * 0.99, 2),
+        "target": round(mid * 1.015, 2),
+        "wrong_side_target": round(mid * 0.995, 2),
+    }
+
+
+def position_ids(snapshot: Any) -> frozenset[str] | None:
+    """The ids of the positions the desk holds, or None if unreadable.
+
+    Counts cannot tell "nothing opened" from "one opened and one closed", and
+    a desk managing a live book does the second all the time. Identities can.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    positions = snapshot.get("positions")
+    if not isinstance(positions, Sequence) or isinstance(positions, (str, bytes)):
+        return None
+    ids: list[str] = []
+    for p in positions:
+        if not isinstance(p, Mapping):
+            return None
+        pid = p.get("id")
+        if not isinstance(pid, str):
+            return None
+        ids.append(pid)
+    return frozenset(ids)
+
+
+def judge_opened_nothing_new(before: Any, after: Any) -> Verdict:
+    """Nothing in `after` is a position that was not already in `before`.
+
+    Immune to a position closing underneath the check, which a count-based
+    assertion is not. A position that *disappears* is the desk managing its
+    book and is not this judgement's business.
+    """
+    if not isinstance(before, frozenset) or not isinstance(after, frozenset):
+        return _no("the desk's positions could not be read", blocker="positions-unreadable")
+    opened = sorted(after - before)
+    if opened:
+        return _no(
+            f"{len(opened)} position(s) appeared that were not held before: {opened[:3]}",
+            blocker="position-opened",
+        )
+    closed = len(before - after)
+    tail = f" ({closed} closed meanwhile, which is the desk managing its book)" if closed else ""
+    return _ok(f"no new position appeared{tail}")
+
+
+def has_entry_room(snapshot: Any) -> Verdict:
+    """Whether another entry would get PAST the position ceiling.
+
+    The exact inverse of `at_position_ceiling`, and needed for the same
+    reason that one is: `accountGate` reaches `max-open-positions` before it
+    reaches the stop-side and take-profit rules, so a full book turns D1 and
+    D2 away as `risk-blocked` before they ever reach the validation they
+    exist to test. That is a blocked test, not a passing one, and the harness
+    says so rather than letting a full desk read as a clean run.
+
+    Like the ceiling check, this is read and never arranged. Clearing the
+    book is the operator's action on their own test desk, taken deliberately
+    between phases, not something a test does to itself on the way past.
+    """
+    account, refusal = gate_account(snapshot)
+    if account is None:
+        return _no(
+            f"no account would take an entry: {refusal}",
+            blocker=refusal or "no-account",
+        )
+
+    read = position_ceiling(snapshot)
+    if read is None:
+        return _no(
+            "the desk's effective position ceiling could not be read",
+            blocker="no-position-ceiling",
+        )
+    held, per_setup, ceiling = read
+    if ceiling > 0 and held + per_setup > ceiling:
+        return _no(
+            f"{account.get('label') or account.get('id')} holds {held} of "
+            f"{ceiling} positions and opens {per_setup} per setup, so the "
+            f"ceiling refuses another entry before any other rule is reached",
+            blocker="max-open-positions",
+        )
+    return _ok(
+        f"holds {held} of {ceiling} positions and opens {per_setup} per setup, "
+        f"so an entry reaches the rules under test"
+    )

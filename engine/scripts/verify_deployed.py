@@ -27,6 +27,14 @@ The session is the test operator's, used through the ordinary sign-in it
 already has. Nothing here bypasses authentication, and the cookie is read from
 a file so it never reaches a command line, a log or this script's output.
 
+From Master 03.3.3 the script reads the desk's own conditions instead of
+describing them. It asks whether the desk is bound before running a test that
+only means something on an unbound one, it takes its price levels from the
+feed the desk is marking against rather than from constants typed when gold
+was near 4000, and it waits out the desk's per-minute order limit rather than
+meeting it in the middle of a test aimed at something else. Each of those was
+a stale assumption reporting a product fault that did not exist.
+
 Each judgement lives in `et_engine.acceptance`, which is pure and has its own
 unit tests. The A2 assertion this script carried until Master 03.2.1 compared
 a response with itself and could not fail; that is the reason for the split.
@@ -53,6 +61,7 @@ PROD = "https://et-scalp.stowentechnologies.workers.dev"
 passed: list[str] = []
 failed: list[str] = []
 blockers: list[str] = []
+skipped: list[str] = []
 
 
 def short(desk: str) -> str:
@@ -93,6 +102,17 @@ def say(label: str, verdict: acc.Verdict, status: int) -> None:
     prefix = "PASS" if verdict.ok else "FAIL"
     http = f"HTTP {status} " if status else ""
     print(f"{prefix}  {label}\n        {http}{verdict.detail}")
+
+
+def not_applicable(label: str, why: str) -> None:
+    """A test whose precondition this desk does not have.
+
+    Not a pass and not a failure. A test that asserts what an UNBOUND desk
+    answers has nothing to say about a bound one, and counting it either way
+    is a lie in one direction or the other.
+    """
+    skipped.append(f"{label}: {why}")
+    print(f"N/A   {label}\n        {why}")
 
 
 def read_cookie(path: str | None) -> str | None:
@@ -154,6 +174,14 @@ def main() -> int:
                     help="File holding the test operator's Cookie header. Required by --bound.")
     ap.add_argument("--g", action="store_true",
                     help="Run Test G. It waits out the engine's absence window.")
+    ap.add_argument("--only", choices=["main", "d3"], default="main",
+                    help="Which phase to run. `d3` runs only the position-ceiling "
+                         "test, for a desk the operator has tightened so the "
+                         "ceiling binds; the other bound tests need room and "
+                         "would be refused by that same ceiling.")
+    ap.add_argument("--pace", type=int, default=65,
+                    help="Seconds to wait after A's fills so the desk's "
+                         "per-minute order limit does not refuse D. 0 to skip.")
     ap.add_argument("--g-wait", dest="g_wait", type=int, default=260,
                     help="Seconds of silence before G reads the desk. Default 260.")
     args = ap.parse_args()
@@ -205,32 +233,59 @@ def main() -> int:
           f"HTTP {status} work={body.get('work') if isinstance(body, dict) else body}")
 
     # ---------------------------------------------------------------- F / B / C
-    # These need an authorized desk but NOT a bound one: an unbound desk
-    # refuses, and a refusal is a decision, so it lands in the ledger and the
-    # idempotency cases work against it.
+    # B and C need a desk that has already DECIDED something under this id, so
+    # that a replay has a decision to replay and a different trade has one to
+    # conflict with. The decision must not open anything, or the idempotency
+    # tests spend the desk's order budget on their own setup.
+    #
+    # Which refusal serves that purpose depends on the desk, so the desk is
+    # read rather than assumed. That assumption is the defect this block is
+    # correcting: F asserts the answer an UNBOUND desk gives, and was still
+    # being run — and failed — against a desk the operator had since bound,
+    # reporting a fault in a desk that was behaving exactly as specified.
+    pre_cookie = read_cookie(args.session_file)
+    pre = desk(args.base, pre_cookie) if pre_cookie else None
+    bound_now = acc.desk_bound(pre) if pre is not None else None
+
     pid = f"verify-{run}-idem"
-    first = proposal(desk_id, pid)
+    if bound_now:
+        not_applicable(
+            "F  proposal to an UNBOUND authorized desk is refused by the desk",
+            "this desk is bound, so `desk-not-bound` is not an answer it can "
+            "give; F is only meaningful before the operator binds it")
+        not_applicable(
+            "B  the identical proposal replays the original decision",
+            "B replays a REFUSAL, and a bound desk has none to offer that does "
+            "not either open something first or depend on the day's limits. An "
+            "expired proposal does not serve: the route's schema rejects it "
+            "with 400 before the desk decides anything, so there is no ledger "
+            "entry to replay. A2 replays an acceptance and D3c replays a "
+            "refusal, so both halves are asserted on a bound desk")
+        # C needs an id the desk has already decided. On a bound desk the
+        # honest one is the acceptance A is about to make, so C runs after A
+        # rather than inventing a decision here.
+    else:
+        first = proposal(desk_id, pid)
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": first})
+        reason = body.get("reason") if isinstance(body, dict) else None
+        check("F  proposal to an UNBOUND authorized desk is refused by the desk",
+              status == 422 and reason == "desk-not-bound",
+              f"HTTP {status} reason={reason}")
+        first_body = body
 
-    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": first})
-    reason = body.get("reason") if isinstance(body, dict) else None
-    check("F  proposal to an UNBOUND authorized desk is refused by the desk",
-          status == 422 and reason == "desk-not-bound",
-          f"HTTP {status} reason={reason}")
-    first_body = body
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": first})
+        check("B  the identical proposal replays the original decision",
+              status in (200, 422)
+              and isinstance(body, dict)
+              and body.get("reason") == (first_body.get("reason") if isinstance(first_body, dict) else None),
+              f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
 
-    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": first})
-    check("B  the identical proposal replays the original decision",
-          status in (200, 422)
-          and isinstance(body, dict)
-          and body.get("reason") == (first_body.get("reason") if isinstance(first_body, dict) else None),
-          f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
-
-    status, body = post(args.base, token, "/api/engine/proposal",
-                        {"proposal": proposal(desk_id, pid, direction="short",
-                                              stopLoss=4200.0, takeProfits=[3000.0])})
-    check("C  the same id with a different trade is an idempotency conflict",
-          status == 422 and isinstance(body, dict) and body.get("reason") == "idempotency-conflict",
-          f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
+        status, body = post(args.base, token, "/api/engine/proposal",
+                            {"proposal": proposal(desk_id, pid, direction="short",
+                                                  stopLoss=4200.0, takeProfits=[3000.0])})
+        check("C  the same id with a different trade is an idempotency conflict",
+              status == 422 and isinstance(body, dict) and body.get("reason") == "idempotency-conflict",
+              f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
 
     # ---------------------------------------------------------------- bound
     if not args.bound:
@@ -262,83 +317,158 @@ def main() -> int:
         failed.append("A/D/G could not be run: the test desk is not bound")
         return report()
 
-    # ------------------------------------------------------------------ A
-    # Build the body ONCE. Rebuilding it per call refreshes createdAt and
-    # expiresAt, and the fingerprint covers those, so a "retry" built that way
-    # is a different proposal wearing a used id -- correctly answered
-    # idempotency-conflict, which is not what a retry is meant to test.
-    #
-    # A limit entry carries its own price, so the desk resolves it from the
-    # proposal rather than from a quote. That keeps A and D independent of
-    # whether the market is open, which a market order cannot be.
-    # From Master 03.3 the desk refuses a proposal from an engine it has not
-    # heard from inside the freshness window, so A begins with a check-in.
-    # The poll is the only thing that records contact; a proposal cannot
-    # vouch for its own sender.
-    post(args.base, token, "/api/engine/poll",
-         {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
+    # Levels come from the price the DESK is marking against, not from this
+    # file. They used to be written here as 4000/3995.5/4009, which was the
+    # market when they were typed; gold has since moved several hundred away,
+    # and a limit filled that far from the mark is closed by its own stop on
+    # the next tick. Test A still passed — the proposal WAS accepted — and A2
+    # then failed, because by the time it looked the position was gone. The
+    # product was right both times. The numbers were a year old.
+    mid = acc.live_mid(snap)
+    if mid is None:
+        print("\nNOT RUN (A, D, G): the desk's feed is not live, so there is no "
+              "price to place a test entry against.")
+        print("  A hard-coded level is not a substitute: the desk marks every "
+              "position against its own feed, so an entry placed away from that "
+              "feed is stopped out within a tick and the tests after it measure "
+              "a book that has already emptied.")
+        failed.append("A/D/G could not be run: the desk's feed is not live")
+        return report()
+    lv = acc.price_levels(mid)
+    print(f"levels entry={lv['entry']}  stop={lv['stop']}  target={lv['target']}"
+          f"  (from the desk's own live mid)")
 
-    pid_a = f"verify-{run}-accept"
-    accept_body = proposal(desk_id, pid_a, entryType="limit", entryPrice=4000.0,
-                           stopLoss=3995.5, takeProfits=[4009.0])
+    # A, A1, A2, D1 and D2 need ROOM on the account; D3 needs the account to
+    # have none. `accountGate` reaches max-open-positions before it reaches
+    # the take-profit and stop-side rules, so a ceiling tight enough for D3
+    # turns D1 and D2 away before they arrive. They cannot share a desk
+    # state, and pretending otherwise is what left D3 permanently NOT RUN:
+    # the only ceiling that let the run reach it was one that could not bind.
+    # So the ceiling test gets its own run, against a desk the operator has
+    # tightened in between. --only d3 is how.
+    if args.only != "d3":
+        # ------------------------------------------------------------------ A
+        # Build the body ONCE. Rebuilding it per call refreshes createdAt and
+        # expiresAt, and the fingerprint covers those, so a "retry" built that way
+        # is a different proposal wearing a used id -- correctly answered
+        # idempotency-conflict, which is not what a retry is meant to test.
+        #
+        # A limit entry carries its own price, so the desk resolves it from the
+        # proposal rather than from a quote. That keeps A and D independent of
+        # whether the market is open, which a market order cannot be.
+        # From Master 03.3 the desk refuses a proposal from an engine it has not
+        # heard from inside the freshness window, so A begins with a check-in.
+        # The poll is the only thing that records contact; a proposal cannot
+        # vouch for its own sender.
+        post(args.base, token, "/api/engine/poll",
+             {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
 
-    before = acc.count_positions(snap) or 0
-    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
-    first = acc.read_answer(status, body)
-    snap_a = desk(args.base, cookie) or {}
-    after = acc.count_positions(snap_a)
-    verdict = acc.judge_acceptance(first, proposal_id=pid_a, positions_before=before,
-                                   positions_after=after if after is not None else before)
-    say("A  a valid proposal to a BOUND desk is accepted", verdict, status)
+        pid_a = f"verify-{run}-accept"
+        accept_body = proposal(desk_id, pid_a, entryType="limit",
+                               entryPrice=lv["entry"], stopLoss=lv["stop"],
+                               takeProfits=[lv["target"]])
 
-    if verdict.ok:
-        say("A1 the desk's own record agrees with the answer",
-            acc.judge_record(snap_a, proposal_id=pid_a, expected_kind="accepted"), status)
+        before = acc.count_positions(snap) or 0
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
+        first = acc.read_answer(status, body)
+        snap_a = desk(args.base, cookie) or {}
+        after = acc.count_positions(snap_a)
+        verdict = acc.judge_acceptance(first, proposal_id=pid_a, positions_before=before,
+                                       positions_after=after if after is not None else before)
+        say("A  a valid proposal to a BOUND desk is accepted", verdict, status)
 
-    # ----------------------------------------------------------------- A2
-    # Every comparison is against `first`, captured above, and the position
-    # count is read from the desk before and after. The retry must replay the
-    # original decision and change nothing.
-    before_retry = acc.count_positions(snap_a)
-    status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
-    retry = acc.read_answer(status, body)
-    snap_r = desk(args.base, cookie) or {}
-    after_retry = acc.count_positions(snap_r)
-    say("A2 the identical retry replays the acceptance, opening nothing new",
-        acc.judge_retry(first, retry, proposal_id=pid_a,
-                        positions_before=before_retry if before_retry is not None else -1,
-                        positions_after=after_retry if after_retry is not None else -2),
-        status)
-
-    # ------------------------------------------------------------------ D
-    # Each D names the exact control it is aiming at. An unrelated refusal is
-    # reported as a blocker, never counted as a pass: a proposal turned away
-    # on the way to a control proves nothing about that control.
-    for label, over, expected in (
-        ("D1 a take-profit on the wrong side is refused by the desk",
-         dict(entryType="limit", entryPrice=4000.0, stopLoss=3995.5, takeProfits=[3990.0]),
-         "invalid-take-profit"),
-        ("D2 a stop on the wrong side of the price the DESK resolved is refused",
-         dict(entryType="market", entryPrice=None, stopLoss=99_000.0, takeProfits=[120_000.0]),
-         "stop-on-wrong-side"),
-    ):
-        pid_d = f"verify-{run}-{expected}"
-        snap_before = desk(args.base, cookie) or {}
-        held = acc.count_positions(snap_before)
-        status, body = post(args.base, token, "/api/engine/proposal",
-                            {"proposal": proposal(desk_id, pid_d, **over)})
-        answer = acc.read_answer(status, body)
-        snap_after = desk(args.base, cookie) or {}
-        held_after = acc.count_positions(snap_after)
-        verdict = acc.judge_desk_rejection(
-            answer, proposal_id=pid_d, expected_reason=expected,
-            positions_before=held if held is not None else -1,
-            positions_after=held_after if held_after is not None else -2)
-        say(label, verdict, status)
         if verdict.ok:
-            say(f"   the desk's own record agrees: {expected}",
-                acc.judge_record(snap_after, proposal_id=pid_d, expected_kind="rejected",
-                                 expected_reason=expected), status)
+            say("A1 the desk's own record agrees with the answer",
+                acc.judge_record(snap_a, proposal_id=pid_a, expected_kind="accepted"), status)
+
+        # ----------------------------------------------------------------- A2
+        # Every comparison is against `first`, captured above, and the position
+        # count is read from the desk before and after. The retry must replay the
+        # original decision and change nothing.
+        before_retry = acc.count_positions(snap_a)
+        ids_before_retry = acc.position_ids(snap_a)
+        status, body = post(args.base, token, "/api/engine/proposal", {"proposal": accept_body})
+        retry = acc.read_answer(status, body)
+        snap_r = desk(args.base, cookie) or {}
+        after_retry = acc.count_positions(snap_r)
+        say("A2 the identical retry replays the acceptance, opening nothing new",
+            acc.judge_retry(first, retry, proposal_id=pid_a,
+                            positions_before=before_retry if before_retry is not None else -1,
+                            positions_after=after_retry if after_retry is not None else -2),
+            status)
+
+        # The same question asked of identities rather than of a count. A count
+        # cannot tell "nothing opened" from "one opened while another closed", and
+        # a desk managing a live book does the second whenever a stop is touched.
+        say("A2a the retry opened no position the desk was not already holding",
+            acc.judge_opened_nothing_new(ids_before_retry, acc.position_ids(snap_r)), 0)
+
+        if bound_now:
+            # The id A just used, carrying a different trade. A conflict is
+            # refused outright, so this opens nothing.
+            status, body = post(args.base, token, "/api/engine/proposal",
+                                {"proposal": proposal(desk_id, pid_a, direction="short",
+                                                      stopLoss=lv["target"],
+                                                      takeProfits=[lv["stop"]])})
+            check("C  the same id with a different trade is an idempotency conflict",
+                  status == 422 and isinstance(body, dict)
+                  and body.get("reason") == "idempotency-conflict",
+                  f"HTTP {status} reason={body.get('reason') if isinstance(body, dict) else body}")
+
+        # Pacing, not padding. `maxOrdersPerMinute` is a real control and A's
+        # fills spend it; D1 and D2 then meet `risk-blocked` on their way to the
+        # validation rules they are aiming at, and prove nothing about them. The
+        # alternative is to raise the desk's limit for the duration, which is the
+        # one thing a harness must never do — a test that edits the control it is
+        # about to rely on has tested its own edit.
+        opened_by_a = (after or 0) - (before or 0)
+        if opened_by_a > 0 and args.pace > 0:
+            print(f"\npacing {args.pace}s: A opened {opened_by_a} order(s) and the "
+                  f"desk's per-minute order limit is a control D must not meet "
+                  f"first. Waiting rather than raising it.")
+            time.sleep(args.pace)
+
+        # ------------------------------------------------------------------ D
+        # Each D names the exact control it is aiming at. An unrelated refusal is
+        # reported as a blocker, never counted as a pass: a proposal turned away
+        # on the way to a control proves nothing about that control.
+        for label, over, expected in (
+            ("D1 a take-profit on the wrong side is refused by the desk",
+             dict(entryType="limit", entryPrice=lv["entry"], stopLoss=lv["stop"],
+                  takeProfits=[lv["wrong_side_target"]]),
+             "invalid-take-profit"),
+            ("D2 a stop on the wrong side of the price the DESK resolved is refused",
+             dict(entryType="market", entryPrice=None, stopLoss=99_000.0, takeProfits=[120_000.0]),
+             "stop-on-wrong-side"),
+        ):
+            pid_d = f"verify-{run}-{expected}"
+            snap_before = desk(args.base, cookie) or {}
+            room = acc.has_entry_room(snap_before)
+            if not room.ok:
+                print(f"NOT RUN  {label}\n        {room.detail}")
+                print("        The ceiling is reached before the rule under "
+                      "test, so a full book answers risk-blocked and proves "
+                      "nothing here. Close the test desk's paper positions, or "
+                      "raise its ceiling, then re-run. The harness will do "
+                      "neither for you.")
+                failed.append(f"{label}: could not be run against a full book")
+                blockers.append(f"{label}: {room.blocker}")
+                continue
+            held = acc.count_positions(snap_before)
+            status, body = post(args.base, token, "/api/engine/proposal",
+                                {"proposal": proposal(desk_id, pid_d, **over)})
+            answer = acc.read_answer(status, body)
+            snap_after = desk(args.base, cookie) or {}
+            held_after = acc.count_positions(snap_after)
+            verdict = acc.judge_desk_rejection(
+                answer, proposal_id=pid_d, expected_reason=expected,
+                positions_before=held if held is not None else -1,
+                positions_after=held_after if held_after is not None else -2)
+            say(label, verdict, status)
+            if verdict.ok:
+                say(f"   the desk's own record agrees: {expected}",
+                    acc.judge_record(snap_after, proposal_id=pid_d, expected_kind="rejected",
+                                     expected_reason=expected), status)
 
     # ----------------------------------------------------------------- D3
     # A genuine risk limit, not a validation rule. The precondition is read
@@ -355,8 +485,16 @@ def main() -> int:
         print("        Set that ceiling on the test desk to the number of "
               "positions the selected account already holds, then re-run. The "
               "harness will not change it for you.")
-        failed.append("D3 could not be run: the ceiling would not bind")
-        blockers.append(f"D3: {ready.blocker}")
+        if args.only == "d3":
+            # The operator asked for this phase specifically, so a ceiling
+            # that will not bind is a failure of the preparation, not a
+            # phase that was never meant to run here.
+            failed.append("D3 could not be run: the ceiling would not bind")
+            blockers.append(f"D3: {ready.blocker}")
+        else:
+            skipped.append("D3 the position ceiling refuses a further entry: "
+                           "needs its own run against a tightened desk "
+                           "(--only d3); this phase needs the room D3 forbids")
     else:
         pid_r3 = f"verify-{run}-ceiling"
         held = acc.count_positions(snap_r3)
@@ -366,8 +504,8 @@ def main() -> int:
         # proposal wearing the same name, and the ledger would rightly answer
         # idempotency-conflict instead of replaying the decision.
         ceiling_body = proposal(desk_id, pid_r3, entryType="limit",
-                                entryPrice=4000.0, stopLoss=3995.5,
-                                takeProfits=[4009.0])
+                                entryPrice=lv["entry"], stopLoss=lv["stop"],
+                                takeProfits=[lv["target"]])
         status, body = post(args.base, token, "/api/engine/proposal",
                             {"proposal": ceiling_body})
         first_r3 = acc.read_answer(status, body)
@@ -452,8 +590,9 @@ def main() -> int:
     held_gone = acc.count_positions(snap_gone)
     status, body = post(args.base, token, "/api/engine/proposal",
                         {"proposal": proposal(desk_id, pid_g, entryType="limit",
-                                              entryPrice=4000.0, stopLoss=3995.5,
-                                              takeProfits=[4009.0])})
+                                              entryPrice=lv["entry"],
+                                              stopLoss=lv["stop"],
+                                              takeProfits=[lv["target"]])})
     snap_after = desk(args.base, cookie) or {}
     say("G4 a proposal from an absent engine is refused, opening nothing",
         acc.judge_connectivity_rejection(
@@ -482,8 +621,9 @@ def main() -> int:
     held = acc.count_positions(snap_back) or 0
     status, body = post(args.base, token, "/api/engine/proposal",
                         {"proposal": proposal(desk_id, pid_r, entryType="limit",
-                                              entryPrice=4000.0, stopLoss=3995.5,
-                                              takeProfits=[4009.0])})
+                                              entryPrice=lv["entry"],
+                                              stopLoss=lv["stop"],
+                                              takeProfits=[lv["target"]])})
     snap_final = desk(args.base, cookie) or {}
     say("G6 normal proposal processing has recovered",
         acc.judge_acceptance(acc.read_answer(status, body), proposal_id=pid_r,
@@ -500,6 +640,8 @@ def report() -> int:
         print(f"  FAILED: {f}")
     for b in blockers:
         print(f"  BLOCKER: {b}")
+    for k in skipped:
+        print(f"  N/A: {k}")
     return 0 if not failed else 1
 
 
