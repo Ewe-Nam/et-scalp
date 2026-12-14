@@ -360,10 +360,16 @@ def main() -> int:
     else:
         pid_r3 = f"verify-{run}-ceiling"
         held = acc.count_positions(snap_r3)
+        # Built once and kept. The desk fingerprints the whole proposal, not
+        # its id, and `proposal()` stamps createdAt and expiresAt from the
+        # clock -- so calling it again for the retry would send a DIFFERENT
+        # proposal wearing the same name, and the ledger would rightly answer
+        # idempotency-conflict instead of replaying the decision.
+        ceiling_body = proposal(desk_id, pid_r3, entryType="limit",
+                                entryPrice=4000.0, stopLoss=3995.5,
+                                takeProfits=[4009.0])
         status, body = post(args.base, token, "/api/engine/proposal",
-                            {"proposal": proposal(desk_id, pid_r3, entryType="limit",
-                                                  entryPrice=4000.0, stopLoss=3995.5,
-                                                  takeProfits=[4009.0])})
+                            {"proposal": ceiling_body})
         first_r3 = acc.read_answer(status, body)
         snap_r3_after = desk(args.base, cookie) or {}
         d3 = acc.judge_risk_control_rejection(
@@ -386,23 +392,27 @@ def main() -> int:
                     expected_control="max-open-positions"),
                 0)
 
-            # The same id again: the ledger claim replays the first decision
-            # without deciding again, so nothing new may be written anywhere.
+            # The same request again -- not a new proposal with the same id.
+            # The identity is asserted here rather than only in the unit
+            # tests, because the defect this guards against is an edit that
+            # rebuilds the payload, and that would otherwise surface as a
+            # confusing failure two steps further on.
+            retry_body = acc.replay_of(ceiling_body)
+            say("D3b the retry resends the original payload, field for field",
+                acc.judge_identical_payload(ceiling_body, retry_body), 0)
             status, body = post(args.base, token, "/api/engine/proposal",
-                                {"proposal": proposal(desk_id, pid_r3, entryType="limit",
-                                                      entryPrice=4000.0, stopLoss=3995.5,
-                                                      takeProfits=[4009.0])})
+                                {"proposal": retry_body})
             retry_r3 = acc.read_answer(status, body)
             snap_r3_retry = desk(args.base, cookie) or {}
             held_retry = acc.count_positions(snap_r3_retry)
-            say("D3b the retry replays the refusal and opens nothing",
+            say("D3c the retry replays the refusal and opens nothing",
                 acc.judge_rejection_retry(
                     first_r3, retry_r3, proposal_id=pid_r3,
                     positions_before=acc.count_positions(snap_r3_after)
                     if acc.count_positions(snap_r3_after) is not None else -1,
                     positions_after=held_retry if held_retry is not None else -2),
                 status)
-            say("D3c the retry wrote no second journal entry",
+            say("D3d the retry wrote no second journal entry",
                 acc.judge_journal_unchanged_by_retry(
                     snap_r3_after, snap_r3_retry, proposal_id=pid_r3),
                 0)

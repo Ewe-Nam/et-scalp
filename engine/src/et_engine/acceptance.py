@@ -26,6 +26,7 @@ for. It opens nothing, and it cannot: it performs no I/O.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -1059,3 +1060,57 @@ def judge_rejection_retry(
     if opened != 0:
         return _no(f"the retry of a refused proposal gained {opened} position(s)")
     return _ok(f"the refusal was replayed as {retry.reason}; nothing opened")
+
+
+# ------------------------- Master 03.3.2: a retry is the same request again
+
+
+def replay_of(payload: Any) -> dict:
+    """The original request, to send again, unchanged.
+
+    A deep copy rather than the same object, so that whatever the harness
+    does with the payload afterwards -- logging it, annotating it, reusing the
+    dict for another check -- cannot reach back and alter what the replay
+    sends.
+
+    This exists because of a real defect. The D3 retry used to call the
+    proposal builder a second time with the same id, and that builder stamps
+    `createdAt` and `expiresAt` from the clock. The desk fingerprints the
+    whole proposal, not its id, so the second request was a *different*
+    proposal wearing the same name: the ledger answered
+    `idempotency-conflict`, which is the correct production behaviour and the
+    wrong thing for the test to have asked. A retry has to be the same
+    request again, byte for byte, or it is not testing idempotency at all.
+    """
+    if not isinstance(payload, Mapping):
+        raise TypeError("a proposal payload must be a mapping")
+    return deepcopy(dict(payload))
+
+
+def judge_identical_payload(first: Any, retry: Any) -> Verdict:
+    """The retry is the original request, field for field.
+
+    Asserted by the harness itself, immediately before the retry is sent, and
+    not only in the unit tests: the defect this guards against is an edit that
+    rebuilds the payload instead of resending it, and an edit like that would
+    otherwise be caught only by a confusing failure three steps later.
+    """
+    if not isinstance(first, Mapping) or not isinstance(retry, Mapping):
+        return _no("a payload could not be read", blocker="payload-not-a-mapping")
+
+    missing = sorted(set(first) - set(retry))
+    added = sorted(set(retry) - set(first))
+    if missing or added:
+        return _no(
+            f"the retry's fields differ: missing {missing}, added {added}",
+            blocker="payload-fields-differ",
+        )
+
+    for field in sorted(first):
+        if first[field] != retry[field]:
+            return _no(
+                f"{field} changed between the request and the retry: "
+                f"{first[field]!r} then {retry[field]!r}",
+                blocker=f"payload-differs-{field}",
+            )
+    return _ok(f"the retry resends all {len(first)} fields unchanged")

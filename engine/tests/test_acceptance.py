@@ -958,3 +958,105 @@ class TestJudgingTheRetryOfARefusal:
             self.first(), acc.read_answer(400, {"error": "out-of-range"}),
             proposal_id=PID, positions_before=2, positions_after=2)
         assert not verdict.ok
+
+
+# ------------------------- Master 03.3.2: a retry is the same request again
+
+
+def payload(**over) -> dict:
+    body = {
+        "proposalId": PID,
+        "deskId": "desk-1",
+        "symbol": "XAUUSD",
+        "direction": "long",
+        "entryType": "limit",
+        "entryPrice": 4000.0,
+        "stopLoss": 3995.5,
+        "takeProfits": [4009.0],
+        "strategyId": "verify-deployed",
+        "regime": "verification",
+        "setupScore": 0.5,
+        "createdAt": 1_797_000_000_000,
+        "expiresAt": 1_797_000_120_000,
+    }
+    body.update(over)
+    return body
+
+
+class TestReplayingTheOriginalRequest:
+    def test_the_replay_is_identical_field_for_field(self):
+        original = payload()
+        assert acc.replay_of(original) == original
+
+    def test_the_identity_judgement_passes_a_genuine_replay(self):
+        original = payload()
+        assert acc.judge_identical_payload(original, acc.replay_of(original)).ok
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            # The defect: the builder stamps both from the clock, so calling
+            # it again for the retry changes the fingerprint the desk takes.
+            ("createdAt", 1_797_000_000_001),
+            ("expiresAt", 1_797_000_120_001),
+            ("proposalId", "another-id"),
+            ("symbol", "EURUSD"),
+            ("direction", "short"),
+            ("entryPrice", 4000.5),
+            ("stopLoss", 3995.0),
+            ("takeProfits", [4010.0]),
+            ("setupScore", 0.6),
+            ("deskId", "desk-2"),
+            ("entryType", "market"),
+            ("strategyId", "other"),
+            ("regime", "other"),
+        ],
+    )
+    def test_any_altered_field_is_not_a_replay(self, field, value):
+        verdict = acc.judge_identical_payload(payload(), payload(**{field: value}))
+        assert not verdict.ok
+        assert verdict.blocker == f"payload-differs-{field}"
+
+    def test_a_dropped_field_is_not_a_replay(self):
+        short = payload()
+        del short["expiresAt"]
+        assert acc.judge_identical_payload(payload(), short).blocker == "payload-fields-differ"
+
+    def test_an_added_field_is_not_a_replay(self):
+        assert (
+            acc.judge_identical_payload(payload(), payload(lastSeenAt=1)).blocker
+            == "payload-fields-differ"
+        )
+
+    def test_the_replay_does_not_share_mutable_state_with_the_original(self):
+        original = payload()
+        copy = acc.replay_of(original)
+        copy["takeProfits"].append(9999.0)
+        original["symbol"] = "EURUSD"
+        assert copy["takeProfits"] != original["takeProfits"]
+        assert copy["symbol"] == "XAUUSD"
+
+    def test_something_that_is_not_a_payload_is_refused(self):
+        with pytest.raises(TypeError):
+            acc.replay_of(["not", "a", "mapping"])
+        assert acc.judge_identical_payload(None, payload()).blocker == "payload-not-a-mapping"
+
+    def test_a_replayed_refusal_is_still_judged_on_its_answer(self):
+        # Payload identity is necessary, not sufficient: the desk still has to
+        # answer with the original decision, and `judge_rejection_retry` is
+        # what says so. Both are asserted, separately.
+        first = acc.read_answer(422, rejected_body("risk-blocked"))
+        assert acc.judge_rejection_retry(
+            first, first, proposal_id=PID, positions_before=2, positions_after=2
+        ).ok
+
+    def test_an_idempotency_conflict_on_the_retry_is_not_a_replay(self):
+        # What the deployed desk answered a retry built from a fresh payload:
+        # the correct production behaviour, and the wrong question to ask.
+        first = acc.read_answer(422, rejected_body("risk-blocked"))
+        conflict = acc.read_answer(422, rejected_body("idempotency-conflict"))
+        verdict = acc.judge_rejection_retry(
+            first, conflict, proposal_id=PID, positions_before=2, positions_after=2
+        )
+        assert not verdict.ok
+        assert "idempotency-conflict" in verdict.detail
