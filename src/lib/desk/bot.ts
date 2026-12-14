@@ -20,6 +20,7 @@ import {
   type LedgerStore,
 } from "./ledger";
 import { deskBoundary } from "./boundary";
+import { mutateDesk, type DeskStore, type Gate } from "./critical";
 import type { DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -66,6 +67,23 @@ export class DeskBot extends DurableObject<Env> {
   private async save(data: DeskData): Promise<void> {
     this.cached = data;
     await this.ctx.storage.put("state", data);
+  }
+
+  /** This object's state, as `mutateDesk` reads and writes it. */
+  private get store(): DeskStore {
+    return { load: () => this.load(), save: (data) => this.save(data) };
+  }
+
+  /**
+   * The region no other event is delivered inside.
+   *
+   * Bound here rather than passed around, and deliberately never entered
+   * from inside another one: every caller of `mutateDesk` below is reached
+   * from `fetch` or `alarm` with no gate already held, so there is no nesting
+   * to deadlock on.
+   */
+  private get gate(): Gate {
+    return (fn) => this.ctx.blockConcurrencyWhile(fn);
   }
 
   /**
@@ -171,17 +189,24 @@ export class DeskBot extends DurableObject<Env> {
    * alarm is still one upstream request every few seconds.
    */
   private async tick(): Promise<DeskData> {
-    const now = Date.now();
-
-    let data = await this.load();
+    // Outside the gate, and before it: reading the feed is an outbound fetch,
+    // which opens the input gate wherever it is awaited. Doing it first means
+    // the desk is held shut only for the decision it feeds, and a check-in
+    // arriving while a quote is in flight is applied to the state this tick
+    // then loads -- rather than being buried under a copy read before it.
     const quotes = await loadQuotes();
-    data = quotes.ok
-      ? applyQuoteSnapshot(data, quotes.snapshot, now)
-      : markFeedFailure(data, quotes.kind, now);
 
-    const stepped = advance(data, now);
+    const stepped = await mutateDesk(this.gate, this.store, (data) => {
+      const now = Date.now();
+      const priced = quotes.ok
+        ? applyQuoteSnapshot(data, quotes.snapshot, now)
+        : markFeedFailure(data, quotes.kind, now);
+      return advance(priced, now);
+    });
+
+    // State first, journal after: the same ordering, and the same reason, as
+    // the proposal path below.
     await this.appendJournal(stepped.events);
-    await this.save(stepped.data);
     return stepped.data;
   }
 
@@ -401,16 +426,24 @@ export class DeskBot extends DurableObject<Env> {
       } | null;
       const commands = body?.commands ?? [];
 
-      let data = await this.load();
-      const events: JournalEvent[] = [];
-      for (const command of commands) {
-        const result = applyCommand(data, command);
-        data = result.data;
-        events.push(...result.events);
-      }
+      // Including `recordEngineSeen`, the authenticated poll's check-in. It
+      // is read, applied and persisted without the desk being touched in
+      // between, so a concurrent tick or proposal can neither lose it nor be
+      // lost by it. The journal write that used to sit between the read and
+      // the write is now after both.
+      const stepped = await mutateDesk(this.gate, this.store, (loaded) => {
+        let data = loaded;
+        const events: JournalEvent[] = [];
+        for (const command of commands) {
+          const result = applyCommand(data, command);
+          data = result.data;
+          events.push(...result.events);
+        }
+        return { data, events };
+      });
+      const data = stepped.data;
 
-      await this.appendJournal(events);
-      await this.save(data);
+      await this.appendJournal(stepped.events);
       // Starting the bot has to start the alarm, or pressing Run would only
       // work while a tab stayed open — which is the bug this phase exists to
       // fix.
