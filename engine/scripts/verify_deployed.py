@@ -349,8 +349,12 @@ def main() -> int:
     if not ready.ok:
         print(f"NOT RUN  D3 the position ceiling refuses a further entry\n"
               f"        {ready.detail}")
-        print("        Set the test desk's maxOpenPositions to the number of "
-              "positions it holds, then re-run.")
+        print("        The precondition is production's own sum: positions on "
+              "the SELECTED account, Pending excluded, plus positionsPerSetup, "
+              "against the effective maxOpenPositions after overrides.")
+        print("        Set that ceiling on the test desk to the number of "
+              "positions the selected account already holds, then re-run. The "
+              "harness will not change it for you.")
         failed.append("D3 could not be run: the ceiling would not bind")
         blockers.append(f"D3: {ready.blocker}")
     else:
@@ -360,15 +364,48 @@ def main() -> int:
                             {"proposal": proposal(desk_id, pid_r3, entryType="limit",
                                                   entryPrice=4000.0, stopLoss=3995.5,
                                                   takeProfits=[4009.0])})
+        first_r3 = acc.read_answer(status, body)
         snap_r3_after = desk(args.base, cookie) or {}
-        say("D3 a genuine risk limit (max-open-positions) refuses the entry",
-            acc.judge_risk_control_rejection(
-                acc.read_answer(status, body), snap_r3_after, proposal_id=pid_r3,
-                expected_control="max-open-positions",
-                positions_before=held if held is not None else -1,
-                positions_after=acc.count_positions(snap_r3_after)
-                if acc.count_positions(snap_r3_after) is not None else -2),
-            status)
+        d3 = acc.judge_risk_control_rejection(
+            first_r3, snap_r3_after, proposal_id=pid_r3,
+            expected_control="max-open-positions",
+            positions_before=held if held is not None else -1,
+            positions_after=acc.count_positions(snap_r3_after)
+            if acc.count_positions(snap_r3_after) is not None else -2)
+        say("D3 a genuine risk limit (max-open-positions) refuses the entry", d3, status)
+
+        if d3.ok:
+            # The journal is a separate store with a separate write, so it is
+            # asserted separately. `engine.last` holds one decision and is
+            # overwritten by the next proposal; it is not evidence that the
+            # operator's own record of this refusal exists.
+            say("D3a the refusal is in the operator's journal, named and once",
+                acc.judge_journalled_rejection(
+                    snap_r3_after, proposal_id=pid_r3,
+                    expected_reason="risk-blocked",
+                    expected_control="max-open-positions"),
+                0)
+
+            # The same id again: the ledger claim replays the first decision
+            # without deciding again, so nothing new may be written anywhere.
+            status, body = post(args.base, token, "/api/engine/proposal",
+                                {"proposal": proposal(desk_id, pid_r3, entryType="limit",
+                                                      entryPrice=4000.0, stopLoss=3995.5,
+                                                      takeProfits=[4009.0])})
+            retry_r3 = acc.read_answer(status, body)
+            snap_r3_retry = desk(args.base, cookie) or {}
+            held_retry = acc.count_positions(snap_r3_retry)
+            say("D3b the retry replays the refusal and opens nothing",
+                acc.judge_rejection_retry(
+                    first_r3, retry_r3, proposal_id=pid_r3,
+                    positions_before=acc.count_positions(snap_r3_after)
+                    if acc.count_positions(snap_r3_after) is not None else -1,
+                    positions_after=held_retry if held_retry is not None else -2),
+                status)
+            say("D3c the retry wrote no second journal entry",
+                acc.judge_journal_unchanged_by_retry(
+                    snap_r3_after, snap_r3_retry, proposal_id=pid_r3),
+                0)
 
     # ------------------------------------------------------------------ G
     if not args.g:
@@ -415,6 +452,10 @@ def main() -> int:
             positions_after=acc.count_positions(snap_after)
             if acc.count_positions(snap_after) is not None else -2),
         status)
+    say("G4a the connectivity refusal is in the operator's journal",
+        acc.judge_journalled_rejection(
+            snap_after, proposal_id=pid_g, expected_reason="engine-not-connected"),
+        0)
     if acc.last_record(snap_after):
         say("   the desk's own record agrees: engine-not-connected",
             acc.judge_record(snap_after, proposal_id=pid_g, expected_kind="rejected",

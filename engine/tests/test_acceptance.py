@@ -641,9 +641,47 @@ class TestJudgingTheBookDuringAnOutage:
 
 
 class TestThePositionCeilingPrecondition:
-    def desk_at(self, held: int, ceiling: int) -> dict:
-        snap = snapshot(positions=held)
-        snap["defaults"] = {"maxOpenPositions": ceiling}
+    """The precondition for D3, read the way production reads it.
+
+    Mirrors `accountGate` in src/lib/sim/admit.ts: the selected account only,
+    positions belonging to it, Pending excluded, and the ceiling resolved
+    through whatever overrides apply rather than taken off `defaults`.
+    """
+
+    def desk_at(
+        self,
+        held: int,
+        ceiling: int,
+        *,
+        per_setup: int = 1,
+        overrides: dict | None = None,
+        status: str = "Connected",
+        other_account: int = 0,
+        pending: int = 0,
+    ) -> dict:
+        positions = [{"id": f"p{i}", "accountId": "acc-1", "status": "Open"}
+                     for i in range(held)]
+        positions += [{"id": f"pend{i}", "accountId": "acc-1", "status": "Pending"}
+                      for i in range(pending)]
+        positions += [{"id": f"other{i}", "accountId": "acc-2", "status": "Open"}
+                      for i in range(other_account)]
+        snap = snapshot()
+        snap.update(
+            {
+                "positions": positions,
+                "accounts": [
+                    {"id": "acc-1", "label": "Test", "enabled": True,
+                     "automationEnabled": True, "status": status},
+                    {"id": "acc-2", "label": "Other", "enabled": True,
+                     "automationEnabled": True, "status": "Connected"},
+                ],
+                "strategies": [{"id": "str-1", "accountIds": ["acc-1", "acc-2"]}],
+                "activeStrategyId": "str-1",
+                "selectedAccountId": "acc-1",
+                "defaults": {"maxOpenPositions": ceiling, "positionsPerSetup": per_setup},
+                "overrides": overrides or {},
+            }
+        )
         return snap
 
     def test_a_full_book_binds(self):
@@ -657,16 +695,266 @@ class TestThePositionCeilingPrecondition:
         assert not verdict.ok
         assert verdict.blocker == "ceiling-not-reached"
 
+    def test_the_production_sum_is_what_decides(self):
+        # openCount + positionsPerSetup > maxOpenPositions. Two held against a
+        # ceiling of four does not bind on its own, and does bind for a desk
+        # that opens three orders per setup.
+        assert not acc.at_position_ceiling(self.desk_at(2, 4, per_setup=1)).ok
+        assert acc.at_position_ceiling(self.desk_at(2, 4, per_setup=3)).ok
+
+    def test_pending_orders_do_not_count_toward_the_ceiling(self):
+        # Production counts `status !== "Pending"`, so a desk kept at the
+        # ceiling only by unfilled orders is NOT at the ceiling.
+        verdict = acc.at_position_ceiling(self.desk_at(1, 2, pending=3))
+        assert verdict.blocker == "ceiling-not-reached"
+
+    def test_another_account_s_positions_do_not_count(self):
+        verdict = acc.at_position_ceiling(self.desk_at(1, 3, other_account=5))
+        assert verdict.blocker == "ceiling-not-reached"
+
+    def test_an_account_override_beats_the_default(self):
+        # The desk's default would leave room; the account's own override is
+        # the number production would apply.
+        snap = self.desk_at(2, 9, overrides={"account:acc-1": {"maxOpenPositions": 2}})
+        assert acc.at_position_ceiling(snap).ok
+
+    def test_a_strategy_override_beats_an_account_one(self):
+        snap = self.desk_at(
+            2, 2,
+            overrides={
+                "strategy:str-1": {"maxOpenPositions": 9},
+                "account:acc-1": {"maxOpenPositions": 2},
+            },
+        )
+        assert acc.at_position_ceiling(snap).blocker == "ceiling-not-reached"
+
+    def test_a_global_override_beats_the_shipped_default(self):
+        snap = self.desk_at(2, 9, overrides={"global": {"maxOpenPositions": 2}})
+        assert acc.at_position_ceiling(snap).ok
+
     def test_no_ceiling_configured_is_a_blocker(self):
         assert acc.at_position_ceiling(self.desk_at(3, 0)).blocker == "no-position-ceiling-set"
 
-    @pytest.mark.parametrize("defaults", [None, {}, {"maxOpenPositions": "two"},
-                                          {"maxOpenPositions": True}])
+    def test_an_ineligible_account_is_named_as_the_blocker(self):
+        snap = self.desk_at(2, 2)
+        snap["selectedAccountId"] = "acc-missing"
+        assert acc.at_position_ceiling(snap).blocker == "no-eligible-account"
+
+    def test_a_disconnected_account_would_be_refused_before_the_ceiling(self):
+        snap = self.desk_at(2, 2, status="Disconnected")
+        assert acc.at_position_ceiling(snap).blocker == "account-not-connected"
+
+    def test_an_account_the_strategy_does_not_trade_is_a_blocker(self):
+        snap = self.desk_at(2, 2)
+        snap["strategies"] = [{"id": "str-1", "accountIds": ["acc-2"]}]
+        assert acc.at_position_ceiling(snap).blocker == "no-eligible-account"
+
+    def test_automation_turned_off_is_a_blocker(self):
+        snap = self.desk_at(2, 2)
+        snap["accounts"][0]["automationEnabled"] = False
+        assert acc.at_position_ceiling(snap).blocker == "no-eligible-account"
+
+    @pytest.mark.parametrize("defaults", [{}, {"maxOpenPositions": "two"},
+                                          {"maxOpenPositions": True},
+                                          {"maxOpenPositions": 2, "positionsPerSetup": "one"}])
     def test_an_unreadable_ceiling_is_a_blocker(self, defaults):
-        snap = snapshot(positions=1)
-        if defaults is not None:
-            snap["defaults"] = defaults
+        snap = self.desk_at(1, 2)
+        snap["defaults"] = defaults
         assert acc.at_position_ceiling(snap).blocker == "no-position-ceiling"
 
-    def test_the_pair_is_reported_for_the_log(self):
-        assert acc.position_ceiling(self.desk_at(2, 5)) == (2, 5)
+    def test_the_numbers_are_reported_for_the_log(self):
+        assert acc.position_ceiling(self.desk_at(2, 5, per_setup=2)) == (2, 2, 5)
+
+    def test_the_resolved_rules_are_what_apply(self):
+        snap = self.desk_at(0, 9, overrides={"account:acc-1": {"maxOpenPositions": 3}})
+        rules = acc.effective_rules(snap, account_id="acc-1", strategy_id="str-1")
+        assert rules["maxOpenPositions"] == 3
+
+
+# ------------------------------- Master 03.3.1: the operator's own journal
+
+
+def journal_row(pid: str, *, reason: str = "risk-blocked",
+                control: str | None = "max-open-positions",
+                event: str = "engine.proposal-rejected",
+                severity: str = "warning", rid: str = "ev-1") -> dict:
+    details = {"proposalId": pid, "reason": reason}
+    if control is not None:
+        details["control"] = control
+    return {"id": rid, "type": event, "severity": severity, "details": details}
+
+
+def journalled(*rows) -> dict:
+    snap = snapshot()
+    snap["journal"] = list(rows)
+    return snap
+
+
+class TestJudgingTheJournalledRefusal:
+    def test_one_entry_naming_the_control_passes(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID)),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+            expected_control="max-open-positions",
+        )
+        assert verdict.ok
+
+    def test_nothing_journalled_is_a_blocker(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(), proposal_id=PID, expected_reason="risk-blocked"
+        )
+        assert verdict.blocker == "not-journalled"
+
+    def test_another_proposal_s_entry_is_not_evidence(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row("some-other-proposal")),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+        )
+        assert verdict.blocker == "not-journalled"
+
+    def test_a_fill_for_the_same_proposal_is_not_a_refusal(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, event="order.filled", severity="info")),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+        )
+        assert verdict.blocker == "wrong-event-type"
+
+    def test_two_entries_for_one_proposal_fail(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, rid="ev-1"), journal_row(PID, rid="ev-2")),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+        )
+        assert verdict.blocker == "duplicate-journal-entry"
+
+    def test_the_wrong_reason_fails(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, reason="engine-not-connected", control=None)),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+        )
+        assert verdict.blocker == "journal-reason-engine-not-connected"
+
+    def test_the_wrong_control_fails(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, control="spread-too-wide")),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+            expected_control="max-open-positions",
+        )
+        assert verdict.blocker == "journal-control-spread-too-wide"
+
+    def test_a_missing_control_fails_when_one_is_expected(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, control=None)),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+            expected_control="max-open-positions",
+        )
+        assert verdict.blocker == "journal-control-None"
+
+    def test_the_wrong_severity_fails(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, severity="info")),
+            proposal_id=PID,
+            expected_reason="risk-blocked",
+        )
+        assert verdict.blocker == "wrong-severity"
+
+    def test_a_view_without_a_journal_is_a_blocker_not_a_pass(self):
+        snap = snapshot()
+        del snap["journal"]
+        verdict = acc.judge_journalled_rejection(
+            snap, proposal_id=PID, expected_reason="risk-blocked"
+        )
+        assert verdict.blocker == "no-journal-in-snapshot"
+
+    def test_a_connectivity_refusal_is_judged_the_same_way(self):
+        verdict = acc.judge_journalled_rejection(
+            journalled(journal_row(PID, reason="engine-not-connected", control=None)),
+            proposal_id=PID,
+            expected_reason="engine-not-connected",
+        )
+        assert verdict.ok
+
+
+class TestJudgingTheJournalAfterARetry:
+    def test_an_unchanged_journal_passes(self):
+        before = journalled(journal_row(PID))
+        after = journalled(journal_row(PID))
+        assert acc.judge_journal_unchanged_by_retry(before, after, proposal_id=PID).ok
+
+    def test_a_second_entry_fails(self):
+        before = journalled(journal_row(PID, rid="ev-1"))
+        after = journalled(journal_row(PID, rid="ev-1"), journal_row(PID, rid="ev-2"))
+        verdict = acc.judge_journal_unchanged_by_retry(before, after, proposal_id=PID)
+        assert verdict.blocker == "journal-grew-on-retry"
+
+    def test_a_rewritten_entry_fails(self):
+        before = journalled(journal_row(PID, rid="ev-1"))
+        after = journalled(journal_row(PID, rid="ev-9"))
+        verdict = acc.judge_journal_unchanged_by_retry(before, after, proposal_id=PID)
+        assert verdict.blocker == "journal-rewritten"
+
+    def test_nothing_to_compare_is_a_blocker(self):
+        verdict = acc.judge_journal_unchanged_by_retry(
+            journalled(), journalled(), proposal_id=PID
+        )
+        assert verdict.blocker == "not-journalled"
+
+    def test_another_proposal_s_entries_are_ignored(self):
+        before = journalled(journal_row(PID), journal_row("other"))
+        after = journalled(journal_row(PID), journal_row("other"), journal_row("other2"))
+        assert acc.judge_journal_unchanged_by_retry(before, after, proposal_id=PID).ok
+
+
+class TestJudgingTheRetryOfARefusal:
+    def first(self, reason: str = "risk-blocked"):
+        return acc.read_answer(422, rejected_body(reason))
+
+    def test_the_same_refusal_again_passes(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), self.first(), proposal_id=PID,
+            positions_before=2, positions_after=2)
+        assert verdict.ok
+
+    def test_an_accepted_original_is_not_this_test(self):
+        verdict = acc.judge_rejection_retry(
+            accepted(), self.first(), proposal_id=PID,
+            positions_before=2, positions_after=2)
+        assert verdict.blocker == "original-not-rejected"
+
+    def test_a_different_reason_on_the_retry_fails(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), self.first("engine-not-connected"), proposal_id=PID,
+            positions_before=2, positions_after=2)
+        assert not verdict.ok
+
+    def test_an_acceptance_on_the_retry_fails(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), accepted(), proposal_id=PID,
+            positions_before=2, positions_after=2)
+        assert not verdict.ok
+
+    def test_a_position_appearing_on_the_retry_fails(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), self.first(), proposal_id=PID,
+            positions_before=2, positions_after=3)
+        assert not verdict.ok
+
+    def test_a_retry_answered_for_another_id_fails(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), acc.read_answer(422, {"status": "rejected",
+                                                "proposalId": "other",
+                                                "reason": "risk-blocked"}),
+            proposal_id=PID, positions_before=2, positions_after=2)
+        assert not verdict.ok
+
+    def test_an_edge_refusal_on_the_retry_fails(self):
+        verdict = acc.judge_rejection_retry(
+            self.first(), acc.read_answer(400, {"error": "out-of-range"}),
+            proposal_id=PID, positions_before=2, positions_after=2)
+        assert not verdict.ok

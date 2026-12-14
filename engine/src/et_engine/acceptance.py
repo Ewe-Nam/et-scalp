@@ -428,43 +428,179 @@ def judge_risk_control_rejection(
     return _ok(f"refused by {expected_control}; no position opened")
 
 
-def position_ceiling(snapshot: Any) -> tuple[int, int] | None:
-    """(positions held, the desk's `maxOpenPositions`), or None if unreadable.
+def effective_rules(
+    snapshot: Any, *, account_id: str | None, strategy_id: str | None
+) -> Mapping[str, Any] | None:
+    """The rules that actually apply, resolved the way production resolves them.
+
+    Mirrors `resolveRules` in src/lib/risk/resolve.ts for the context the
+    account gate uses: no symbol is known yet at that point, so the chain is
+    strategy, then account, then global, then the shipped defaults. Reading
+    `defaults` alone -- which this harness used to do -- is right only for a
+    desk that has never overridden anything, and an acceptance test that is
+    right by luck is not a test.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None
+    defaults = snapshot.get("defaults")
+    if not isinstance(defaults, Mapping):
+        return None
+    overrides = snapshot.get("overrides")
+    overrides = overrides if isinstance(overrides, Mapping) else {}
+
+    chain = []
+    if strategy_id:
+        chain.append(f"strategy:{strategy_id}")
+    if account_id:
+        chain.append(f"account:{account_id}")
+    chain.append("global")
+
+    rules = dict(defaults)
+    for field in defaults:
+        for key in chain:
+            patch = overrides.get(key)
+            if isinstance(patch, Mapping) and patch.get(field) is not None:
+                rules[field] = patch[field]
+                break
+    return rules
+
+
+def gate_account(snapshot: Any) -> tuple[Mapping[str, Any] | None, str | None]:
+    """The account `accountGate` would choose, or why it would refuse first.
+
+    The proposal path passes `allowAnyEligibleAccount: false`, so this is the
+    selected account or nothing: an engine proposal must land on the account
+    the operator is looking at or on none at all.
+    """
+    if not isinstance(snapshot, Mapping):
+        return None, "no-snapshot"
+
+    strategies = snapshot.get("strategies")
+    accounts = snapshot.get("accounts")
+    if not isinstance(strategies, Sequence) or not isinstance(accounts, Sequence):
+        return None, "no-accounts"
+
+    strategy = next(
+        (
+            s
+            for s in strategies
+            if isinstance(s, Mapping) and s.get("id") == snapshot.get("activeStrategyId")
+        ),
+        None,
+    )
+    if strategy is None:
+        return None, "no-strategy"
+
+    allowed = strategy.get("accountIds")
+    allowed = allowed if isinstance(allowed, Sequence) else []
+
+    account = next(
+        (
+            a
+            for a in accounts
+            if isinstance(a, Mapping) and a.get("id") == snapshot.get("selectedAccountId")
+        ),
+        None,
+    )
+    if account is None:
+        return None, "no-eligible-account"
+    if (
+        account.get("id") not in allowed
+        or not account.get("enabled")
+        or not account.get("automationEnabled")
+    ):
+        return None, "no-eligible-account"
+    if account.get("status") != "Connected":
+        return None, "account-not-connected"
+    return account, None
+
+
+def position_ceiling(snapshot: Any) -> tuple[int, int, int] | None:
+    """(positions on the gating account, positionsPerSetup, maxOpenPositions).
+
+    Account-scoped and Pending-excluded, exactly as `accountGate` counts them,
+    with the ceiling resolved through any overrides that apply. None when any
+    part of that cannot be read.
 
     Read so the harness can check the precondition for the risk-control test
     instead of creating it. The harness never edits the desk's limits: making
     a limit bind by moving it would test the edit, and an acceptance test that
     arranges its own result is not evidence of anything.
     """
-    if not isinstance(snapshot, Mapping):
+    account, _ = gate_account(snapshot)
+    if account is None or not isinstance(snapshot, Mapping):
         return None
-    held = count_positions(snapshot)
-    defaults = snapshot.get("defaults")
-    if held is None or not isinstance(defaults, Mapping):
+
+    positions = snapshot.get("positions")
+    if not isinstance(positions, Sequence) or isinstance(positions, (str, bytes)):
         return None
-    ceiling = defaults.get("maxOpenPositions")
+    held = sum(
+        1
+        for p in positions
+        if isinstance(p, Mapping)
+        and p.get("accountId") == account.get("id")
+        and p.get("status") != "Pending"
+    )
+
+    rules = effective_rules(
+        snapshot,
+        account_id=account.get("id"),
+        strategy_id=snapshot.get("activeStrategyId"),
+    )
+    if rules is None:
+        return None
+    ceiling = rules.get("maxOpenPositions")
+    per_setup = rules.get("positionsPerSetup")
     if not isinstance(ceiling, int) or isinstance(ceiling, bool):
         return None
-    return held, ceiling
+    if not isinstance(per_setup, int) or isinstance(per_setup, bool):
+        return None
+    return held, per_setup, ceiling
 
 
 def at_position_ceiling(snapshot: Any) -> Verdict:
-    """Whether another entry would be refused by the position ceiling."""
+    """Whether another entry would be refused by the position ceiling.
+
+    The production test, not an approximation of it:
+
+        openCount + positionsPerSetup > maxOpenPositions
+
+    Three limits are checked ahead of this one -- the daily loss, drawdown and
+    consecutive-loss halts -- and any of them firing would answer `limit-halt`
+    instead. The harness cannot compute those from a snapshot, so it does not
+    pretend to: if one of them fires, the test reports the reason the desk
+    actually gave as its blocker rather than claiming the ceiling was tested.
+    """
+    account, refusal = gate_account(snapshot)
+    if account is None:
+        return _no(
+            f"no account would reach the position ceiling: {refusal}",
+            blocker=refusal or "no-account",
+        )
+
     read = position_ceiling(snapshot)
     if read is None:
-        return _no("the desk's position ceiling could not be read",
-                   blocker="no-position-ceiling")
-    held, ceiling = read
-    if ceiling <= 0:
-        return _no("the desk has no position ceiling configured",
-                   blocker="no-position-ceiling-set")
-    if held < ceiling:
         return _no(
-            f"the desk holds {held} of {ceiling} positions, so the ceiling "
-            "would not bind",
+            "the desk's effective position ceiling could not be read",
+            blocker="no-position-ceiling",
+        )
+    held, per_setup, ceiling = read
+    if ceiling <= 0:
+        return _no(
+            "the desk has no position ceiling configured",
+            blocker="no-position-ceiling-set",
+        )
+    if held + per_setup <= ceiling:
+        return _no(
+            f"{account.get('label', account.get('id'))} holds {held} of {ceiling} "
+            f"positions and opens {per_setup} per setup, so the ceiling would "
+            "not bind",
             blocker="ceiling-not-reached",
         )
-    return _ok(f"the desk holds {held} of {ceiling} positions: the ceiling binds")
+    return _ok(
+        f"{held} held + {per_setup} per setup exceeds the ceiling of {ceiling}: "
+        "the next entry is refused by max-open-positions"
+    )
 
 
 def judge_positions_managed(before: Any, after: Any) -> Verdict:
@@ -739,3 +875,187 @@ def judge_recovery(
         positions_before=positions_before,
         positions_after=positions_after,
     )
+
+
+# --------------------------------- Master 03.3.1: the operator's own journal
+
+
+#: The journal line a refused engine proposal writes.
+REJECTION_EVENT = "engine.proposal-rejected"
+
+
+def journal_events(snapshot: Any, *, proposal_id: str, event_type: str | None = None) -> list:
+    """Journal entries about one proposal, newest first.
+
+    Read from the operator-authenticated desk snapshot, which is where the
+    journal lives -- it is D1 beside the Durable Object rather than inside it,
+    and nothing about it is exposed to the engine or to the proposal response.
+    """
+    if not isinstance(snapshot, Mapping):
+        return []
+    rows = snapshot.get("journal")
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        return []
+
+    found = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if event_type is not None and row.get("type") != event_type:
+            continue
+        details = row.get("details")
+        if not isinstance(details, Mapping):
+            continue
+        if details.get("proposalId") == proposal_id:
+            found.append(row)
+    return found
+
+
+def judge_journalled_rejection(
+    snapshot: Any,
+    *,
+    proposal_id: str,
+    expected_reason: str,
+    expected_control: str | None = None,
+) -> Verdict:
+    """The refusal is in the operator's journal, once, and says what it was.
+
+    `engine.last` is not evidence of this. It holds exactly one decision, it
+    is overwritten by the next proposal, and it lives in the Durable Object's
+    own state; the journal is a separate store with a separate write, which is
+    precisely why it is worth asserting separately. An unrelated event that
+    happens to be nearby is not accepted either: the entry has to name this
+    proposal.
+    """
+    if not isinstance(snapshot, Mapping):
+        return _no("the desk snapshot could not be read", blocker="no-snapshot")
+    if "journal" not in snapshot:
+        return _no(
+            "this desk view carries no journal to check",
+            blocker="no-journal-in-snapshot",
+        )
+
+    about = journal_events(snapshot, proposal_id=proposal_id)
+    if not about:
+        return _no(
+            f"nothing in the journal mentions {proposal_id}",
+            blocker="not-journalled",
+        )
+
+    rejections = [row for row in about if row.get("type") == REJECTION_EVENT]
+    if not rejections:
+        kinds = sorted({str(row.get("type")) for row in about})
+        return _no(
+            f"the journal has {kinds} for this proposal, not a refusal",
+            blocker="wrong-event-type",
+        )
+    if len(rejections) != 1:
+        return _no(
+            f"{len(rejections)} refusal entries for one proposal",
+            blocker="duplicate-journal-entry",
+        )
+
+    entry = rejections[0]
+    if entry.get("severity") != "warning":
+        return _no(
+            f"the refusal was journalled at severity {entry.get('severity')!r}",
+            blocker="wrong-severity",
+        )
+
+    details = entry.get("details")
+    details = details if isinstance(details, Mapping) else {}
+    if details.get("reason") != expected_reason:
+        return _no(
+            f"the journal says {details.get('reason')!r}, not {expected_reason!r}",
+            blocker=f"journal-reason-{details.get('reason')}",
+        )
+    if expected_control is not None and details.get("control") != expected_control:
+        return _no(
+            f"the journal names {details.get('control')!r} as the limit, "
+            f"not {expected_control!r}",
+            blocker=f"journal-control-{details.get('control')}",
+        )
+
+    named = f" ({expected_control})" if expected_control else ""
+    return _ok(f"journalled once as {expected_reason}{named}")
+
+
+def judge_journal_unchanged_by_retry(
+    before: Any,
+    after: Any,
+    *,
+    proposal_id: str,
+) -> Verdict:
+    """A retry replayed the first decision and wrote nothing new.
+
+    The duplicate is answered from the ledger claim without the desk deciding
+    again, so a second journal entry would mean the claim had been missed --
+    the same failure that, on an acceptance, would be a second position.
+    """
+    first = journal_events(before, proposal_id=proposal_id)
+    second = journal_events(after, proposal_id=proposal_id)
+    if not first:
+        return _no(
+            f"nothing was journalled for {proposal_id} to begin with",
+            blocker="not-journalled",
+        )
+    if len(second) != len(first):
+        return _no(
+            f"the retry took the journal from {len(first)} to {len(second)} "
+            "entries for one proposal",
+            blocker="journal-grew-on-retry",
+        )
+
+    ids_before = [row.get("id") for row in first]
+    ids_after = [row.get("id") for row in second]
+    if ids_before != ids_after:
+        return _no("the journal entries changed identity on retry",
+                   blocker="journal-rewritten")
+    return _ok(f"{len(first)} journal entry unchanged by the retry")
+
+
+def judge_rejection_retry(
+    first: DeskAnswer,
+    retry: DeskAnswer,
+    *,
+    proposal_id: str,
+    positions_before: int,
+    positions_after: int,
+) -> Verdict:
+    """A refused proposal, sent again, gets the first refusal back verbatim.
+
+    `judge_retry` is for an accepted original and refuses to judge anything
+    else, which is right: "the retry matched" means something different when
+    the first answer opened positions. This is the rejected half of the same
+    guarantee -- the ledger claim replays the stored decision without the desk
+    deciding again, so the answer must be identical and nothing may be opened.
+
+    Every comparison is against `first`, captured before the retry was sent.
+    """
+    if not first.decided:
+        return _no("there is no first decision to replay", blocker="no-original")
+    if first.kind != "rejected":
+        return _no(
+            f"the original was {first.kind}, so this is not a rejected-retry test",
+            blocker="original-not-rejected",
+        )
+    if retry.kind == "malformed":
+        return _no(f"the retry could not be read: {retry.detail}")
+    if retry.kind == "edge-error":
+        return _no(f"the retry was refused at the edge as {retry.reason}")
+    if retry.proposal_id != proposal_id or first.proposal_id != proposal_id:
+        return _no(
+            f"the retry must reuse the original id: sent {proposal_id!r}, "
+            f"first answered {first.proposal_id!r}, retry answered {retry.proposal_id!r}"
+        )
+    if retry.kind != first.kind:
+        return _no(f"the retry answered {retry.kind}, the original {first.kind}")
+    if retry.reason != first.reason:
+        return _no(f"the retry says {retry.reason!r}, the original {first.reason!r}")
+    if retry.http != first.http:
+        return _no(f"the retry answered HTTP {retry.http}, the original {first.http}")
+
+    opened = positions_after - positions_before
+    if opened != 0:
+        return _no(f"the retry of a refused proposal gained {opened} position(s)")
+    return _ok(f"the refusal was replayed as {retry.reason}; nothing opened")
