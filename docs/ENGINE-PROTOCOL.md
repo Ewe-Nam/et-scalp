@@ -416,6 +416,12 @@ it would describe the desk's contents to the least trusted component in the
 system. Added in Master 03.3 so that an acceptance test can assert the control
 it aimed at rather than the family it belongs to.
 
+> **Master 03.3.1.** The same control is written to the operator's journal
+> entry for the refusal (`details.control`, beside `details.reason`), for the
+> same reason and with the same limit: the journal is the operator's own
+> record, read back through their authenticated session. It is still not on
+> the wire.
+
 ### Connectivity — `engine-not-connected`
 
 **Added in Master 03.3.** A bound desk refuses a proposal unless it has
@@ -446,6 +452,15 @@ every individual decision is still recorded in full on the ledger and in
 positions does not go through admission, and an engine going quiet must never
 strand an open book. Existing positions keep their normal paper lifecycle
 throughout; what stops is the opening of new ones.
+
+**Updated 2026-12-14 (Master 03.3.1).** The gate and the connectivity state
+shown on the operator's panel are now one classification rather than two
+readings of it. An unreadable heartbeat — missing, `null`, `NaN`, an infinity,
+a string from a bad migration — reads as `never-seen` everywhere, and one more
+than a window in the future reads as `absent`. Previously the panel could
+have called an infinite timestamp *connected* while the gate refused it. The
+thresholds themselves are unchanged. See
+[`MASTER-03.3.1-CONCURRENCY-AND-ACCEPTANCE-REPORT.md`](MASTER-03.3.1-CONCURRENCY-AND-ACCEPTANCE-REPORT.md).
 
 ### Authorization — who may reach which desk
 

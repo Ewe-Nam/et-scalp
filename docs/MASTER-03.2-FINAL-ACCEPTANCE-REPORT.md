@@ -393,6 +393,12 @@ local run**, and remain unverified in production.
 3. Run `engine/scripts/verify_deployed.py --desk <test desk id> --bound
    --session-file <cookie file>`, and `--g` for Test G.
 
+> **Updated 2026-12-14 (Master 03.3.1).** The deployment under test is now
+> version `72e468b8-e283-4448-83ba-d1a114de6448`, which serialises the desk's
+> state transitions, makes the heartbeat classification consistent, and adds
+> deployed journal assertions to D3. A, D and G are unchanged in status —
+> still NOT RUN, same blocker.
+>
 > **Updated 2026-12-14 (Master 03.3).** The deployment under test has moved on
 > to version `92fc89fe-7d10-44b7-b33e-ae45c92ae311`, which adds a server-side
 > engine-connectivity gate on proposal admission and a named risk control on

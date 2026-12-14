@@ -6,6 +6,17 @@
 **Deployed version:** `92fc89fe-7d10-44b7-b33e-ae45c92ae311` (2026-12-14)
 **Execution mode:** PAPER ONLY. No broker order was placed, and no code added a path to one.
 
+> **Reviewed 2026-12-14 (Master 03.3.1).** Four findings from the review of
+> this phase are closed in
+> [`MASTER-03.3.1-CONCURRENCY-AND-ACCEPTANCE-REPORT.md`](MASTER-03.3.1-CONCURRENCY-AND-ACCEPTANCE-REPORT.md):
+> a check-in could be lost to a concurrent tick or command (the journal and
+> quote I/O sat between the read and the write); `connectivity()` could call an
+> infinite or future timestamp connected while the gate refused it; the D3
+> ceiling precondition read totals and `defaults` rather than production's
+> account-scoped, override-resolved sum; and D3 did not inspect the journal.
+> Nothing recorded below is withdrawn — the deployed state of A, D and G is
+> unchanged, and still NOT RUN.
+>
 > **What this phase is, and is not.** Two gaps found while reviewing Master
 > 03.2.1 are closed. Production acceptance tests A, D and G are **still
 > outstanding** — they need the dedicated test operator signed in, which has
