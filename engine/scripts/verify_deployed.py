@@ -46,6 +46,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -174,11 +175,13 @@ def main() -> int:
                     help="File holding the test operator's Cookie header. Required by --bound.")
     ap.add_argument("--g", action="store_true",
                     help="Run Test G. It waits out the engine's absence window.")
-    ap.add_argument("--only", choices=["main", "d3"], default="main",
+    ap.add_argument("--only", choices=["main", "d3", "g3"], default="main",
                     help="Which phase to run. `d3` runs only the position-ceiling "
                          "test, for a desk the operator has tightened so the "
                          "ceiling binds; the other bound tests need room and "
-                         "would be refused by that same ceiling.")
+                         "would be refused by that same ceiling. `g3` runs only "
+                         "the outage sequence, which needs the room every other "
+                         "bound test spends.")
     ap.add_argument("--pace", type=int, default=65,
                     help="Seconds to wait after A's fills so the desk's "
                          "per-minute order limit does not refuse D. 0 to skip.")
@@ -206,6 +209,28 @@ def main() -> int:
     print(f"target {args.base}")
     print(f"desk   {short(desk_id)}  (authorized)")
     print(f"run    {run}\n")
+
+    # ---------------------------------------------------------------- g3
+    # Master 03.4.1. The isolated outage run. It branches here, ahead of
+    # every other test, because each of them submits a proposal and an
+    # accepted one spends the risk budget G3 needs. In Master 03.4 the run
+    # reached G3 having already opened positions through A, D1 and D2.
+    if args.only == "g3":
+        contract = acc.judge_g3_arguments(
+            only=args.only, bound=args.bound, session_file=args.session_file)
+        if not contract.ok:
+            print(f"BLOCKED  g3-only cannot start\n         {contract.detail}")
+            blockers.append(f"g3-only: {contract.blocker}")
+            failed.append("g3-only could not be run: its arguments are incomplete")
+            return report()
+        cookie = read_cookie(args.session_file)
+        if cookie is None:
+            print("BLOCKED  g3-only cannot start\n"
+                  "         the session file holds no Cookie header")
+            blockers.append("g3-only: unreadable-session-file")
+            failed.append("g3-only could not be run: the session file is unusable")
+            return report()
+        return g3_only(args, token=token, desk_id=desk_id, run=run, cookie=cookie)
 
     # ---------------------------------------------------------------- E
     # An existing desk this engine was never granted. The id is well formed
@@ -715,6 +740,174 @@ def main() -> int:
                              positions_before=held,
                              positions_after=acc.count_positions(snap_final) or held),
         status)
+
+    return report()
+
+
+def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
+            send=None, read=None, nap=None) -> int:
+    """
+    Master 03.4.1. The outage sequence, run on its own.
+
+    Why it exists. On a bound desk every other acceptance test submits a
+    proposal, and an accepted one spends the account's risk budget. Master
+    03.4's run opened positions through A, D1 and D2 before G3 began, and by
+    the time G0 asked for the one position the outage was meant to close,
+    the desk had spent its daily loss limit and refused everything. Running
+    the whole suite to reach its last test is what made that last test
+    unreachable.
+
+    What it does differently, besides running less:
+
+      * It checks the three day-stopping halts BEFORE sending anything.
+        `will_take_an_entry` does not, and said yes to the desk that refused
+        every proposal in Master 03.4. A blocker reported here costs nothing;
+        the same blocker discovered by sending a proposal costs an entry.
+      * It opens exactly one position, G0, and says so before it does.
+      * It drops G6. G5 already establishes that the desk sees the engine
+        again, by reading the desk, and opening another position to prove a
+        thing already proved is budget spent for nothing.
+      * It sends no heartbeat between the start of the outage and G5. The
+        poll is the only thing that records contact, so one sent in between
+        would end the outage it is measuring.
+
+    `send`, `read` and `nap` are injected so the sequence can be driven by a
+    test without a network or a four-minute wait.
+    """
+    send = send or (lambda path, payload: post(args.base, token, path, payload))
+    read = read or (lambda: desk(args.base, cookie))
+    nap = nap or time.sleep
+
+    now = lambda: int(time.time() * 1000)
+    snap = read()
+
+    pre = acc.judge_g3_preconditions(snap, now_ms=now())
+    if not pre.ok:
+        print(f"BLOCKED  g3-only preconditions are not met\n         {pre.detail}")
+        if pre.blocker in ("daily-loss", "max-drawdown", "consecutive-losses"):
+            print("         This is the desk's own risk control, working. The "
+                  "harness will not raise a limit to get past it.")
+        blockers.append(f"g3-only: {pre.blocker}")
+        skipped.append("G1-G5: the desk could not start the outage sequence")
+        return report()
+
+    mid = acc.live_mid(snap)
+    target = mid + args.g_tp
+    wait = args.g_wait
+    print("plan   g3-only, in order:")
+    print("         G1  confirm the desk sees a connected engine")
+    print(f"         G0  submit ONE market proposal, take-profit {target:.2f} "
+          f"against a mark of {mid:.2f}")
+    print(f"         --  stop contact for {wait}s, crossing the "
+          f"{acc.ENGINE_STALE_SECONDS * 2}s absence threshold")
+    print("         G2  no new position opens while the engine is absent")
+    print("         G3  the desk keeps managing the book it already holds")
+    print("         G3a the held position reaches its close during the outage")
+    print("         G3b/c/d history, journal and no duplication")
+    print("         G4  a proposal from an absent engine is refused")
+    print("         G5  the desk sees the engine again (read only; no G6 entry)")
+    print(f"       {pre.detail}")
+    print(f"\nG  stopping contact for {wait}s after G0. Stop the Python agent NOW.\n")
+
+    status, _ = send("/api/engine/poll",
+                     {"agentVersion": "verify", "state": "idle", "startedAt": 0,
+                      "deskId": desk_id})
+    snap = read() or snap
+    say("G1 the bound desk sees a connected engine",
+        acc.judge_connectivity(snap, now_ms=now(), expected="connected"), status)
+
+    # G0. The one deliberate entry. An ordinary proposal through the ordinary
+    # route; the only thing chosen is where the take-profit sits, which is the
+    # proposing engine's to choose. The desk admits it, or does not, on its own.
+    pid_open = f"verify-{run}-g3-open"
+    before_open = acc.open_tickets(snap)
+    held_before = acc.count_positions(snap) or 0
+    status, body = send("/api/engine/proposal",
+                        {"proposal": proposal(desk_id, pid_open, entryType="market",
+                                              stopLoss=mid * 0.99,
+                                              takeProfits=[target])})
+    snap_open = read() or snap
+    held_after = acc.count_positions(snap_open)
+    opened = acc.judge_acceptance(acc.read_answer(status, body), proposal_id=pid_open,
+                                  positions_before=held_before,
+                                  positions_after=held_after
+                                  if held_after is not None else held_before)
+    say("G0 one position is opened for the outage to close", opened, status)
+    watch = sorted(acc.open_tickets(snap_open) - before_open, key=str)
+    print(f"         watching ticket(s) {', '.join(str(t) for t in watch) or 'none'}")
+
+    # A refused G0 ends the run. Trying again with different numbers would be
+    # the harness negotiating with a risk control, which is the one thing it
+    # must never do.
+    if not opened.ok:
+        print("BLOCKED  the desk refused the one proposal g3-only is allowed to "
+              "send.\n         No alternative will be tried: a harness that "
+              "retries until something is accepted is not testing the desk.")
+        blockers.append(f"G0: {opened.blocker}")
+        skipped.append("G2-G5: no position was opened for the outage to close")
+        return report()
+
+    journal_before = snap_open.get("journal")
+    began = datetime.now(timezone.utc)
+    print(f"         outage begins {began.strftime('%H:%M:%SZ')}; "
+          f"no heartbeat will be sent until G5")
+    nap(wait)
+
+    snap_gone = read() or {}
+    ended = datetime.now(timezone.utc)
+    print(f"         outage window closed {ended.strftime('%H:%M:%SZ')}")
+    say("G2 the engine is absent, nothing opened, the episode logged once",
+        acc.judge_absence(snap_gone, now_ms=now(), positions_before=held_before + 1,
+                          journal_before=journal_before), 0)
+    say("G3 the desk kept managing the book it already held",
+        acc.judge_positions_managed(snap_open, snap_gone), 0)
+
+    closed_through = acc.judge_closed_through_lifecycle(snap_open, snap_gone)
+    say("G3a a held position reached its close with the engine absent",
+        closed_through, 0)
+    if closed_through.ok:
+        shut = sorted(acc.open_tickets(snap_open) - acc.open_tickets(snap_gone), key=str)
+        say("G3b the closed trade is in history under its own ticket",
+            acc.judge_closure_history(snap_gone, shut), 0)
+        say("G3c the journal records the closure once",
+            acc.judge_closure_journalled(snap_gone, journal_before, shut), 0)
+        say("G3d nothing was duplicated by the outage",
+            acc.judge_no_duplicate_book(snap_open, snap_gone), 0)
+    else:
+        print("NOT RUN  G3b-G3d the closure could not be inspected\n"
+              f"         {closed_through.detail}")
+        skipped.append("G3b-G3d: nothing closed inside the outage window")
+
+    # G4's probe is a proposal, and it is meant to be refused. It opens
+    # nothing by design, and the judgement asserts that it opened nothing.
+    lv = acc.price_levels(mid)
+    pid_absent = f"verify-{run}-g3-absent"
+    held_gone = acc.count_positions(snap_gone)
+    status, body = send("/api/engine/proposal",
+                        {"proposal": proposal(desk_id, pid_absent, entryType="limit",
+                                              entryPrice=lv["entry"], stopLoss=lv["stop"],
+                                              takeProfits=[lv["target"]])})
+    snap_after = read() or {}
+    say("G4 a proposal from an absent engine is refused, opening nothing",
+        acc.judge_connectivity_rejection(
+            acc.read_answer(status, body), proposal_id=pid_absent,
+            positions_before=held_gone if held_gone is not None else -1,
+            positions_after=acc.count_positions(snap_after)
+            if acc.count_positions(snap_after) is not None else -2), status)
+    say("G4a the connectivity refusal is in the operator's journal",
+        acc.judge_journalled_rejection(
+            snap_after, proposal_id=pid_absent,
+            expected_reason="engine-not-connected"), 0)
+
+    # G5 only. Reconnection is a property of the desk's view, which reading it
+    # establishes; G6 would open another position to say the same thing.
+    send("/api/engine/poll",
+         {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
+    snap_back = read() or {}
+    say("G5 the engine reconnects and the desk sees it",
+        acc.judge_recovery(snap_back, now_ms=now()), 0)
+    print("         G6 is deliberately not run here: it opens a position to "
+          "prove what G5 just read.")
 
     return report()
 

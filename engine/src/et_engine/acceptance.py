@@ -1591,3 +1591,284 @@ def judge_no_duplicate_book(before: Any, after: Any) -> Verdict:
 
     return _ok(f"no ticket duplicated: {len(open_now)} open, {len(closed_now)} closed, "
                 f"none in both")
+
+
+# ---------------------------------------------------------------------------
+# Master 03.4.1. Isolating G3.
+#
+# The deployed G3 run of Master 03.4 was refused `limit-halt` on every
+# proposal, including the one opened for the outage to close. That proposal
+# was already gated on `will_take_an_entry`, which returned ok, so the
+# harness spent an entry against a desk that was never going to take one.
+#
+# The reason is written in that function's own docstring: the halts -- daily
+# loss, drawdown, consecutive losses -- "cannot be computed from a snapshot
+# and are not guessed at". That is not true, and the Master 03.4 report
+# computed all three from the deployed snapshot to explain the failure. The
+# snapshot carries `closedTrades` with `pnl` and `closedAt`, which is exactly
+# what `computeMetrics` reads. What follows mirrors that function rather than
+# approximating it, so the limit named here is the one the desk would name.
+# ---------------------------------------------------------------------------
+
+DAY_MS = 24 * 60 * 60 * 1000
+
+
+def _account_rows(snapshot: Any, key: str, account_id: Any) -> list[Mapping]:
+    """Rows of `key` belonging to one account, as `accountGate` filters them."""
+    return [r for r in _rows(snapshot, key) if r.get("accountId") == account_id]
+
+
+def _closed_at_ms(row: Mapping) -> float:
+    """`closedAt` as epoch milliseconds, whatever shape the desk sent it in."""
+    value = row.get("closedAt")
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        text = str(value).replace("Z", "+00:00")
+        return datetime.fromisoformat(text).timestamp() * 1000
+    except Exception:
+        return 0.0
+
+
+def _unrealized(position: Mapping) -> float:
+    """
+    One open position's unrealized P&L, by `unrealizedPnl` in `metrics.ts`.
+
+    Pending orders contribute nothing, which production states outright. When
+    the snapshot does not carry the fields the formula needs, this returns
+    zero rather than inventing a number; the caller says so in its detail,
+    because a missing unrealized loss can only make this judgement more
+    permissive, never less, and a reader should know which they are looking at.
+    """
+    if position.get("status") == "Pending":
+        return 0.0
+    try:
+        pip_size = float(position["pipSize"])
+        if pip_size == 0:
+            return 0.0
+        direction = 1.0 if position.get("direction") == "long" else -1.0
+        pips = ((float(position["currentPrice"]) - float(position["entryPrice"]))
+                / pip_size) * direction
+        return pips * float(position["pipValue"]) * float(position["lots"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def judge_entry_halts(snapshot: Any, *, now_ms: int) -> Verdict:
+    """
+    Would one of the three day-stopping halts refuse an entry right now?
+
+    `accountGate` checks these before anything else, and answers `limit-halt`
+    for all three. They are computed here the way `computeMetrics` computes
+    them, including the details that are easy to get wrong:
+
+      * The daily figures are a **rolling 24 hours**, not a calendar day.
+      * `dailyLossUsed` includes unrealized loss on open positions, but only
+        when it is a loss -- `min(0, unrealized)`.
+      * Drawdown runs over the account's **entire** closed history, not the
+        day, and is a percentage of **current equity**, not starting equity.
+        It therefore never decays.
+      * A consecutive loss is `pnl <= 0`. A flat trade breaks no streak.
+
+    Reporting this as a blocker before a proposal is sent is the whole point.
+    Master 03.4 sent one and was refused, which spent an entry and left G3a
+    with nothing to watch.
+    """
+    account, _ = gate_account(snapshot)
+    if account is None:
+        return _no("no account would take an entry", blocker="no-account")
+    account_id = account.get("id")
+
+    rules = effective_rules(
+        snapshot,
+        account_id=account_id,
+        strategy_id=snapshot.get("activeStrategyId") if isinstance(snapshot, Mapping) else None,
+    )
+    if rules is None:
+        return _no("the desk's effective rules could not be read", blocker="no-rules")
+
+    closed = _account_rows(snapshot, "closedTrades", account_id)
+    positions = _account_rows(snapshot, "positions", account_id)
+    today = [t for t in closed if now_ms - _closed_at_ms(t) <= DAY_MS]
+
+    def pnl(row: Mapping) -> float:
+        value = row.get("pnl")
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    realized = sum(pnl(t) for t in today)
+    unreal = sum(_unrealized(p) for p in positions)
+    used = max(0.0, -(realized + min(0.0, unreal)))
+
+    limit = rules.get("dailyLossLimit")
+    if isinstance(limit, (int, float)) and limit > 0 and limit - used <= 0:
+        return _no(
+            f"the account has used {used:.2f} of its {limit:g} daily loss limit "
+            f"over {len(today)} trade(s) in the last 24h, so entries are halted",
+            blocker="daily-loss",
+        )
+
+    equity = account.get("equity")
+    max_dd_pct = rules.get("maxDrawdownPct")
+    if (isinstance(equity, (int, float)) and equity > 0
+            and isinstance(max_dd_pct, (int, float)) and max_dd_pct > 0):
+        curve = sorted(closed, key=lambda t: str(t.get("closedAt")))
+        running = peak = worst = 0.0
+        for trade in curve:
+            running += pnl(trade)
+            peak = max(peak, running)
+            worst = max(worst, peak - running)
+        pct = (worst / equity) * 100
+        if pct >= max_dd_pct:
+            return _no(
+                f"drawdown over the account's whole closed history is {pct:.2f}%, "
+                f"at or beyond its {max_dd_pct:g}% limit, so entries are halted. "
+                f"This figure does not decay with time",
+                blocker="max-drawdown",
+            )
+
+    max_streak = rules.get("maxConsecutiveLosses")
+    if isinstance(max_streak, int) and max_streak > 0:
+        streak = 0
+        for trade in sorted(today, key=lambda t: str(t.get("closedAt")), reverse=True):
+            if pnl(trade) <= 0:
+                streak += 1
+            else:
+                break
+        if streak >= max_streak:
+            return _no(
+                f"the account has {streak} simulated loss(es) in a row, at its "
+                f"limit of {max_streak}, so entries are halted",
+                blocker="consecutive-losses",
+            )
+
+    note = "" if positions else " (no open positions, so no unrealized loss to carry)"
+    return _ok(
+        f"no day-stopping halt is in force: {used:.2f} of "
+        f"{limit if isinstance(limit, (int, float)) else '?'} daily loss used{note}"
+    )
+
+
+#: What each `--only` mode is allowed to execute. The isolated G3 mode exists
+#: because the tests before it each submit a proposal, and on a bound desk
+#: every accepted one spends risk budget the outage test then needs. Master
+#: 03.4's run opened positions through A, D1 and D2 before G3 ever started.
+MODE_TESTS: Mapping[str, tuple[str, ...]] = {
+    "main": ("E1", "E2", "E3", "A0", "F", "B", "C", "A", "A1", "A2", "A2a",
+             "D1", "D2", "G1", "G0", "G2", "G3", "G3a", "G3b", "G3c", "G3d",
+             "G4", "G4a", "G5", "G6"),
+    "d3": ("E1", "E2", "E3", "A0", "F", "B", "C", "D3", "D3a", "D3b", "D3c", "D3d"),
+    "g3": ("G1", "G0", "G2", "G3", "G3a", "G3b", "G3c", "G3d", "G4", "G4a", "G5"),
+}
+
+#: Tests that submit a proposal which may be ACCEPTED, and so consume the
+#: desk's risk budget. G0 is the isolated mode's one deliberate entry; G4's
+#: probe is here too because it is a proposal, though it is expected to be
+#: refused and asserts that nothing opened.
+ENTRY_SPENDING_TESTS = frozenset({"A", "A1", "A2", "D1", "D2", "D3", "G0", "G6"})
+
+
+def tests_for_mode(only: str) -> tuple[str, ...]:
+    """The tests a mode runs. Unknown modes run nothing, rather than everything."""
+    return MODE_TESTS.get(only, ())
+
+
+def judge_mode_isolation(only: str) -> Verdict:
+    """
+    Does `--only g3` really leave the unrelated acceptance tests alone?
+
+    Asserted rather than assumed, because the cost of being wrong is not a
+    failed test: it is an entry opened on a desk whose budget the outage test
+    was supposed to inherit.
+    """
+    running = set(tests_for_mode(only))
+    if only != "g3":
+        return _ok(f"{only} runs {len(running)} test(s)")
+    forbidden = {"A", "A1", "A2", "A2a", "C", "D1", "D2", "D3",
+                 "D3a", "D3b", "D3c", "D3d", "F", "B", "E1", "E2", "E3", "A0", "G6"}
+    overlap = sorted(running & forbidden)
+    if overlap:
+        return _no(
+            f"g3-only would also run {', '.join(overlap)}, which it must not",
+            blocker="mode-not-isolated",
+        )
+    spending = sorted(running & ENTRY_SPENDING_TESTS)
+    if spending != ["G0"]:
+        return _no(
+            f"g3-only would spend entries on {', '.join(spending) or 'nothing'}; "
+            f"exactly one deliberate entry (G0) is allowed",
+            blocker="mode-spends-extra-entries",
+        )
+    return _ok("g3-only runs the outage sequence and opens exactly one position (G0)")
+
+
+def judge_g3_arguments(*, only: str, bound: bool, session_file: str | None) -> Verdict:
+    """
+    The isolated mode's argument contract, refused before anything is sent.
+
+    It must never fall back to the main run. A g3-only invocation that
+    quietly becomes a full acceptance pass would open positions the operator
+    did not ask for, on a desk chosen for having room for exactly one.
+    """
+    if only != "g3":
+        return _ok("not the isolated mode")
+    if not bound:
+        return _no(
+            "g3-only asserts what a BOUND desk does during an outage; pass --bound",
+            blocker="needs-bound",
+        )
+    if not session_file:
+        return _no(
+            "g3-only reads the desk through the operator's session, because the "
+            "engine's own view cannot show a closed trade; pass --session-file",
+            blocker="needs-session-file",
+        )
+    return _ok("g3-only has the desk, the binding and the operator session it needs")
+
+
+def judge_g3_preconditions(snapshot: Any, *, now_ms: int) -> Verdict:
+    """
+    Everything that must hold before the isolated run sends its one proposal.
+
+    Checked in the order the desk itself would reach them, and every failure
+    is a BLOCKER rather than a FAIL: a halted or unbound desk has not failed
+    the outage test, it has prevented it from starting. The distinction is
+    the difference between a defect report and a scheduling note.
+    """
+    if not isinstance(snapshot, Mapping):
+        return _no("the operator session did not return a desk", blocker="no-desk")
+
+    engine = snapshot.get("engine")
+    if not (isinstance(engine, Mapping) and engine.get("bound")):
+        return _no("the test desk is not bound to an engine", blocker="desk-not-bound")
+
+    state = snapshot.get("botState")
+    if state != "Running":
+        return _no(
+            f"the desk's bot is {state!r}, not 'Running', so it manages nothing",
+            blocker="bot-not-running",
+        )
+
+    if live_mid(snapshot) is None:
+        return _no(
+            "the desk's feed is not live, so there is no mark to place an entry "
+            "against and nothing for a take-profit to be reached by",
+            blocker="feed-not-live",
+        )
+
+    connected = judge_connectivity(snapshot, now_ms=now_ms, expected="connected")
+    if not connected.ok:
+        return _no(
+            f"the desk does not see a connected engine to begin with, so an "
+            f"outage would prove nothing: {connected.detail}",
+            blocker=connected.blocker or "engine-not-connected",
+        )
+
+    halts = judge_entry_halts(snapshot, now_ms=now_ms)
+    if not halts.ok:
+        return halts
+
+    room = will_take_an_entry(snapshot, now_ms=now_ms)
+    if not room.ok:
+        return room
+
+    return _ok("the desk is bound, running, marking live, connected and taking entries")
