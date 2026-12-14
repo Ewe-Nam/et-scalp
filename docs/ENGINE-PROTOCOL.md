@@ -407,6 +407,13 @@ its own list: `desk-not-bound`, `engine-not-connected`, `wrong-desk`,
 `risk-blocked`, `limit-halt`. A repeated id is `duplicate` (200, replaying the
 original decision) or `idempotency-conflict` (422).
 
+> **Master 03.3.3, 2026-12-14.** The desk's `expired` is unreachable from
+> outside. `admitProposal` checks it ahead of the bot-state and connectivity
+> gates, but the edge rejects a past `expiresAt` with 400 first, so the 422
+> can only arise from a proposal that expires *in flight* — between the edge
+> accepting it and the Durable Object deciding it. It is listed above because
+> the desk really does answer it, not because a caller can provoke it.
+
 `risk-blocked` is a family, not a limit: the desk answers it for the position
 ceiling, open-setup and frequency limits, an exposure cap and a spread cap
 alike. **Which** limit fired is recorded on the desk's own stored record, as
