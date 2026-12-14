@@ -510,3 +510,27 @@ No history was rewritten.
 ---
 
 Master 04 was not begun.
+
+---
+
+## 16. Superseded by Master 03.2 — final corrections and acceptance
+
+Added 2026-12-14. This report describes the state of the branch at `349fb17`.
+Two defects it left behind were found in review and fixed in Master 03.2, and
+some of what is recorded above has since been superseded:
+
+| From this report | What changed in Master 03.2 |
+|---|---|
+| `pruneLedger()` as four bare awaits | The whole sweep now runs inside `blockConcurrencyWhile`, closing a race in which two sweeps could delete a live idempotency claim and let one proposal open two positions (`51acf3d`) |
+| Error handling around the Durable Object | A complete outer boundary on the desk, and `desk-unavailable` reported as an **unknown outcome** rather than a rejection (`51acf3d`), with the URL parse moved inside that boundary after review (`4501457`) |
+| Preview URLs shown only by 404 probes | Read back from Cloudflare's own API: `subdomain.previews_enabled = false` |
+| Deployed verification on version `c0696cab` | Re-run on version `5528cea8-26ee-4692-b525-e0d9179d3980`: 7 passed, 0 failed |
+| TypeScript suite at 349 tests | 404 tests, none removed, weakened, skipped or rewritten |
+| Test operator and local state (§11b) | Local test credentials removed; a **production** test operator and its temporary grant are retained and documented |
+
+The §10 browser inspection above remains a **local** observation. Master 03.2
+did not promote it to deployed browser verification, which is recorded there as
+not run.
+
+Full evidence, including the acceptance tests that remain blocked:
+[`MASTER-03.2-FINAL-ACCEPTANCE-REPORT.md`](MASTER-03.2-FINAL-ACCEPTANCE-REPORT.md).
