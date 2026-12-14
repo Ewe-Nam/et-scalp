@@ -1,10 +1,58 @@
 import { env } from "cloudflare:workers";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { drizzle } from "drizzle-orm/d1";
 import { authOptions } from "./options";
+import {
+  SIGN_IN_ACCOUNT_RULE,
+  accountKey,
+  judgeAttempt,
+} from "./account-limit";
 import * as schema from "./schema";
+
+const SIGN_IN_PATH = "/sign-in/email";
+
+/**
+ * Count one attempt against an account and say whether it may proceed.
+ *
+ * The statement is the whole of `stepAttempt` from `./account-limit`, written
+ * as SQL so that the read, the decision and the write are one atomic step in
+ * D1 rather than three that two isolates could interleave. The `CASE` arms are
+ * that function's two branches: a window that has run out starts again at one,
+ * and a window still open counts up without moving its own start. `RETURNING`
+ * hands back what was stored, so nothing has to be read again to judge it.
+ */
+async function countSignInAttempt(key: string, now: number) {
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limit (id, key, count, last_request)
+     VALUES (?1, ?2, 1, ?3)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN ?3 - rate_limit.last_request >= ?4
+                    THEN 1 ELSE rate_limit.count + 1 END,
+       last_request = CASE WHEN ?3 - rate_limit.last_request >= ?4
+                           THEN ?3 ELSE rate_limit.last_request END
+     RETURNING count, last_request`,
+  )
+    .bind(key, key, now, SIGN_IN_ACCOUNT_RULE.windowMs)
+    .first<{ count: number; last_request: number }>();
+
+  // Fail closed only on a missing row, which RETURNING should make impossible;
+  // treating an unreadable result as "allowed" would hand an attacker a way to
+  // switch the limit off by breaking the write.
+  if (!row) {
+    throw new APIError("TOO_MANY_REQUESTS", {
+      message: "Too many sign-in attempts. Try again later.",
+    });
+  }
+
+  return judgeAttempt(
+    { count: row.count, lastRequest: row.last_request },
+    now,
+    SIGN_IN_ACCOUNT_RULE,
+  );
+}
 
 function createAuth() {
   const secret = env.BETTER_AUTH_SECRET;
@@ -37,6 +85,49 @@ function createAuth() {
       provider: "sqlite",
       schema,
     }),
+    hooks: {
+      /**
+       * The per-account half of the sign-in limit. Better Auth's own rule
+       * still runs — this does not replace it — and bounds one address; this
+       * bounds one account however many addresses it is attacked from.
+       *
+       * It runs before the credential is checked and spends the budget for
+       * every address alike, so the 429 is the same whether or not anyone
+       * holds that address. The response says nothing a guesser could use.
+       */
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== SIGN_IN_PATH) return;
+        const email = (ctx.body as { email?: unknown } | undefined)?.email;
+        if (typeof email !== "string" || email.length === 0) return;
+
+        const key = await accountKey(email, secret);
+        const verdict = await countSignInAttempt(key, Date.now());
+        if (verdict.allowed) return;
+
+        throw new APIError("TOO_MANY_REQUESTS", {
+          message: "Too many sign-in attempts. Try again later.",
+          // Seconds, as Better Auth's own limiter reports them. It names a
+          // wait, not a reason, and never whether the address is registered.
+          retryAfter: verdict.retryAfterSeconds,
+        });
+      }),
+
+      /**
+       * A sign-in that worked costs nothing. Clearing the bucket is what keeps
+       * the limit aimed at failures: an operator signing in and out through a
+       * working day never accumulates, while a guess loop — which by
+       * definition never reaches here — accumulates every time.
+       */
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== SIGN_IN_PATH) return;
+        if (!ctx.context.newSession) return;
+        const email = (ctx.body as { email?: unknown } | undefined)?.email;
+        if (typeof email !== "string" || email.length === 0) return;
+
+        const key = await accountKey(email, secret);
+        await env.DB.prepare("DELETE FROM rate_limit WHERE key = ?1").bind(key).run();
+      }),
+    },
     // Must come last. It lets Server Actions — the sign-in and sign-out forms —
     // write the session cookie, which they otherwise cannot do.
     plugins: [nextCookies()],
