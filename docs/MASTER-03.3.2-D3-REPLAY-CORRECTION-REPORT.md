@@ -2,7 +2,8 @@
 
 **Branch:** `feature/python-engine-foundation`
 **Starting commit:** `acd361a` (clean tree, in sync with origin)
-**Final commit:** see §9
+**Commits:** `b46f510` the harness correction and its tests, `5361397` these
+documents, plus the small follow-up that records these hashes (§9)
 **`main`:** untouched at `9c10f72`
 **Deployed version:** unchanged — `72e468b8-e283-4448-83ba-d1a114de6448`
 **Execution mode:** PAPER ONLY. No broker order, no MT5, no Exness.
@@ -191,9 +192,11 @@ implementation evidence in §4 and §6 is local, and is recorded as local.
 
 ## 9. Git
 
-Two commits on `feature/python-engine-foundation`, listed in the final
-response: the harness correction with its tests, and these documents. Working
-tree clean, branch synchronized with origin, `main` untouched at `9c10f72`.
+Three commits on `feature/python-engine-foundation`: `b46f510` the harness
+correction with its tests, `5361397` these documents, and a follow-up adding
+these hashes to this section -- a plain commit rather than an amend, because
+`5361397` was already pushed and rewriting a pushed commit is not worth the
+tidier history. Working tree clean, branch synchronized with origin, `main` untouched at `9c10f72`.
 No commit was reset, rebased or rewritten. No credential appears in this
 report or in Git.
 
