@@ -443,14 +443,14 @@ def main() -> int:
         ):
             pid_d = f"verify-{run}-{expected}"
             snap_before = desk(args.base, cookie) or {}
-            room = acc.has_entry_room(snap_before)
+            room = acc.will_take_an_entry(snap_before, now_ms=int(time.time() * 1000))
             if not room.ok:
                 print(f"NOT RUN  {label}\n        {room.detail}")
-                print("        The ceiling is reached before the rule under "
-                      "test, so a full book answers risk-blocked and proves "
-                      "nothing here. Close the test desk's paper positions, or "
-                      "raise its ceiling, then re-run. The harness will do "
-                      "neither for you.")
+                print("        `accountGate` reaches this limit before the rule "
+                      "under test, so the desk answers risk-blocked and proves "
+                      "nothing here. Clear the test desk's book, or wait out "
+                      "the window, then re-run. The harness will do neither "
+                      "for you.")
                 failed.append(f"{label}: could not be run against a full book")
                 blockers.append(f"{label}: {room.blocker}")
                 continue
@@ -463,7 +463,8 @@ def main() -> int:
             verdict = acc.judge_desk_rejection(
                 answer, proposal_id=pid_d, expected_reason=expected,
                 positions_before=held if held is not None else -1,
-                positions_after=held_after if held_after is not None else -2)
+                positions_after=held_after if held_after is not None else -2,
+                snapshot=snap_after)
             say(label, verdict, status)
             if verdict.ok:
                 say(f"   the desk's own record agrees: {expected}",
@@ -573,12 +574,17 @@ def main() -> int:
         status)
 
     held_before = acc.count_positions(snap_live) or 0
+    # The journal as it stood when the episode began. Without it, "logged
+    # once" is counted across the desk's whole history, and a test desk that
+    # has been through earlier outages today reads as one that floods.
+    journal_before = snap_live.get("journal")
     time.sleep(wait)
 
     snap_gone = desk(args.base, cookie) or {}
     now_ms = int(time.time() * 1000)
     say("G2 the engine is absent, nothing opened, the episode logged once",
-        acc.judge_absence(snap_gone, now_ms=now_ms, positions_before=held_before), 0)
+        acc.judge_absence(snap_gone, now_ms=now_ms, positions_before=held_before,
+                          journal_before=journal_before), 0)
     say("G3 the desk kept managing the book it already held",
         acc.judge_positions_managed(snap_live, snap_gone), 0)
 
@@ -618,6 +624,17 @@ def main() -> int:
         acc.judge_recovery(snap_back, now_ms=int(time.time() * 1000)), 0)
 
     pid_r = f"verify-{run}-recovered"
+    ready = acc.will_take_an_entry(snap_back, now_ms=int(time.time() * 1000))
+    if not ready.ok:
+        print(f"NOT RUN  G6 normal proposal processing has recovered\n"
+              f"        {ready.detail}")
+        print("        G6 asks whether proposals are ACCEPTED again after the "
+              "outage, which needs a desk that would accept one. Clear the "
+              "test desk's book, or wait out the window, then re-run.")
+        failed.append("G6 could not be run: the desk would refuse any entry")
+        blockers.append(f"G6: {ready.blocker}")
+        return report()
+
     held = acc.count_positions(snap_back) or 0
     status, body = post(args.base, token, "/api/engine/proposal",
                         {"proposal": proposal(desk_id, pid_r, entryType="limit",

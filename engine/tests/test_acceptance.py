@@ -596,9 +596,14 @@ class TestJudgingARiskControlRefusal:
 class TestJudgingTheBookDuringAnOutage:
     def book(self, ids: list[str], closed: list[str] | None = None,
              heartbeat: int = 1_000_000) -> dict:
+        # A closed trade gets a FRESH id and keeps the position's ticket --
+        # what `closedTrade(...)` in src/lib/sim/engine.ts actually does. The
+        # old fixture reused the position's id for the closed trade, which no
+        # desk ever produces, and that is why id-matching looked correct here
+        # while matching nothing in production.
         return {
-            "positions": [{"id": i} for i in ids],
-            "closedTrades": [{"id": i} for i in (closed or [])],
+            "positions": [{"id": f"pos-{i}", "ticket": i} for i in ids],
+            "closedTrades": [{"id": f"trade-{i}", "ticket": i} for i in (closed or [])],
             "journal": [],
             "lastHeartbeat": heartbeat,
             "botState": "Running",
@@ -630,6 +635,16 @@ class TestJudgingTheBookDuringAnOutage:
         verdict = acc.judge_positions_managed(before, after)
         assert not verdict.ok
         assert verdict.blocker == "positions-stranded"
+
+    def test_a_closed_trade_is_matched_by_ticket_not_by_its_new_id(self):
+        before = self.book(["p1", "p2"])
+        after = self.book(["p1"], closed=["p2"], heartbeat=1_002_500)
+        # The closed trade's id is "trade-p2" and the position's was "pos-p2".
+        assert after["closedTrades"][0]["id"] != before["positions"][1]["id"]
+        assert after["closedTrades"][0]["ticket"] == before["positions"][1]["ticket"]
+        verdict = acc.judge_positions_managed(before, after)
+        assert verdict.ok
+        assert "1 closed normally" in verdict.detail
 
     def test_a_frozen_desk_fails_before_anything_else_is_judged(self):
         before = self.book(["p1"])
@@ -1215,3 +1230,141 @@ class TestWhetherAnEntryHasRoom:
         verdict = acc.has_entry_room(snapshot())
         assert not verdict.ok
         assert verdict.blocker
+
+
+class TestCountingOnlyThisEpisodesEntries:
+    NOW = 1_000_000_000
+
+    def snap(self, ids: list[str]) -> dict:
+        return snapshot(
+            positions=2,
+            engine={"bound": True, "lastSeenAt": self.NOW - 400_000, "last": None,
+                    "degraded": {"reason": "engine-absent", "since": self.NOW}},
+            journal=[{"id": i, "type": "engine.degraded",
+                      "details": {"reason": "engine-absent"}} for i in ids],
+        )
+
+    def test_earlier_outages_are_not_counted_against_this_one(self):
+        # Four entries, three of them from outages earlier in the day. Each
+        # one is correct; only the newest belongs to the episode under test.
+        before = self.snap(["e1", "e2", "e3"])
+        after = self.snap(["e1", "e2", "e3", "e4"])
+        verdict = acc.judge_absence(after, now_ms=self.NOW, positions_before=2,
+                                    journal_before=before["journal"])
+        assert verdict.ok, verdict.detail
+
+    def test_flooding_within_the_episode_is_still_caught(self):
+        before = self.snap(["e1"])
+        after = self.snap(["e1", "e2", "e3"])
+        verdict = acc.judge_absence(after, now_ms=self.NOW, positions_before=2,
+                                    journal_before=before["journal"])
+        assert not verdict.ok
+        assert "2 times" in verdict.detail
+
+    def test_an_episode_that_logged_nothing_new_is_still_a_blocker(self):
+        before = self.snap(["e1"])
+        verdict = acc.judge_absence(before, now_ms=self.NOW, positions_before=2,
+                                    journal_before=before["journal"])
+        assert verdict.blocker == "no-degraded-entry"
+
+    def test_without_a_baseline_the_whole_journal_is_counted_as_before(self):
+        verdict = acc.judge_absence(self.snap(["e1", "e2"]), now_ms=self.NOW,
+                                    positions_before=2)
+        assert not verdict.ok
+        assert "2 times" in verdict.detail
+
+    def test_journal_ids_reads_what_it_can_and_ignores_the_rest(self):
+        assert acc.journal_ids([{"id": "a"}, {"id": 3}, "x", {}]) == frozenset({"a"})
+        assert acc.journal_ids(None) == frozenset()
+
+
+class TestWhetherTheDeskWouldTakeAnEntryAtAll:
+    NOW = 1_700_000_000_000
+    desk_at = TestThePositionCeilingPrecondition.desk_at
+
+    def busy(self, *, opened: int = 0, closed: int = 0, minutes_ago: int = 5,
+             **rules) -> dict:
+        from datetime import datetime, timezone, timedelta
+        when = (datetime.fromtimestamp(self.NOW / 1000, timezone.utc)
+                - timedelta(minutes=minutes_ago)).isoformat().replace("+00:00", "Z")
+        snap = self.desk_at(held=opened, ceiling=20, per_setup=1)
+        for i, p in enumerate(snap["positions"]):
+            p.update({"symbol": f"S{i}", "openedAt": when})
+        snap["closedTrades"] = [{"id": f"t{i}", "accountId": "acc-1", "openedAt": when}
+                                for i in range(closed)]
+        snap["defaults"].update(rules)
+        return snap
+
+    def test_a_quiet_desk_would_take_an_entry(self):
+        assert acc.will_take_an_entry(self.busy(), now_ms=self.NOW).ok
+
+    def test_the_position_ceiling_is_still_reported_first(self):
+        snap = self.desk_at(held=6, ceiling=6, per_setup=2)
+        verdict = acc.will_take_an_entry(snap, now_ms=self.NOW)
+        assert verdict.blocker == "max-open-positions"
+
+    def test_a_spent_hourly_budget_is_named(self):
+        verdict = acc.will_take_an_entry(
+            self.busy(closed=12, maxTradesPerHour=12), now_ms=self.NOW)
+        assert not verdict.ok
+        assert verdict.blocker == "max-trades-per-hour"
+
+    def test_trades_outside_the_hour_do_not_count(self):
+        verdict = acc.will_take_an_entry(
+            self.busy(closed=12, minutes_ago=90, maxTradesPerHour=12), now_ms=self.NOW)
+        assert verdict.ok, verdict.detail
+
+    def test_the_per_minute_budget_is_named(self):
+        verdict = acc.will_take_an_entry(
+            self.busy(closed=4, minutes_ago=0, maxOrdersPerMinute=4,
+                      maxTradesPerHour=0), now_ms=self.NOW)
+        assert verdict.blocker == "max-orders-per-minute"
+
+    def test_open_setups_at_their_limit_are_named(self):
+        verdict = acc.will_take_an_entry(
+            self.busy(opened=3, maxOpenSetups=3), now_ms=self.NOW)
+        assert verdict.blocker == "max-open-setups"
+
+    def test_a_limit_of_zero_is_off_rather_than_instantly_breached(self):
+        verdict = acc.will_take_an_entry(
+            self.busy(closed=5, maxTradesPerHour=0, maxOrdersPerMinute=0,
+                      maxOpenSetups=0), now_ms=self.NOW)
+        assert verdict.ok, verdict.detail
+
+    def test_no_eligible_account_blocks_rather_than_passes(self):
+        verdict = acc.will_take_an_entry(snapshot(), now_ms=self.NOW)
+        assert not verdict.ok
+        assert verdict.blocker
+
+
+class TestNamingTheControlThatActuallyFired:
+    def blocked(self, control: str | None) -> dict:
+        outcome = {"reason": "risk-blocked"}
+        if control is not None:
+            outcome["control"] = control
+        return snapshot(engine={"bound": True, "lastSeenAt": 1, "degraded": None,
+                                "last": {"proposalId": PID, "outcome": outcome}})
+
+    def answer(self):
+        return acc.read_answer(422, rejected_body("risk-blocked"))
+
+    def test_the_limit_is_named_from_the_desks_own_record(self):
+        verdict = acc.judge_desk_rejection(
+            self.answer(), proposal_id=PID, expected_reason="invalid-take-profit",
+            positions_before=0, positions_after=0,
+            snapshot=self.blocked("max-trades-per-hour"))
+        assert not verdict.ok
+        assert "risk-blocked (max-trades-per-hour)" in verdict.detail
+        assert verdict.blocker == "risk-blocked"
+
+    def test_without_a_snapshot_it_says_what_it_knows(self):
+        verdict = acc.judge_desk_rejection(
+            self.answer(), proposal_id=PID, expected_reason="invalid-take-profit",
+            positions_before=0, positions_after=0)
+        assert "a different control fired: risk-blocked," in verdict.detail
+
+    def test_a_record_without_a_control_is_not_embellished(self):
+        verdict = acc.judge_desk_rejection(
+            self.answer(), proposal_id=PID, expected_reason="invalid-take-profit",
+            positions_before=0, positions_after=0, snapshot=self.blocked(None))
+        assert "a different control fired: risk-blocked," in verdict.detail

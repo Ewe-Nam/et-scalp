@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 # Mirrors ENGINE_STALE_SECONDS in src/lib/engine/types.ts. Beyond it a poll is
@@ -309,12 +310,21 @@ def judge_desk_rejection(
     expected_reason: str,
     positions_before: int,
     positions_after: int,
+    snapshot: Any = None,
 ) -> Verdict:
     """Test D: the desk's own control refused it, for exactly the reason expected.
 
     An unrelated 400 or 422 is not a pass here. The point of the test is that
     the proposal travelled the whole way to the control under examination, and
     a refusal collected on the way there proves nothing about it.
+
+    `snapshot` is the desk read back afterwards, and it is how an unrelated
+    `risk-blocked` gets a name. The route answers the engine with a reason
+    and nothing more -- deliberately: `control` is operator-facing wording
+    and the engine is a research service, not an operator. So the limit that
+    actually fired is read from the desk's own record instead, which turns
+    "a different control fired: risk-blocked" into a sentence somebody can
+    act on.
     """
     if answer.kind == "malformed":
         return _no(f"the answer could not be read: {answer.detail}")
@@ -341,8 +351,12 @@ def judge_desk_rejection(
                 f"refused as {answer.reason}, so it never reached {expected_reason}",
                 blocker=answer.reason,
             )
+        record = last_record(snapshot) if snapshot is not None else None
+        outcome = record.get("outcome") if isinstance(record, Mapping) else None
+        control = outcome.get("control") if isinstance(outcome, Mapping) else None
+        named = f"{answer.reason} ({control})" if isinstance(control, str) else answer.reason
         return _no(
-            f"a different control fired: {answer.reason}, not {expected_reason}",
+            f"a different control fired: {named}, not {expected_reason}",
             blocker=answer.reason,
         )
     if answer.http != 422:
@@ -619,15 +633,21 @@ def judge_positions_managed(before: Any, after: Any) -> Verdict:
     if not ticking.ok:
         return ticking
 
-    def ids(snap: Mapping[str, Any], key: str) -> set:
+    def keys(snap: Mapping[str, Any], key: str, field: str) -> set:
         rows = snap.get(key)
         if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
             return set()
-        return {r.get("id") for r in rows if isinstance(r, Mapping)}
+        return {r.get(field) for r in rows if isinstance(r, Mapping)}
 
-    was_open = ids(before, "positions")
-    now_open = ids(after, "positions")
-    now_closed = ids(after, "closedTrades")
+    # Matched on `ticket`, not `id`. A closed trade is a NEW record: see
+    # `closedTrade(...)` in src/lib/sim/engine.ts, which is handed a fresh
+    # `nextId()` and carries the position's `ticket` across. Matching on id
+    # therefore never matched anything, and every position that closed during
+    # the absence window read as stranded -- a harness that could only pass
+    # while nothing happened, which is the opposite of what G is for.
+    was_open = keys(before, "positions", "ticket")
+    now_open = keys(after, "positions", "ticket")
+    now_closed = keys(after, "closedTrades", "ticket")
 
     appeared = now_open - was_open
     if appeared:
@@ -644,6 +664,16 @@ def judge_positions_managed(before: Any, after: Any) -> Verdict:
     closed = len(was_open & now_closed)
     return _ok(
         f"{kept} position(s) still managed, {closed} closed normally, none opened"
+    )
+
+
+def journal_ids(journal: Any) -> frozenset[str]:
+    """The ids of the journal entries a snapshot carries."""
+    if not isinstance(journal, Sequence) or isinstance(journal, (str, bytes)):
+        return frozenset()
+    return frozenset(
+        e["id"] for e in journal
+        if isinstance(e, Mapping) and isinstance(e.get("id"), str)
     )
 
 
@@ -781,12 +811,19 @@ def judge_absence(
     now_ms: int,
     positions_before: int,
     expected_reason: str = "engine-absent",
+    journal_before: Any = None,
 ) -> Verdict:
     """Test G, the absence half.
 
     Three things at once, because they are only meaningful together: the desk
     knows the engine is gone, it opened nothing while it was, and it said so
     once rather than once per tick.
+
+    `journal_before` is the journal as it stood when the episode began, and
+    without it the "once" is counted across the desk's whole history. A test
+    desk that has been through four outages today has four entries, each one
+    correct, and the count read as a desk logging one episode four times. The
+    entries present before the episode are excluded by id.
     """
     state = judge_connectivity(snapshot, now_ms=now_ms, expected="absent")
     if not state.ok:
@@ -802,6 +839,9 @@ def judge_absence(
         )
 
     events = degraded_events(snapshot.get("journal"), expected_reason)
+    if journal_before is not None:
+        already = journal_ids(journal_before)
+        events = [e for e in events if e.get("id") not in already]
     if not events:
         return _no(
             f"the desk never journalled {expected_reason}",
@@ -1278,3 +1318,95 @@ def has_entry_room(snapshot: Any) -> Verdict:
         f"holds {held} of {ceiling} positions and opens {per_setup} per setup, "
         f"so an entry reaches the rules under test"
     )
+
+
+def _opened_within(rows: Any, account_id: Any, now_ms: int, window_ms: int) -> int:
+    """How many of `rows` were opened on this account inside the window."""
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        return 0
+    count = 0
+    for r in rows:
+        if not isinstance(r, Mapping) or r.get("accountId") != account_id:
+            continue
+        opened = r.get("openedAt")
+        if not isinstance(opened, str):
+            continue
+        try:
+            stamp = datetime.fromisoformat(opened.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        if 0 <= now_ms - int(stamp.timestamp() * 1000) <= window_ms:
+            count += 1
+    return count
+
+
+def will_take_an_entry(snapshot: Any, *, now_ms: int) -> Verdict:
+    """Whether a valid proposal would reach the rules a test is aiming at.
+
+    `has_entry_room` covers only the position ceiling, and that was not
+    enough: `accountGate` checks four frequency and concurrency limits, any
+    of which answers `risk-blocked` before the stop-side and take-profit
+    rules are ever reached. A test desk three acceptance runs into an hour
+    has spent its hourly budget, and D1, D2 and G6 then failed against a desk
+    enforcing exactly the control it was configured to enforce.
+
+    Checked in production's own order, so the limit named here is the one the
+    desk would name. The halts that precede them -- daily loss, drawdown,
+    consecutive losses -- cannot be computed from a snapshot and are not
+    guessed at; if one of those fires the desk answers `limit-halt` and the
+    judgement reports that as the blocker instead.
+    """
+    room = has_entry_room(snapshot)
+    if not room.ok:
+        return room
+
+    account, _ = gate_account(snapshot)
+    if account is None or not isinstance(snapshot, Mapping):
+        return _no("no account would take an entry", blocker="no-account")
+    account_id = account.get("id")
+
+    rules = effective_rules(
+        snapshot,
+        account_id=account_id,
+        strategy_id=snapshot.get("activeStrategyId"),
+    )
+    if rules is None:
+        return _no("the desk's effective rules could not be read", blocker="no-rules")
+
+    positions = snapshot.get("positions")
+    mine = [
+        p for p in (positions if isinstance(positions, Sequence)
+                    and not isinstance(positions, (str, bytes)) else [])
+        if isinstance(p, Mapping) and p.get("accountId") == account_id
+    ]
+
+    # A setup is the orders opened together on one symbol, so distinct
+    # (symbol, openedAt) pairs -- the same count production takes.
+    setups = len({(p.get("symbol"), p.get("openedAt")) for p in mine})
+    max_setups = rules.get("maxOpenSetups")
+    if isinstance(max_setups, int) and max_setups > 0 and setups >= max_setups:
+        return _no(
+            f"the account holds {setups} open setup(s), at its limit of {max_setups}",
+            blocker="max-open-setups",
+        )
+
+    closed = snapshot.get("closedTrades")
+    for field, window_ms, blocker in (
+        ("maxTradesPerHour", 3_600_000, "max-trades-per-hour"),
+        ("maxOrdersPerMinute", 60_000, "max-orders-per-minute"),
+    ):
+        limit = rules.get(field)
+        if not isinstance(limit, int) or limit <= 0:
+            continue
+        recent = (_opened_within(mine, account_id, now_ms, window_ms)
+                  + _opened_within(closed, account_id, now_ms, window_ms))
+        if recent >= limit:
+            return _no(
+                f"{recent} entries opened on this account inside the window, "
+                f"at its {field} limit of {limit}",
+                blocker=blocker,
+            )
+
+    return _ok("no concurrency or frequency limit would refuse an entry first")
