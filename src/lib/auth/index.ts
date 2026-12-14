@@ -7,8 +7,11 @@ import { drizzle } from "drizzle-orm/d1";
 import { authOptions } from "./options";
 import {
   SIGN_IN_ACCOUNT_RULE,
+  SIGN_IN_SUBNET_RULE,
   accountKey,
   judgeAttempt,
+  subnetKey,
+  type LimitRule,
 } from "./account-limit";
 import * as schema from "./schema";
 
@@ -24,7 +27,7 @@ const SIGN_IN_PATH = "/sign-in/email";
  * and a window still open counts up without moving its own start. `RETURNING`
  * hands back what was stored, so nothing has to be read again to judge it.
  */
-async function countSignInAttempt(key: string, now: number) {
+async function countSignInAttempt(key: string, now: number, rule: LimitRule) {
   const row = await env.DB.prepare(
     `INSERT INTO rate_limit (id, key, count, last_request)
      VALUES (?1, ?2, 1, ?3)
@@ -35,7 +38,7 @@ async function countSignInAttempt(key: string, now: number) {
                            THEN ?3 ELSE rate_limit.last_request END
      RETURNING count, last_request`,
   )
-    .bind(key, key, now, SIGN_IN_ACCOUNT_RULE.windowMs)
+    .bind(key, key, now, rule.windowMs)
     .first<{ count: number; last_request: number }>();
 
   // Fail closed only on a missing row, which RETURNING should make impossible;
@@ -47,11 +50,7 @@ async function countSignInAttempt(key: string, now: number) {
     });
   }
 
-  return judgeAttempt(
-    { count: row.count, lastRequest: row.last_request },
-    now,
-    SIGN_IN_ACCOUNT_RULE,
-  );
+  return judgeAttempt({ count: row.count, lastRequest: row.last_request }, now, rule);
 }
 
 function createAuth() {
@@ -88,8 +87,10 @@ function createAuth() {
     hooks: {
       /**
        * The per-account half of the sign-in limit. Better Auth's own rule
-       * still runs — this does not replace it — and bounds one address; this
-       * bounds one account however many addresses it is attacked from.
+       * still runs — this does not replace it — and bounds one address; these
+       * two bound one account, first per attacking network and then across
+       * all of them, so guessing is limited without the account itself
+       * becoming something a stranger can lock.
        *
        * It runs before the credential is checked and spends the budget for
        * every address alike, so the 429 is the same whether or not anyone
@@ -100,8 +101,17 @@ function createAuth() {
         const email = (ctx.body as { email?: unknown } | undefined)?.email;
         if (typeof email !== "string" || email.length === 0) return;
 
-        const key = await accountKey(email, secret);
-        const verdict = await countSignInAttempt(key, Date.now());
+        const now = Date.now();
+        const ip = ctx.headers?.get("cf-connecting-ip") ?? null;
+
+        // Both buckets are spent on every attempt, so neither can be starved
+        // by an attacker who only ever trips the other.
+        const [bySubnet, byAccount] = await Promise.all([
+          countSignInAttempt(await subnetKey(email, ip, secret), now, SIGN_IN_SUBNET_RULE),
+          countSignInAttempt(await accountKey(email, secret), now, SIGN_IN_ACCOUNT_RULE),
+        ]);
+
+        const verdict = !bySubnet.allowed ? bySubnet : byAccount;
         if (verdict.allowed) return;
 
         throw new APIError("TOO_MANY_REQUESTS", {
@@ -124,8 +134,16 @@ function createAuth() {
         const email = (ctx.body as { email?: unknown } | undefined)?.email;
         if (typeof email !== "string" || email.length === 0) return;
 
-        const key = await accountKey(email, secret);
-        await env.DB.prepare("DELETE FROM rate_limit WHERE key = ?1").bind(key).run();
+        const ip = ctx.headers?.get("cf-connecting-ip") ?? null;
+        const keys = await Promise.all([
+          subnetKey(email, ip, secret),
+          accountKey(email, secret),
+        ]);
+        await env.DB.batch(
+          keys.map((key) =>
+            env.DB.prepare("DELETE FROM rate_limit WHERE key = ?1").bind(key),
+          ),
+        );
       }),
     },
     // Must come last. It lets Server Actions — the sign-in and sign-out forms —

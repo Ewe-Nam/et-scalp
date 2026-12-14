@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_KEY_PREFIX,
   SIGN_IN_ACCOUNT_RULE,
+  SIGN_IN_SUBNET_RULE,
+  SUBNET_KEY_PREFIX,
   accountKey,
   judgeAttempt,
   normalizeEmail,
   stepAttempt,
+  subnetKey,
+  subnetOf,
   type AttemptRow,
   type LimitRule,
 } from "./account-limit";
@@ -211,19 +215,103 @@ describe("what the stored key gives away", () => {
   });
 });
 
-describe("the shipped rule", () => {
-  it("leaves room for a person and not for a guess loop", () => {
-    expect(SIGN_IN_ACCOUNT_RULE.max).toBeGreaterThanOrEqual(5);
-    expect(SIGN_IN_ACCOUNT_RULE.max).toBeLessThanOrEqual(20);
+describe("scoping the limit so a stranger cannot lock the operator out", () => {
+  /**
+   * The failure this guards against is the one a naive per-account limit
+   * creates. If the only bucket belongs to the account, anyone who knows the
+   * operator's address can spend it, wait for the window, and spend it again
+   * — the desk's own operator is locked out indefinitely by someone who never
+   * knew the password. The attempt limit has to bite the attacker's network,
+   * not the account's owner.
+   */
+
+  it("gives an attacker's network and the operator's network different buckets", async () => {
+    const attacker = await subnetKey("operator@example.test", "203.0.113.9", SALT);
+    const operator = await subnetKey("operator@example.test", "198.51.100.4", SALT);
+    expect(attacker).not.toBe(operator);
   });
 
-  it("recovers on its own, within the hour", () => {
-    expect(SIGN_IN_ACCOUNT_RULE.windowMs).toBeGreaterThan(0);
-    expect(SIGN_IN_ACCOUNT_RULE.windowMs).toBeLessThanOrEqual(60 * 60 * 1000);
+  it("does not let an attacker exhaust the bucket the operator will use", () => {
+    // The attacker fills their own subnet bucket completely.
+    let attackerRow: AttemptRow | null = null;
+    for (let i = 0; i < 100; i += 1) {
+      attackerRow = stepAttempt(attackerRow, T0 + i, SIGN_IN_SUBNET_RULE);
+    }
+    expect(judgeAttempt(attackerRow!, T0 + 100, SIGN_IN_SUBNET_RULE).allowed).toBe(false);
+
+    // The operator, signing in from elsewhere, starts from nothing.
+    const operatorRow = stepAttempt(null, T0 + 100, SIGN_IN_SUBNET_RULE);
+    expect(judgeAttempt(operatorRow, T0 + 100, SIGN_IN_SUBNET_RULE).allowed).toBe(true);
   });
 
-  it("is stricter over a day than the per-IP rule is per address", () => {
+  it("holds one network to its limit however many addresses it has", async () => {
+    // Rotating the last octet is free, so the bucket must not move with it.
+    const a = await subnetKey("operator@example.test", "203.0.113.1", SALT);
+    const b = await subnetKey("operator@example.test", "203.0.113.254", SALT);
+    expect(a).toBe(b);
+  });
+
+  it("groups an IPv6 attacker by /48, not by address", async () => {
+    const a = await subnetKey("operator@example.test", "2001:db8:1234:5678::1", SALT);
+    const b = await subnetKey("operator@example.test", "2001:db8:1234:ffff::99", SALT);
+    expect(a).toBe(b);
+    const elsewhere = await subnetKey("operator@example.test", "2001:db8:9999::1", SALT);
+    expect(a).not.toBe(elsewhere);
+  });
+
+  it("reads the blocks the way an attacker would have to move between them", () => {
+    expect(subnetOf("203.0.113.9")).toBe("203.0.113.0/24");
+    expect(subnetOf("2001:db8:1234:5678::1")).toBe("2001:db8:1234::/48");
+  });
+
+  it("puts attempts with no readable address in one shared bucket, not none", () => {
+    // Cloudflare always sets cf-connecting-ip, so this should not arise. If
+    // it did, the safe failure is sharing a limit rather than escaping one.
+    for (const value of [null, undefined, "", "   ", "not-an-ip", "10.0.0"]) {
+      expect(subnetOf(value)).toBe("unknown");
+    }
+  });
+
+  it("keeps the subnet rows apart from the account rows and from Better Auth's", async () => {
+    const bySubnet = await subnetKey("operator@example.test", "203.0.113.9", SALT);
+    const byAccount = await accountKey("operator@example.test", SALT);
+    expect(bySubnet).not.toBe(byAccount);
+    expect(bySubnet).toMatch(/^signin-subnet\|[0-9a-f]{64}$/);
+    expect(byAccount.startsWith(ACCOUNT_KEY_PREFIX)).toBe(true);
+    expect(bySubnet.startsWith(SUBNET_KEY_PREFIX)).toBe(true);
+  });
+
+  it("hides the network as well as the address", async () => {
+    const key = await subnetKey("operator@example.test", "203.0.113.9", SALT);
+    expect(key).not.toContain("203.0.113");
+    expect(key).not.toContain("operator");
+  });
+});
+
+describe("the shipped rules", () => {
+  it("leave room for a person and not for a guess loop, per network", () => {
+    expect(SIGN_IN_SUBNET_RULE.max).toBeGreaterThanOrEqual(5);
+    expect(SIGN_IN_SUBNET_RULE.max).toBeLessThanOrEqual(20);
+  });
+
+  it("keep the backstop well clear of anything one person would trip", () => {
+    // It exists for a botnet, not for an operator having a bad morning. If
+    // these ever converged, the backstop would become the lockout the subnet
+    // scoping was introduced to remove.
+    expect(SIGN_IN_ACCOUNT_RULE.max).toBeGreaterThanOrEqual(SIGN_IN_SUBNET_RULE.max * 5);
+  });
+
+  it("recover on their own, within the hour", () => {
+    for (const rule of [SIGN_IN_SUBNET_RULE, SIGN_IN_ACCOUNT_RULE]) {
+      expect(rule.windowMs).toBeGreaterThan(0);
+      expect(rule.windowMs).toBeLessThanOrEqual(60 * 60 * 1000);
+    }
+  });
+
+  it("still put a ceiling on a fully distributed attack", () => {
+    // Without the backstop there is none: every network brings its own
+    // subnet bucket, so enough networks means unlimited guessing.
     const perDay = (SIGN_IN_ACCOUNT_RULE.max * 24 * 60 * 60 * 1000) / SIGN_IN_ACCOUNT_RULE.windowMs;
-    expect(perDay).toBeLessThan(2_000);
+    expect(perDay).toBeLessThan(20_000);
   });
 });

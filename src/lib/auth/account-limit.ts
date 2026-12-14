@@ -50,22 +50,78 @@ export type LimitRule = {
 };
 
 /**
- * Ten attempts a quarter of an hour, per account.
+ * The limit that actually fires: ten attempts a quarter of an hour from one
+ * network against one account.
  *
- * Generous for a person — the operator who mistypes twice and then fetches the
- * right password from a manager never comes near it — and ruinous for a guess
- * loop, which gets 960 tries a day against a 12-character minimum instead of
- * as many as it has addresses.
+ * Keyed on the account *and* the attacker's subnet, for a reason worth
+ * stating. A limit on the account alone is a lockout anyone can trigger: a
+ * stranger who knows the operator's address spends ten attempts, and the
+ * operator cannot sign in to their own desk until the window ends — then the
+ * stranger does it again, for ever. Scoping the bucket to the source network
+ * means an attacker's attempts lock the attacker's network. The operator,
+ * signing in from somewhere else, has their own untouched bucket.
  *
- * A successful sign-in clears the bucket, so only failures accumulate.
+ * A subnet rather than a single address because a single address is free to
+ * change. /24 and /48 are the smallest blocks an attacker cannot trivially
+ * move within.
  */
-export const SIGN_IN_ACCOUNT_RULE: LimitRule = {
+export const SIGN_IN_SUBNET_RULE: LimitRule = {
   windowMs: 15 * 60 * 1000,
   max: 10,
 };
 
+/**
+ * The backstop, for an attack spread across so many networks that no single
+ * subnet bucket ever fills.
+ *
+ * Deliberately far above anything a person or a small attacker reaches, so
+ * that in ordinary life it never fires at all. It exists to put a ceiling on
+ * the genuinely distributed case — a botnet with a thousand addresses gets
+ * roughly ten thousand tries a day against a twelve-character minimum rather
+ * than as many as it cares to make.
+ *
+ * The residual risk is stated rather than designed away: an attacker who can
+ * sustain more than a hundred attempts a quarter-hour from many networks can
+ * hold the operator out in fifteen-minute stretches. That is a real attack in
+ * progress, the lockout is bounded and self-clearing, and the alternative —
+ * no ceiling at all — is unbounded guessing. A second factor is the answer to
+ * that trade, and it is not in this build.
+ */
+export const SIGN_IN_ACCOUNT_RULE: LimitRule = {
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+};
+
 /** The prefix that keeps these rows apart from Better Auth's own. */
 export const ACCOUNT_KEY_PREFIX = "signin-account|";
+
+/** The prefix for the per-account, per-subnet rows. */
+export const SUBNET_KEY_PREFIX = "signin-subnet|";
+
+/**
+ * The network block an address belongs to: /24 for IPv4, /48 for IPv6.
+ *
+ * An unreadable or absent address collapses to one shared bucket rather than
+ * to none. Cloudflare always sets `cf-connecting-ip` and overwrites whatever
+ * the client sent, so this should not arise — but if it ever did, the safe
+ * failure is for those attempts to share a limit, not to escape one.
+ */
+export function subnetOf(ip: string | null | undefined): string {
+  const value = (ip ?? "").trim();
+  if (!value) return "unknown";
+
+  if (value.includes(":")) {
+    const hextets = value.split(":");
+    if (hextets.length < 3) return "unknown";
+    return `${hextets.slice(0, 3).join(":")}::/48`;
+  }
+
+  const octets = value.split(".");
+  if (octets.length !== 4 || octets.some((o) => o === "" || Number.isNaN(Number(o)))) {
+    return "unknown";
+  }
+  return `${octets.slice(0, 3).join(".")}.0/24`;
+}
 
 /**
  * What the stored row becomes when one attempt is counted against it.
@@ -109,10 +165,28 @@ export function normalizeEmail(email: string): string {
  * however it arrives.
  */
 export async function accountKey(email: string, salt: string): Promise<string> {
-  const bytes = new TextEncoder().encode(`${salt}\n${normalizeEmail(email)}`);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hex = Array.from(new Uint8Array(digest))
+  return `${ACCOUNT_KEY_PREFIX}${await digest(salt, normalizeEmail(email))}`;
+}
+
+/**
+ * The storage key for one account as attempted from one network.
+ *
+ * The subnet is inside the hash along with the address, so the table shows
+ * neither who was tried nor from where.
+ */
+export async function subnetKey(
+  email: string,
+  ip: string | null | undefined,
+  salt: string,
+): Promise<string> {
+  const scope = `${normalizeEmail(email)}\n${subnetOf(ip)}`;
+  return `${SUBNET_KEY_PREFIX}${await digest(salt, scope)}`;
+}
+
+async function digest(salt: string, scope: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`${salt}\n${scope}`);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-  return `${ACCOUNT_KEY_PREFIX}${hex}`;
 }
