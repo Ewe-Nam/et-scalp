@@ -264,6 +264,51 @@ describe("scoping the limit so a stranger cannot lock the operator out", () => {
     expect(subnetOf("2001:db8:1234:5678::1")).toBe("2001:db8:1234::/48");
   });
 
+  it("gives one answer for one /48 however the address is written", () => {
+    // `::` stands for a run of zero groups whose length depends on the rest
+    // of the address, so taking the first three pieces of a raw split is not
+    // the same as taking the first three groups. These four are all
+    // 2001:db8:0::/48, and if any of them keyed differently it would be a
+    // bucket an attacker could step between by rewriting their own address.
+    // The key names the three groups it was built from; it is a bucket
+    // label, not a canonical address. What matters is that all four forms
+    // produce the one label.
+    const expected = "2001:db8:0::/48";
+    for (const written of [
+      "2001:db8::1",
+      "2001:db8:0:0:0:0:0:1",
+      "2001:0db8:0000:0000:0000:0000:0000:0001",
+      "2001:db8:0::ffff",
+    ]) {
+      expect(subnetOf(written)).toBe(expected);
+    }
+  });
+
+  it("does not confuse two different /48s that compress alike", () => {
+    expect(subnetOf("2001::1")).not.toBe(subnetOf("2001:0:1::1"));
+    expect(subnetOf("2001::1")).toBe("2001:0:0::/48");
+    expect(subnetOf("2001:0:1::1")).toBe("2001:0:1::/48");
+  });
+
+  it("groups an IPv4-mapped address with the IPv4 block it really is", () => {
+    // ::ffff:203.0.113.9 is 203.0.113.9. Letting it have its own bucket
+    // would double every attacker's budget for free.
+    expect(subnetOf("::ffff:203.0.113.9")).toBe("203.0.113.0/24");
+    expect(subnetOf("::ffff:203.0.113.9")).toBe(subnetOf("203.0.113.254"));
+  });
+
+  it("refuses to read an address that is not one", () => {
+    for (const value of [
+      "2001:db8::1::2",
+      "2001:db8:1234:5678:9abc:def0:1234:5678:9999",
+      "2001:db8:zzzz::1",
+      "999.0.113.9",
+      "203.0.113",
+    ]) {
+      expect(subnetOf(value)).toBe("unknown");
+    }
+  });
+
   it("puts attempts with no readable address in one shared bucket, not none", () => {
     // Cloudflare always sets cf-connecting-ip, so this should not arise. If
     // it did, the safe failure is sharing a limit rather than escaping one.

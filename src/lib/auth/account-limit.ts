@@ -107,20 +107,77 @@ export const SUBNET_KEY_PREFIX = "signin-subnet|";
  * failure is for those attempts to share a limit, not to escape one.
  */
 export function subnetOf(ip: string | null | undefined): string {
-  const value = (ip ?? "").trim();
+  const value = (ip ?? "").trim().toLowerCase();
   if (!value) return "unknown";
 
   if (value.includes(":")) {
-    const hextets = value.split(":");
-    if (hextets.length < 3) return "unknown";
-    return `${hextets.slice(0, 3).join(":")}::/48`;
+    const hextets = expandIPv6(value);
+    if (!hextets) return "unknown";
+    // An IPv4-mapped address is an IPv4 address wearing a hat; group it with
+    // the IPv4 block it really is, or ::ffff:a.b.c.d would get its own bucket.
+    if (hextets.mappedIPv4) return subnetOf(hextets.mappedIPv4);
+    return `${hextets.groups.slice(0, 3).join(":")}::/48`;
   }
 
   const octets = value.split(".");
-  if (octets.length !== 4 || octets.some((o) => o === "" || Number.isNaN(Number(o)))) {
-    return "unknown";
-  }
+  if (octets.length !== 4) return "unknown";
+  if (!octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255)) return "unknown";
   return `${octets.slice(0, 3).join(".")}.0/24`;
+}
+
+/**
+ * Expand an IPv6 address to its eight groups, each without leading zeros.
+ *
+ * Written out rather than done with `split(":")` because `::` stands for a
+ * run of zero groups whose length depends on the rest of the address. Slicing
+ * the raw split would make `2001::1` and `2001:0:0:1::5` — the same /48 —
+ * produce different keys, and two keys where there should be one is a bucket
+ * an attacker can step between.
+ */
+function expandIPv6(value: string): { groups: string[]; mappedIPv4?: string } | null {
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(":") : []) : [];
+  const all = [...head, ...tail];
+
+  // A trailing dotted quad is an embedded IPv4 address and occupies two groups.
+  let mappedIPv4: string | undefined;
+  let embedded = 0;
+  const last = all.at(-1);
+  if (last?.includes(".")) {
+    mappedIPv4 = last;
+    embedded = 1;
+  }
+
+  const literal = all.length - (mappedIPv4 ? 1 : 0);
+  const occupied = literal + embedded * 2;
+
+  if (halves.length === 1) {
+    if (occupied !== 8) return null;
+  } else if (occupied > 7) {
+    // `::` must stand for at least one group.
+    return null;
+  }
+
+  const groups = [...head];
+  if (halves.length === 2) {
+    groups.push(...Array(8 - occupied).fill("0"));
+  }
+  groups.push(...tail);
+
+  const normalized: string[] = [];
+  for (const group of groups) {
+    if (group.includes(".")) {
+      if (group !== mappedIPv4) return null;
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    normalized.push(group.replace(/^0+(?=.)/, ""));
+  }
+
+  return mappedIPv4 ? { groups: normalized, mappedIPv4 } : { groups: normalized };
 }
 
 /**
