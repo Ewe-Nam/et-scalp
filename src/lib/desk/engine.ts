@@ -46,10 +46,34 @@ export function withEngine(data: DeskData, patch: Partial<DeskEngineState>): Des
   return { ...data, engine: { ...engineState(data), ...patch } };
 }
 
-/** How the desk sees its agent, from the last contact it recorded. */
+/**
+ * How the desk sees its agent, from the last contact it recorded.
+ *
+ * The single classification, used both by the panel an operator reads and by
+ * the gate that decides whether a proposal may open a position. They have to
+ * agree: a panel saying "connected" beside a desk refusing proposals because
+ * it is not would be a worse bug than either behaviour alone.
+ *
+ * **Unreadable means not connected.** A heartbeat that is absent, `null`,
+ * `NaN`, an infinity, or a string left by a bad migration is no record of
+ * contact at all, so it reads as `never-seen` rather than being pushed
+ * through arithmetic that quietly says otherwise — `(now - Infinity)` is
+ * hugely negative, and a bare comparison would have called that connected.
+ *
+ * A timestamp far in the *future* is refused too. The desk writes it from
+ * its own clock, so one ahead of now by more than a whole freshness window
+ * means either a clock that jumped or a value that did not come from where
+ * it should have. Neither is evidence of contact, and `absent` is the honest
+ * reading: something was recorded, and it cannot be trusted as recent.
+ */
 export function connectivity(state: DeskEngineState, now: number): EngineConnectivity {
-  if (state.lastSeenAt === null) return "never-seen";
-  const seconds = (now - state.lastSeenAt) / 1000;
+  const seen = state.lastSeenAt;
+  if (typeof seen !== "number" || !Number.isFinite(seen)) return "never-seen";
+  // Nothing can be judged against a clock that is not a number either.
+  if (typeof now !== "number" || !Number.isFinite(now)) return "absent";
+
+  const seconds = (now - seen) / 1000;
+  if (seconds < -ENGINE_STALE_SECONDS) return "absent";
   if (seconds <= ENGINE_STALE_SECONDS) return "connected";
   if (seconds <= ENGINE_STALE_SECONDS * 2) return "stale";
   return "absent";
@@ -78,11 +102,7 @@ export function connectivity(state: DeskEngineState, now: number): EngineConnect
  * the panel shows the operator.
  */
 export function engineFresh(state: DeskEngineState, now: number): boolean {
-  const seen = state.lastSeenAt;
-  if (typeof seen !== "number" || !Number.isFinite(seen)) return false;
-  if (!Number.isFinite(now)) return false;
-  if (seen - now > ENGINE_STALE_SECONDS * 1000) return false;
-  return connectivity({ ...state, lastSeenAt: seen }, now) === "connected";
+  return connectivity(state, now) === "connected";
 }
 
 /** Why a bound desk is not taking entries right now. */

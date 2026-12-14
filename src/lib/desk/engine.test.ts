@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { advance, applyCommand, decideProposal, seedDeskData } from "./reduce";
 import { connectivity, degradedReason, engineFresh, engineState } from "./engine";
 import { deskExists } from "../engine/desks";
-import { ENGINE_STALE_SECONDS, INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
+import {
+  ENGINE_STALE_SECONDS,
+  INITIAL_ENGINE_STATE,
+  type DeskEngineState,
+  type Proposal,
+} from "../engine/types";
 import type { DeskData } from "./types";
 import type {
   BrokerAccount,
@@ -526,6 +531,83 @@ describe("connectivity", () => {
     expect(degradedReason(at(30), NOW)).toBe("no-proposal");
     expect(degradedReason(at(150), NOW)).toBe("engine-stale");
     expect(degradedReason(at(600), NOW)).toBe("engine-absent");
+  });
+});
+
+/**
+ * One classification, for the panel and for the gate.
+ *
+ * Master 03.3 left two readings of the same heartbeat: `engineFresh`
+ * refused an unreadable one, while `connectivity` pushed it through
+ * arithmetic that could call it connected -- `(now - Infinity)` is hugely
+ * negative, so an infinity passed the "within 120 seconds" test. An
+ * operator's panel saying "connected" beside a desk refusing proposals
+ * because it is not would be worse than either answer on its own.
+ *
+ * Every case below is pinned against a fixed clock. Two independent
+ * `Date.now()` readings are a millisecond apart often enough to make a
+ * boundary assertion flaky, and a boundary that is only usually right is not
+ * a boundary.
+ */
+describe("a heartbeat the desk cannot read", () => {
+  const STALE_MS = ENGINE_STALE_SECONDS * 1000;
+  const state = (lastSeenAt: unknown) =>
+    ({ ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt }) as DeskEngineState;
+
+  it.each([
+    ["no heartbeat recorded", null, "never-seen"],
+    ["NaN", Number.NaN, "never-seen"],
+    ["Infinity", Number.POSITIVE_INFINITY, "never-seen"],
+    ["-Infinity", Number.NEGATIVE_INFINITY, "never-seen"],
+    ["a string from a bad migration", "1764000000000", "never-seen"],
+    ["undefined", undefined, "never-seen"],
+    ["a timestamp past the future window", NOW + STALE_MS + 1, "absent"],
+  ])("classifies %s as %s", (_label, value, expected) => {
+    expect(connectivity(state(value), NOW)).toBe(expected);
+  });
+
+  it.each([
+    ["just inside the future window", NOW + STALE_MS - 1, "connected"],
+    ["exactly at the connected threshold", NOW - STALE_MS, "connected"],
+    ["one millisecond past it", NOW - STALE_MS - 1, "stale"],
+    ["exactly at the stale threshold", NOW - STALE_MS * 2, "stale"],
+    ["one millisecond past that", NOW - STALE_MS * 2 - 1, "absent"],
+    ["a fresh check-in", NOW - 1_000, "connected"],
+  ])("classifies %s as %s", (_label, value, expected) => {
+    expect(connectivity(state(value), NOW)).toBe(expected);
+  });
+
+  it("will not judge anything against a clock it cannot read", () => {
+    for (const clock of [Number.NaN, Number.POSITIVE_INFINITY, undefined as unknown as number]) {
+      expect(connectivity(state(NOW), clock)).toBe("absent");
+      expect(engineFresh(state(NOW), clock)).toBe(false);
+    }
+  });
+
+  it("gives the gate and the panel the same answer, case for case", () => {
+    const values = [
+      null,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      "1764000000000",
+      undefined,
+      NOW + STALE_MS + 1,
+      NOW + STALE_MS - 1,
+      NOW - STALE_MS,
+      NOW - STALE_MS - 1,
+      NOW - STALE_MS * 2 - 1,
+      NOW - 1_000,
+    ];
+    for (const value of values) {
+      const s = state(value);
+      expect(engineFresh(s, NOW)).toBe(connectivity(s, NOW) === "connected");
+    }
+  });
+
+  it("tells the operator an unreadable heartbeat is a desk that has not been contacted", () => {
+    expect(degradedReason(state(Number.POSITIVE_INFINITY), NOW)).toBe("engine-never-seen");
+    expect(degradedReason(state(NOW + STALE_MS + 1), NOW)).toBe("engine-absent");
   });
 });
 
@@ -1058,5 +1140,79 @@ describe("a risk refusal naming the control that fired", () => {
     const event = result.events.find((e) => e.type === "engine.proposal-rejected");
     expect(event).toBeDefined();
     expect(event!.details?.reason).toBe("risk-blocked");
+  });
+
+  /* --- Master 03.3.1: the journal names it too ----------------------- */
+
+  it("journals which limit fired, so the operator's own record says", () => {
+    // The journal is read back through the operator's authenticated session.
+    // `risk-blocked` alone would leave their record unable to answer the one
+    // question it exists to answer: which of my limits refused this.
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const { result, record } = send(data, proposal());
+    const event = result.events.find((e) => e.type === "engine.proposal-rejected");
+    expect(event!.details?.control).toBe("max-open-positions");
+    expect(event!.details?.proposalId).toBe(record.proposalId);
+    expect(event!.severity).toBe("warning");
+  });
+
+  it("writes exactly one journal event for one refused proposal", () => {
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const { result } = send(data, proposal());
+    const rejections = result.events.filter((e) => e.type === "engine.proposal-rejected");
+    expect(rejections).toHaveLength(1);
+    expect(result.data.positions).toHaveLength(1);
+  });
+
+  it("leaves the control off a refusal no limit decided", () => {
+    const { result } = send(bound({ botState: "Paused" }), proposal());
+    const event = result.events.find((e) => e.type === "engine.proposal-rejected");
+    expect(event!.details?.control).toBeUndefined();
+  });
+});
+
+/* ------------------------- Master 03.3.1: a check-in either side of one */
+
+describe("a check-in arriving around a proposal", () => {
+  const STALE_MS = ENGINE_STALE_SECONDS * 1000;
+  const away = (): DeskData => ({
+    ...desk(),
+    engine: { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: Date.now() - STALE_MS * 3 },
+  });
+
+  it("admits a proposal that arrives just after a check-in", () => {
+    const back = applyCommand(away(), { type: "recordEngineSeen", at: Date.now() }).data;
+    const { record } = send(back, proposal());
+    expect(record.outcome.kind).toBe("accepted");
+  });
+
+  it("does not undo a refusal that was already decided", () => {
+    // The refusal is a fact about the moment it was decided. A check-in a
+    // moment later admits the NEXT proposal; it does not retroactively make
+    // this one admissible, and the stored record still says why.
+    const refused = send(away(), proposal());
+    expect(refused.record.outcome.kind).toBe("rejected");
+
+    const after = applyCommand(refused.result.data, {
+      type: "recordEngineSeen",
+      at: Date.now(),
+    }).data;
+
+    const last = engineState(after).last;
+    expect(last?.outcome.kind === "rejected" && last.outcome.reason).toBe("engine-not-connected");
+    expect(after.positions).toHaveLength(0);
+
+    const next = send(after, proposal({ proposalId: "p-after-reconnect" }));
+    expect(next.record.outcome.kind).toBe("accepted");
+  });
+
+  it("does not let a proposal stand in for the check-in", () => {
+    // Deciding one, accepted or refused, leaves the heartbeat exactly where
+    // it found it. Only `recordEngineSeen` moves it, and only the poll route
+    // sends that.
+    const before = away();
+    const seenBefore = engineState(before).lastSeenAt;
+    const { result } = send(before, proposal());
+    expect(engineState(result.data).lastSeenAt).toBe(seenBefore);
   });
 });

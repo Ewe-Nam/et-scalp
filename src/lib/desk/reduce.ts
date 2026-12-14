@@ -929,6 +929,10 @@ export function decideProposal(
 
     if (record.outcome.kind === "rejected") {
       const { reason, detail } = record.outcome;
+      // Which limit fired, when `risk-blocked` alone cannot say. The journal
+      // is the operator's own record, read back through their authenticated
+      // session; it is not the wire answer the engine receives.
+      const control = record.outcome.control;
 
       /**
        * One journal entry per outage, not one per proposal.
@@ -964,6 +968,7 @@ export function decideProposal(
               {
                 proposalId: record.proposalId,
                 reason,
+                ...(control === undefined ? {} : { control }),
                 symbol: record.symbol,
                 direction: record.direction,
                 simulated: true,
