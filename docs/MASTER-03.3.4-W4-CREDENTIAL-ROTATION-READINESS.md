@@ -2,7 +2,8 @@
 
 **Branch:** `feature/python-engine-foundation`
 **Starting commit:** `2c39716` (clean tree, in sync with origin)
-**Commits:** this report, plus a follow-up recording its hash (§8)
+**Commits:** `acc84e9` this report and the 03.3.3 cross-references, plus a
+follow-up recording that hash (§8)
 **`main`:** untouched at `9c10f72`
 **Deployed version:** unchanged — `72e468b8-e283-4448-83ba-d1a114de6448`
 **Execution mode:** PAPER ONLY. No broker order, no MT5, no Exness.
