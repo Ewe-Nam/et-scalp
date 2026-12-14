@@ -380,6 +380,16 @@ export const MAX_REPORTED_STRING = 64;
  */
 export type DeskRejection =
   | "desk-not-bound"
+  /**
+   * The desk is bound, but it has not heard from its engine recently enough
+   * to act on anything the engine says.
+   *
+   * Decided by the desk, from state only the desk writes. A proposal is not
+   * evidence that its sender is connected: the desk records contact when an
+   * authenticated *poll* arrives and at no other time, so an agent cannot
+   * vouch for itself by proposing. Master 03.3; see `engineFresh`.
+   */
+  | "engine-not-connected"
   | "wrong-desk"
   | "duplicate"
   // Same id, different contents. Never a retry; always a mistake somewhere,
@@ -417,7 +427,25 @@ export type ProposalOutcome =
       entryPrice: number;
       entrySource: EntrySource;
     }
-  | { kind: "rejected"; reason: DeskRejection; detail: string };
+  | {
+      kind: "rejected";
+      reason: DeskRejection;
+      detail: string;
+      /**
+       * Which specific limit refused it, where the reason alone cannot say.
+       *
+       * `risk-blocked` is returned for every account- and symbol-scoped limit
+       * the desk enforces, so from the outside an exposure cap and a spread
+       * cap are the same answer. This names the control that actually fired.
+       *
+       * Persisted on the record and deliberately **not** returned on the
+       * wire: an operator reading their own desk may know which of their
+       * limits bound, an engine has no business knowing. Added in Master 03.3
+       * so a risk-control acceptance test can assert the control it aimed at
+       * rather than the family it belongs to.
+       */
+      control?: string;
+    };
 
 /**
  * A proposal the desk has seen, and what became of it.

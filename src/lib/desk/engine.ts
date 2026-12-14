@@ -55,6 +55,36 @@ export function connectivity(state: DeskEngineState, now: number): EngineConnect
   return "absent";
 }
 
+/**
+ * Whether the desk may act on what its engine says, right now.
+ *
+ * One question, asked of one source: the `lastSeenAt` the desk itself wrote
+ * when an authenticated poll arrived. Not a header, not a field in the
+ * proposal, not anything the sender controls.
+ *
+ * **Fails closed.** Anything it cannot read as a number — absent, null,
+ * NaN, Infinity, a string left by a bad migration — is "not connected". A
+ * desk that cannot tell when it last heard from its engine has not heard
+ * from it, and the safe answer to an unanswerable question about whether to
+ * open a position is no.
+ *
+ * A timestamp far in the *future* is also refused. The desk writes it from
+ * its own clock, so one ahead of now by more than a whole freshness window
+ * means either a clock that jumped or a value that did not come from where
+ * it should have, and neither is evidence of contact.
+ *
+ * Deliberately expressed through `connectivity`, so there is exactly one
+ * definition of what "connected" means and this cannot drift from the state
+ * the panel shows the operator.
+ */
+export function engineFresh(state: DeskEngineState, now: number): boolean {
+  const seen = state.lastSeenAt;
+  if (typeof seen !== "number" || !Number.isFinite(seen)) return false;
+  if (!Number.isFinite(now)) return false;
+  if (seen - now > ENGINE_STALE_SECONDS * 1000) return false;
+  return connectivity({ ...state, lastSeenAt: seen }, now) === "connected";
+}
+
 /** Why a bound desk is not taking entries right now. */
 export function degradedReason(state: DeskEngineState, now: number): DegradedReason {
   switch (connectivity(state, now)) {
@@ -83,6 +113,8 @@ export const DEGRADED_TEXT: Record<DegradedReason, string> = {
 
 export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "desk-not-bound": "This desk is not bound to an engine, so engine proposals are not accepted.",
+  "engine-not-connected":
+    "The engine has not checked in recently enough, so the desk will not open an entry on its say-so.",
   "wrong-desk": "The proposal was addressed to a different desk.",
   duplicate: "This proposal id has already been decided.",
   "idempotency-conflict":
@@ -217,6 +249,7 @@ const rejected = (
   proposal: Proposal,
   receivedAt: number,
   reason: DeskRejection,
+  control?: string,
 ): AdmissionResult => ({
   positions: [],
   record: {
@@ -230,7 +263,14 @@ const rejected = (
     createdAt: proposal.createdAt,
     expiresAt: proposal.expiresAt,
     receivedAt,
-    outcome: { kind: "rejected", reason, detail: REJECTION_TEXT[reason] },
+    outcome: {
+      kind: "rejected",
+      reason,
+      detail: REJECTION_TEXT[reason],
+      // Only where it says something the reason does not. An undefined key
+      // would otherwise appear on every rejected record in storage.
+      ...(control ? { control } : {}),
+    },
   },
 });
 
@@ -247,7 +287,8 @@ const rejected = (
 export function admitProposal(input: AdmitInput): AdmissionResult {
   const { data, proposal, deskId, prices, spreads, receivedAt, now } = input;
   const state = engineState(data);
-  const no = (reason: DeskRejection) => rejected(proposal, receivedAt, reason);
+  const no = (reason: DeskRejection, control?: string) =>
+    rejected(proposal, receivedAt, reason, control);
 
   if (!state.bound) return no("desk-not-bound");
   if (deskId !== null && proposal.deskId !== deskId) return no("wrong-desk");
@@ -258,6 +299,29 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
   // through. See `src/lib/desk/ledger.ts`.
   if (proposal.expiresAt <= now) return no("expired");
   if (data.botState !== "Running") return no("bot-not-running");
+
+  /**
+   * The engine has to be *here* for its opinion to count.
+   *
+   * This is the gate Master 03.3 added, and the position it sits in is the
+   * point. Before it: facts about this proposal and this desk. After it:
+   * accounts, prices, risk — the expensive work, and the only work that can
+   * end in a position. Nothing downstream can open anything without passing
+   * through this line.
+   *
+   * It is checked **here**, inside the Durable Object, rather than in the
+   * route that received the request, because the route is one caller and
+   * this function is the authority. A check in the route is a check that
+   * holds until somebody adds a second caller.
+   *
+   * Existing positions are untouched by this. The tick that marks, trails
+   * and closes them does not come through here, and an engine going quiet
+   * must never strand an open book — see the entries branch in `reduce.ts`,
+   * which keeps running for a bound desk whatever its engine is doing.
+   */
+  if (!engineFresh(state, now)) {
+    return no("engine-not-connected", connectivity(state, now));
+  }
 
   const ctx = {
     accounts: data.accounts,
@@ -281,7 +345,7 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
     if (gate.reason === "no-strategy") return no("no-strategy");
     if (gate.reason === "no-eligible-account") return no("no-eligible-account");
     if (gate.reason === "account-not-connected") return no("account-not-connected");
-    return no("risk-blocked");
+    return no("risk-blocked", gate.reason);
   }
 
   if (!gate.strategy.symbols.includes(proposal.symbol)) return no("symbol-not-in-strategy");
@@ -291,7 +355,7 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
 
   const sym = symbolGate(ctx, gate, proposal.symbol);
   if (sym.kind === "blocked") {
-    return no(sym.reason === "symbol-not-priced" ? "no-quote" : "risk-blocked");
+    return no(sym.reason === "symbol-not-priced" ? "no-quote" : "risk-blocked", sym.reason);
   }
 
   const long = proposal.direction === "long";

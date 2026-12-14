@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { advance, applyCommand, decideProposal, seedDeskData } from "./reduce";
-import { connectivity, degradedReason, engineState } from "./engine";
+import { connectivity, degradedReason, engineFresh, engineState } from "./engine";
 import { deskExists } from "../engine/desks";
-import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
+import { ENGINE_STALE_SECONDS, INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import type { DeskData } from "./types";
 import type {
   BrokerAccount,
@@ -132,9 +132,28 @@ function desk(over: Partial<DeskData> = {}): DeskData {
 }
 
 /** A bound desk: the state under test for everything but the regressions. */
+/**
+ * A bound desk: the state under test for everything but the regressions.
+ *
+ * `lastSeenAt` is part of what "bound and working" means from Master 03.3
+ * onward: a bound desk whose engine has not checked in refuses proposals
+ * before it looks at anything else. Cases that want an absent or stale
+ * engine override it, and several below do.
+ */
 function bound(over: Partial<DeskData> = {}): DeskData {
   const base = desk(over);
-  return { ...base, engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true } };
+  return {
+    ...base,
+    engine: {
+      ...INITIAL_ENGINE_STATE,
+      ...base.engine,
+      bound: true,
+      // `?? Date.now()`, not a plain default: the seed carries an engine
+      // block with `lastSeenAt: null`, which would win a spread. A case
+      // that names its own value still keeps it.
+      lastSeenAt: base.engine?.lastSeenAt ?? Date.now(),
+    },
+  };
 }
 
 /**
@@ -690,5 +709,354 @@ describe("deskExists", () => {
     expect(await deskExists(counting, "")).toBe(false);
     expect(await deskExists(counting, "x".repeat(65))).toBe(false);
     expect(asked).toBe(0);
+  });
+});
+
+/* ------------------------------------------- Master 03.3: connectivity */
+
+/**
+ * The desk will not act on an engine that is not there.
+ *
+ * Before Master 03.3 a bound desk admitted a well-formed proposal whatever it
+ * thought of its engine's connectivity. Nothing exploited that — a stopped
+ * agent sends nothing, and a bound desk never runs the generator — so the
+ * guarantee held by circumstance rather than by enforcement. These pin the
+ * enforcement.
+ *
+ * The thresholds are the desk's own, from `connectivity()`. There is no
+ * second definition of "connected" anywhere in this file, and that is the
+ * point of `engineFresh` delegating to it.
+ */
+describe("a bound desk whose engine is not checking in", () => {
+  const STALE_MS = ENGINE_STALE_SECONDS * 1000;
+
+  /**
+   * A bound desk that last heard from its engine `agoMs` ago, or never.
+   *
+   * Built from `desk()` rather than `bound()` on purpose: `bound()` fills in
+   * a fresh `lastSeenAt` for the cases that just want a working desk, and
+   * every case here is about not having one.
+   */
+  const seen = (agoMs: number | null, over: Partial<DeskData> = {}): DeskData => ({
+    ...desk(over),
+    engine: {
+      ...INITIAL_ENGINE_STATE,
+      bound: true,
+      lastSeenAt: agoMs === null ? null : Date.now() - agoMs,
+    },
+  });
+
+  const outcome = (data: DeskData, p: Proposal = proposal()) => {
+    const { record, result } = send(data, p);
+    return { outcome: record.outcome, positions: result.data.positions, result, record };
+  };
+
+  it("accepts a proposal while the engine is connected", () => {
+    const { outcome: o, positions } = outcome(seen(0));
+    expect(o.kind).toBe("accepted");
+    expect(positions).toHaveLength(1);
+  });
+
+  it("puts the boundary exactly where connectivity() puts it", () => {
+    // Asked of `engineFresh` with an injected clock rather than through a
+    // decision, because `decideProposal` reads the real `Date.now()` and a
+    // millisecond of test runtime would decide this either way. The boundary
+    // is inclusive; a later "tidy-up" to `<` has to argue with this.
+    const now = Date.UTC(2026, 5, 1, 9, 0, 0);
+    const at = (ago: number) => engineFresh(
+      { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: now - ago }, now);
+
+    expect(at(0)).toBe(true);
+    expect(at(STALE_MS - 1)).toBe(true);
+    expect(at(STALE_MS)).toBe(true);
+    expect(at(STALE_MS + 1)).toBe(false);
+    expect(at(STALE_MS * 2 + 1)).toBe(false);
+  });
+
+  it("still accepts well inside the connected window", () => {
+    expect(outcome(seen(STALE_MS - 10_000)).outcome.kind).toBe("accepted");
+  });
+
+  it("refuses one millisecond later", () => {
+    const o = outcome(seen(STALE_MS + 1)).outcome;
+    expect(o.kind).toBe("rejected");
+    expect(o.kind === "rejected" && o.reason).toBe("engine-not-connected");
+    expect(o.kind === "rejected" && o.control).toBe("stale");
+  });
+
+  it("refuses while the engine is absent", () => {
+    const o = outcome(seen(STALE_MS * 2 + 1)).outcome;
+    expect(o.kind === "rejected" && o.reason).toBe("engine-not-connected");
+    expect(o.kind === "rejected" && o.control).toBe("absent");
+  });
+
+  it("refuses when the engine has never checked in", () => {
+    const o = outcome(seen(null)).outcome;
+    expect(o.kind === "rejected" && o.reason).toBe("engine-not-connected");
+    expect(o.kind === "rejected" && o.control).toBe("never-seen");
+  });
+
+  it("opens nothing in any of those cases", () => {
+    for (const ago of [STALE_MS + 1, STALE_MS * 2 + 1, null]) {
+      expect(outcome(seen(ago)).positions).toHaveLength(0);
+    }
+  });
+
+  /* --- failing closed ------------------------------------------------ */
+
+  it.each([
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["-Infinity", Number.NEGATIVE_INFINITY],
+    ["a string from a bad migration", "1764000000000" as unknown as number],
+    ["undefined", undefined as unknown as number],
+  ])("fails closed when lastSeenAt is %s", (_label, value) => {
+    const data: DeskData = {
+      ...desk(),
+      engine: { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: value },
+    };
+    const o = outcome(data).outcome;
+    expect(o.kind === "rejected" && o.reason).toBe("engine-not-connected");
+  });
+
+  it("fails closed on a timestamp from the future", () => {
+    // The desk writes this from its own clock. One ahead of now by more than
+    // a whole window is either a clock that jumped or a value from somewhere
+    // it should not have come from, and neither is evidence of contact.
+    const data = seen(-(STALE_MS + 60_000));
+    expect(outcome(data).outcome.kind).toBe("rejected");
+  });
+
+  it("fails closed when the desk has no engine block at all", () => {
+    const data: DeskData = { ...desk(), engine: { ...INITIAL_ENGINE_STATE, bound: true } };
+    expect(outcome(data).outcome.kind).toBe("rejected");
+  });
+
+  /* --- the proposal cannot vouch for itself -------------------------- */
+
+  it("ignores the proposal's own timestamps", () => {
+    // Every clock in the payload says "now". None of them is contact.
+    const now = Date.now();
+    const p = proposal({ createdAt: now, expiresAt: now + 600_000 });
+    expect(outcome(seen(STALE_MS * 3), p).outcome.kind).toBe("rejected");
+  });
+
+  it("ignores anything extra the sender attaches", () => {
+    const p = {
+      ...proposal(),
+      lastSeenAt: Date.now(),
+      connectivity: "connected",
+      engine: { lastSeenAt: Date.now() },
+    } as unknown as Proposal;
+    expect(outcome(seen(null), p).outcome.kind).toBe("rejected");
+  });
+
+  it("does not let a proposal refresh the heartbeat it is judged against", () => {
+    // The one way a gate like this dies: the thing being gated updates the
+    // state the gate reads. Contact is recorded by `recordEngineSeen`, which
+    // only the authenticated poll route sends.
+    const before = seen(STALE_MS * 3);
+    const after = outcome(before).result.data;
+    expect(engineState(after).lastSeenAt).toBe(engineState(before).lastSeenAt);
+
+    // The same desk value twice, not two calls to `seen(0)`: those are a
+    // millisecond apart and would compare two different clocks rather than
+    // the one thing under test.
+    const connected = seen(0);
+    const accepted = outcome(connected).result.data;
+    expect(engineState(accepted).lastSeenAt).toBe(engineState(connected).lastSeenAt);
+  });
+
+  it("an accepted proposal does not extend the window for the next one", () => {
+    const data = seen(STALE_MS);
+    const first = outcome(data);
+    expect(first.outcome.kind).toBe("accepted");
+    // The same state, a moment past the window. The acceptance above wrote
+    // no contact, so this one is refused.
+    const later = outcome(seen(STALE_MS + 1));
+    expect(later.outcome.kind).toBe("rejected");
+  });
+
+  /* --- concurrency around the threshold ------------------------------ */
+
+  it("refuses both of two proposals that arrive together past the threshold", () => {
+    // Two copies decided against the same persisted state: whatever order a
+    // Durable Object delivers them in, each reads the same `lastSeenAt` and
+    // each asks the same question. There is no interleaving that admits one.
+    const data = seen(STALE_MS + 1);
+    const a = outcome(data, proposal({ proposalId: "prop-race-a" }));
+    const b = outcome(data, proposal({ proposalId: "prop-race-b" }));
+    expect(a.outcome.kind).toBe("rejected");
+    expect(b.outcome.kind).toBe("rejected");
+    expect(a.positions).toHaveLength(0);
+    expect(b.positions).toHaveLength(0);
+  });
+
+  it("decides each proposal against the clock at its own decision time", () => {
+    // One inside the window, one outside it, from the same desk state. The
+    // gate is not consulted once and cached. Margins rather than exact
+    // boundaries: the boundary itself is pinned above, with a fixed clock.
+    expect(outcome(seen(STALE_MS - 10_000)).outcome.kind).toBe("accepted");
+    expect(outcome(seen(STALE_MS + 10_000)).outcome.kind).toBe("rejected");
+  });
+
+  it("refuses a proposal whose engine went quiet while it was in flight", () => {
+    // Sent while connected, decided after the window closed. The desk reads
+    // the clock when it decides, not when the agent says it sent.
+    const sentAt = Date.now();
+    const p = proposal({ createdAt: sentAt, expiresAt: sentAt + 600_000 });
+    expect(outcome(seen(STALE_MS + 5_000), p).outcome.kind).toBe("rejected");
+  });
+
+  /* --- the journal says it once -------------------------------------- */
+
+  it("journals the first refusal of an outage", () => {
+    const { result } = send(seen(STALE_MS * 3), proposal());
+    const events = result.events.filter((e) => e.type === "engine.proposal-rejected");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.details?.reason).toBe("engine-not-connected");
+  });
+
+  it("does not journal the second, third or fourth", () => {
+    let data = seen(STALE_MS * 3);
+    let written = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const { result } = send(data, proposal({ proposalId: `prop-outage-${i}` }));
+      written += result.events.filter((e) => e.type === "engine.proposal-rejected").length;
+      data = result.data;
+    }
+    expect(written).toBe(1);
+  });
+
+  it("records every one of them even when it writes nothing down", () => {
+    // Suppressing a duplicate line is not the same as losing a decision.
+    let data = seen(STALE_MS * 3);
+    for (const id of ["prop-q-1", "prop-q-2"]) {
+      const { result, record } = send(data, proposal({ proposalId: id }));
+      expect(record.outcome.kind).toBe("rejected");
+      data = result.data;
+      expect(engineState(data).last?.proposalId).toBe(id);
+    }
+  });
+
+  it("speaks again after something else happens", () => {
+    let data = seen(STALE_MS * 3);
+    data = send(data, proposal({ proposalId: "prop-s-1" })).result.data;
+
+    // A different refusal, from a connected engine.
+    data = { ...data, engine: { ...engineState(data), lastSeenAt: Date.now() } };
+    data = send(data, proposal({ proposalId: "prop-s-2", symbol: "EURUSD",
+                                stopLoss: 1.0, takeProfits: [1.2] })).result.data;
+
+    // Then the outage again: a new episode, and worth saying.
+    data = { ...data, engine: { ...engineState(data), lastSeenAt: Date.now() - STALE_MS * 3 } };
+    const { result } = send(data, proposal({ proposalId: "prop-s-3" }));
+    expect(result.events.filter((e) => e.type === "engine.proposal-rejected")).toHaveLength(1);
+  });
+
+  it("keeps a repeated proposal id idempotent through an outage", () => {
+    // The ledger decides duplicates in the Durable Object, above this layer.
+    // What this pins is that a connectivity refusal is a real decision with a
+    // real record, so the ledger has something to replay.
+    const data = seen(STALE_MS * 3);
+    const p = proposal({ proposalId: "prop-same-id" });
+    const first = send(data, p);
+    expect(first.record.proposalId).toBe("prop-same-id");
+    expect(first.record.outcome.kind).toBe("rejected");
+    expect(engineState(first.result.data).last?.proposalId).toBe("prop-same-id");
+  });
+
+  /* --- the book keeps being managed ---------------------------------- */
+
+  it("keeps managing open positions while the engine is away", () => {
+    const data = seen(STALE_MS * 3, { positions: [POSITION] });
+    const stepped = advance(data, NOW, ALWAYS);
+
+    expect(stepped.data.positions).toHaveLength(1);
+    expect(stepped.data.lastHeartbeat).toBe(NOW);
+    // Marked against the tick's prices, not frozen where the outage found it.
+    expect(stepped.data.positions[0]!.currentPrice).toBeGreaterThan(0);
+  });
+
+  it("opens nothing of its own while the engine is away", () => {
+    // The guarantee that was circumstantial before: a bound desk does not
+    // fall back to the generator, and now it also refuses proposals.
+    const data = seen(STALE_MS * 3);
+    const stepped = advance(data, NOW, ALWAYS);
+    expect(stepped.data.positions).toHaveLength(0);
+  });
+
+  it("takes proposals again once the desk itself records a fresh check-in", () => {
+    let data = seen(STALE_MS * 3);
+    expect(outcome(data).outcome.kind).toBe("rejected");
+
+    // The poll route's command, which is the only way contact is recorded.
+    data = applyCommand(data, { type: "recordEngineSeen", at: Date.now() }).data;
+    expect(outcome(data).outcome.kind).toBe("accepted");
+  });
+
+  it("leaves an unbound desk exactly as it was", () => {
+    // No engine, no contact, no gate: the product as it exists for every
+    // operator who never asked for one.
+    const stepped = advance(desk(), NOW, ALWAYS);
+    expect(stepped.data.positions.length).toBeGreaterThan(0);
+    expect(stepped.data.positions[0]!.origin).toBeUndefined();
+  });
+});
+
+/* ------------------------------------- Master 03.3: which limit refused */
+
+describe("a risk refusal naming the control that fired", () => {
+  const refusal = (data: DeskData, p: Proposal = proposal()) => {
+    const { record } = send(data, p);
+    return record.outcome as Extract<typeof record.outcome, { kind: "rejected" }>;
+  };
+
+  it("names max-open-positions when the position ceiling is what bound", () => {
+    // The rule chosen for deterministic acceptance testing: it depends on the
+    // desk's own book and its own configured ceiling, and on nothing a market
+    // does. One position open against a ceiling of one.
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const out = refusal(data);
+    expect(out.reason).toBe("risk-blocked");
+    expect(out.control).toBe("max-open-positions");
+  });
+
+  it("names max-open-setups when that is what bound instead", () => {
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenSetups: 1 } });
+    const out = refusal(data);
+    expect(out.reason).toBe("risk-blocked");
+    expect(out.control).toBe("max-open-setups");
+  });
+
+  it("carries no control where the reason already says everything", () => {
+    const out = refusal(bound({ botState: "Paused" }));
+    expect(out.reason).toBe("bot-not-running");
+    expect(out.control).toBeUndefined();
+  });
+
+  it("keeps the control out of the detail an engine is shown", () => {
+    // `detail` goes back on the wire. Which of an operator's limits bound is
+    // the operator's business, so the control rides on the stored record and
+    // not in the sentence the agent reads.
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const out = refusal(data);
+    expect(out.detail).not.toContain("max-open-positions");
+  });
+
+  it("persists the control on the desk's own record of the decision", () => {
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const { result } = send(data, proposal());
+    const last = engineState(result.data).last;
+    expect(last?.outcome.kind).toBe("rejected");
+    expect(last?.outcome.kind === "rejected" && last.outcome.control).toBe("max-open-positions");
+  });
+
+  it("journals the refusal with its reason", () => {
+    const data = bound({ positions: [POSITION], defaults: { ...RULES, maxOpenPositions: 1 } });
+    const { result } = send(data, proposal());
+    const event = result.events.find((e) => e.type === "engine.proposal-rejected");
+    expect(event).toBeDefined();
+    expect(event!.details?.reason).toBe("risk-blocked");
   });
 });

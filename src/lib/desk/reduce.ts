@@ -929,11 +929,34 @@ export function decideProposal(
 
     if (record.outcome.kind === "rejected") {
       const { reason, detail } = record.outcome;
+
+      /**
+       * One journal entry per outage, not one per proposal.
+       *
+       * Every other rejection is worth writing down each time: they are
+       * facts about the proposal, and two of them are two different
+       * stories. A connectivity refusal is a fact about the *desk*, and
+       * while the engine is away every proposal gets the same answer for
+       * the same reason. An agent retrying through an outage would write
+       * the identical line until it pushed everything else off the page.
+       *
+       * The decision is still recorded in full — the ledger entry, and
+       * `engine.last` below — so nothing is lost. Only the duplicate
+       * journal line is withheld, and only while the refusal before it was
+       * the same refusal. The first one through always speaks, and so does
+       * the first one after anything else happens.
+       */
+      const previous = state.last?.outcome;
+      const repeatOutage =
+        reason === "engine-not-connected" &&
+        previous?.kind === "rejected" &&
+        previous.reason === "engine-not-connected";
+
       return {
         record,
         result: {
           data: { ...data, engine },
-          events: [
+          events: repeatOutage ? [] : [
             makeEvent(
               "engine.proposal-rejected",
               "warning",
