@@ -1,28 +1,34 @@
 # Master 03.4.2 — Deployed G3 outage-closure acceptance
 
-## Verdict: **PASSED, with one qualification on G3a**
+## Verdict: **substance demonstrated; strict G3a NOT RUN**
 
-Three attempts. The third ran the whole sequence against the deployed desk
-and **11 of 11 assertions passed**, including a real closure of real
-positions with the harness silent.
+Four attempts.
 
 | Attempt | Time | Outcome |
 |---|---|---|
 | First | 08:41:29Z | BLOCKED at preflight — the desk's own daily loss limit, 488.62 of 250 |
-| Second | 15:01:05Z | BLOCKED at G0 — **the harness asked for an invalid take-profit** |
-| Third | 15:16:01Z | **11 passed, 0 failed** — §9 |
+| Second | 15:01:05Z | BLOCKED at G0 — the harness asked for an invalid take-profit |
+| Third | 15:16:01Z | 11 passed — but G3a's closure landed 2.5s in, before the desk marked the engine absent (§9) |
+| Fourth | 15:36:15Z | **7 passed, G3a NOT RUN** under the tightened assertion (§10) |
 
-**The qualification matters and is not a formality.** The positions closed
-**2.5 seconds** into a 260-second window, while the desk still regarded the
-engine as connected — it does not mark an engine absent until 240s of
-silence. So what the run proves is that **the desk closed a position with no
-engine instruction**, which is the substance of the property. What it does
-**not** prove is that the desk closes a position it holds *after* it has
-marked the engine absent. G3a's wording claims the second; its assertion only
-establishes the first. §9.4 has the detail and the correction needed.
+**What is demonstrated.** The desk closes positions it holds with **no
+engine instruction of any kind**, records them in history under their own
+tickets, journals each closure once, duplicates nothing, refuses proposals
+from an absent engine and journals that refusal, and sees the engine again on
+reconnection. All of that has passed against production, twice.
+
+**What is not.** That the desk closes a position *after* it has marked the
+engine absent. Both runs that opened a position had it close within seconds —
+2.5s and 8s — because a take-profit 0.40 away is reached almost immediately.
+§10.4 shows why this will keep happening and what offset would actually
+test it.
+
+The fourth run is a **correct NOT RUN, not a regression**: the desk behaved
+identically, and the assertion simply stopped accepting evidence that does
+not bear on the claim.
 
 Sections 1–7 record the first attempt as written at the time; §8 the second;
-§9 the third.
+§9 the third; §10 the fourth.
 
 ---
 
@@ -202,19 +208,21 @@ a pass.
 
 ## Final verdict
 
-**PASSED, with one qualification.** The third attempt ran the full isolated
-outage sequence against the deployed desk and passed all 11 assertions. Two
-positions were opened through the ordinary route, the harness went silent,
-and the desk closed both at their take-profit on its own, recorded them in
-history and journalled them once each, refused a proposal from the absent
-engine, and saw the engine again on reconnection.
+**Substance demonstrated; strict G3a NOT RUN.** Against the deployed desk,
+positions opened through the ordinary route closed on the desk's own
+lifecycle with the harness entirely silent, were recorded and journalled
+correctly, nothing was duplicated, a proposal from the absent engine was
+refused and journalled, and the engine was seen again on reconnection.
 
-The qualification is that the closures landed 2.5s into the window, before
-the desk had marked the engine absent. The outage-closure property is
-**demonstrated in substance** — no engine instruction closed those
-positions — and **not yet demonstrated in the strict form G3a's wording
-claims**. No risk control was touched, raised or bypassed in any of the three
-attempts, and `main` was never modified.
+The one thing still unproven is a closure landing *after* the desk marks the
+engine absent. Both closures came within seconds, and §10.4 explains why a
+0.40 target makes that the near-certain outcome. The assertion that now
+catches this is in place and correct; what it needs is a target sized to
+survive the absence threshold.
+
+No risk control was touched, raised or bypassed in any of the four attempts.
+No application source was changed, nothing was deployed, the ordinary
+operator's desk was never used, and `main` is still `9c10f72`.
 
 **Master 03 remains conditionally accepted.** The deployed G3 outage-closure
 property has still not been demonstrated against production.
@@ -476,4 +484,116 @@ None of this is authorised by the present master and none of it was done.
 
 Two positions were opened and closed on the dedicated test desk, which is
 what the authorised run exists to do. Equity rose 4.00 as a result.
+
+---
+
+## 10. Fourth attempt — 2026-12-15, under the tightened G3a
+
+### 10.1 The tightening, committed before the run
+
+`4f67a81`. `judge_closed_while_absent` calls the old lifecycle check first,
+then requires at least one closure stamped **at or after outage start +
+`ENGINE_STALE_SECONDS * 2`** (240s). An early close is NOT RUN, not a
+failure. A closure with no usable `closedAt` blocks rather than being
+assumed late. The default outage window went **260s → 600s**, because 260
+left only twenty seconds of genuine absence for a closure to occur in. Both
+`g3_only` and the main run's G phase use it. Python 494 → 509 passed,
+TypeScript 527, `tsc` clean, no `src/` change.
+
+One test asserts that the *old* judgement accepts the 2.5s close, so a
+future revert documents exactly what it gives up.
+
+### 10.2 Live preflight — 2026-12-15 15:36:15Z
+
+All nine conditions passed: session valid, bound, `Running`, feed live at mid
+**3685.845**, 0.00 of 250 daily loss used, 0 of 6 held, frequency permitting,
+nothing open, no agent process. `PREFLIGHT -> GO`. Run `1797348992`.
+
+### 10.3 Result — 7 passed, G3a NOT RUN
+
+| Test | Result |
+|---|---|
+| G1 the bound desk sees a connected engine | **PASS** |
+| G0 one position is opened for the outage to close | **PASS** — 2 positions at **3685.995** (`quote-ask`), tickets 483392710 / 483392711 |
+| G2 the engine is absent, nothing opened, logged once | **PASS** |
+| G3 the desk kept managing the book it already held | **PASS** — 2 closed normally, none opened |
+| **G3a closed while the engine was absent** | **NOT RUN** — closed **232.6s before** the absence threshold |
+| G3b, G3c, G3d | **NOT RUN** — dependent on G3a |
+| G4 a proposal from an absent engine is refused | **PASS** |
+| G4a the refusal is journalled | **PASS** |
+| G5 the engine reconnects and the desk sees it | **PASS** |
+
+Verified independently against the desk afterwards:
+
+| | |
+|---|---|
+| Open positions | 0 |
+| Closed trades | **20** (18 before) |
+| Both tickets | entry 3685.995 → exit **3686.395**, `Take profit`, pnl **+2.00** each |
+| Equity | 9,597.34 → **9,601.34** |
+| Outage began | 15:36:40Z |
+| Both closed at | **15:36:48.000Z** — **8 seconds in** |
+| Daily loss used after | 0.00 of 250 |
+
+**The desk behaved exactly as it did in the third run.** Nothing regressed.
+The assertion changed, and it correctly declined to call this evidence of
+outage closure.
+
+### 10.4 Why 0.40 will never produce a late close
+
+The third run closed 2.5s in; the fourth, 8s in, in a market that had fallen
+11 points over the preceding twenty minutes. Direction barely mattered,
+because tick noise covers 0.40 almost immediately.
+
+First-passage time for a price barrier scales roughly with the **square of
+the distance**. Taking the observed ~8s for 0.40, the offset needed for a
+median closure around 400s — comfortably past the 240s threshold and inside
+a 600s window — is approximately:
+
+```
+0.40 × √(400 / 8) ≈ 0.40 × 7.07 ≈ 2.8
+```
+
+So a target around **2.5–3.0** is the right order of magnitude, against the
+current `--g-tp` default of 0.40. That is an estimate from two samples, not a
+measurement, and it should be stated as such.
+
+Cost is not the obstacle: a 0.40 move produced pnl of 2.00 per position, so
+~2.8 would be roughly 14 per position and 28 for the pair, against a 250
+daily limit. Several attempts are affordable without approaching any control.
+
+The real obstacle is that a larger target may not be reached at all inside
+the window, and a long in a falling market may never reach it. **A late close
+cannot be arranged, only made more likely.** Any run can legitimately end
+NOT RUN, and that remains the correct outcome rather than a failure.
+
+A further consideration, not acted on: the harness opens a long only, so it
+is exposed to direction. A nearer, symmetric stop would make a late close
+possible in either direction, at the cost of a small loss when the stop is
+the one that fires. The current stop sits ~1% away (≈37 points) and is
+effectively unreachable inside ten minutes.
+
+### 10.5 What was not changed
+
+| | |
+|---|---|
+| `dailyLossLimit`, `maxDrawdownPct`, `maxConsecutiveLosses`, `maxOpenPositions`, `positionsPerSetup`, `maxOrdersPerMinute` | **untouched** |
+| Balances, trade history | **not edited** — the two new rows are the desk closing its own positions |
+| Desk configuration, binding, grants | **unchanged** |
+| Application source (`src/`) | **unchanged** |
+| Deployment | **none** |
+| `main` | **`9c10f72`** |
+
+Four trades were opened and closed across the third and fourth runs on the
+dedicated test desk, for +8.00 in total. Daily loss used remains 0.00 of 250.
+
+### 10.6 What a strict pass still needs
+
+1. Raise `--g-tp` to roughly **2.5–3.0** and keep the 600s window.
+2. Accept that the outcome is probabilistic, and treat a NOT RUN as a NOT
+   RUN rather than grounds to shrink the target until something closes early.
+3. Consider a nearer symmetric stop so a move in either direction can close
+   the position late, weighing the small loss that brings.
+
+None of this is authorised by the present master and none of it was done.
 
