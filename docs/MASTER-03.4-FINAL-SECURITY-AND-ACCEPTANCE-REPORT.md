@@ -604,9 +604,18 @@ so G3 again had no position to close. Run `1797268325`, 17:12Z:
 
 The halt is correct. The test desk's rolling 24-hour loss is **-488.62**
 against a daily loss limit of **250**. The other two controls were nowhere
-near binding — drawdown 4.92% against 8%, consecutive losses 2 against 4 — so
+near binding — drawdown 5.17% against 8%, consecutive losses 2 against 4 — so
 `daily-loss` is unambiguously the control that fired, and it fired because
 the desk really had lost that much.
+
+> **Correction (2026-12-15).** This paragraph first gave the drawdown as
+> 4.92%. That was wrong: it divided the 496.10 peak-to-trough fall by the
+> account's starting balance rather than by current equity, which is what
+> `computeMetrics` uses (`maxDd / equityBase`, src/lib/metrics.ts:110).
+> Against equity of 9,593.34 the figure is **5.17%**, which the desk's own
+> risk panel shows as 5.2%. The error was in this prose only — the harness
+> read the production value — so the `daily-loss` diagnosis above and every
+> GO/STOP decision taken from it are unaffected.
 
 **The losses are the acceptance suite's own.** All 16 closed trades were
 closed between **13:01:30Z and 15:00:08Z today**, which is the Master 03.3.3
