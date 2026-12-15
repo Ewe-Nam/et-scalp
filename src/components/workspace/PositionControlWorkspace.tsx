@@ -32,6 +32,9 @@ const SCOPE_OPTIONS: Array<{ value: RiskScopeKind; label: string }> = [
 
 const SOURCE_TONE = {
   global: "neutral",
+  // Provider sits between global and account, and reads as a shared default
+  // rather than a decision about this account — so it stays visually quiet.
+  provider: "neutral",
   account: "info",
   symbol: "accent",
   strategy: "warn",

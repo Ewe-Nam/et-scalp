@@ -87,6 +87,181 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
     ],
     ruleSourceHint:
       "Paste the link to the specific rule page or the support ticket you confirmed it in.",
+    kind: "prop-firm",
+    restrictions: [
+      {
+        key: "account-eligibility-review",
+        statement:
+          "Expert Advisor use is reported to be permitted only on accounts below a stated " +
+          "size threshold, with larger accounts traded manually. Sources disagree on the " +
+          "threshold and on whether it applies to every programme.",
+        confidence: "disputed",
+        sourceRef:
+          "Confirm the current size rule for your exact programme with FundedNext in writing.",
+        appliesWhileUnverified: true,
+      },
+      {
+        key: "ea-addon-confirmed",
+        statement:
+          "Expert Advisor use is reported to require a separate, non-refundable paid add-on, " +
+          "distinct from the challenge fee.",
+        confidence: "reported",
+        sourceRef: "Confirm whether the add-on is active on your account with FundedNext.",
+        appliesWhileUnverified: true,
+      },
+      {
+        key: "strategy-identity-required",
+        statement:
+          "Running identical configurations across your own accounts is reported not to be " +
+          "permitted. Each account is expected to carry its own settings.",
+        confidence: "reported",
+        sourceRef: "Confirm the configuration rule for your programme with FundedNext.",
+        appliesWhileUnverified: true,
+      },
+    ],
+  },
+  /**
+   * XM — broker.
+   *
+   * Manual-only on every platform, and that is a deliberate reading rather
+   * than a gap. The XM Client Agreement states that clients may not use
+   * automated software, algorithms, trading signals or trading strategies
+   * other than those XM makes available, without XM's prior written consent.
+   * Commentary sites widely say the opposite and contradict each other; the
+   * agreement is the authoritative document and the downside of being wrong
+   * is a breached client agreement on a live account.
+   *
+   * XM also operates several regulated entities with different agreements, so
+   * which one governs an account has to be established before consent can
+   * even be sought. Until an operator records that consent as evidence, every
+   * XM account here is manual-only.
+   */
+  {
+    id: "xm",
+    name: "XM",
+    summary:
+      "Retail broker offering MT4 and MT5 accounts across several regulated entities. " +
+      "Automated trading requires the provider's prior written consent.",
+    platforms: {
+      MT4: policy(
+        "manual-only",
+        "The XM Client Agreement requires XM's prior written consent before automated software is used. Manual-only until you hold and record that consent.",
+      ),
+      MT5: policy(
+        "manual-only",
+        "The XM Client Agreement requires XM's prior written consent before automated software is used. Manual-only until you hold and record that consent.",
+      ),
+      cTrader: policy("manual-only", "Not offered under this profile. Treated as manual-only."),
+      "Match-Trader": policy(
+        "manual-only",
+        "Not offered under this profile. Treated as manual-only.",
+      ),
+    },
+    programs: ["Standard", "Micro", "Ultra Low", "Shares", "Other / not listed"],
+    phases: ["Live", "Demo", "Not sure"],
+    accountSizes: [],
+    regions: [
+      "United Kingdom",
+      "European Union",
+      "Australia",
+      "Middle East",
+      "Africa",
+      "Asia-Pacific",
+      "Other / not listed",
+    ],
+    ruleSourceHint:
+      "Identify which XM entity holds your account, then record the written consent XM gave you.",
+    kind: "broker",
+    restrictions: [
+      {
+        key: "account-eligibility-review",
+        statement:
+          "The XM Client Agreement states that clients may not use automated software, " +
+          "algorithms, trading signals or trading strategies other than those XM makes " +
+          "available, without XM's prior written consent.",
+        confidence: "reported",
+        sourceRef:
+          "XM Client Agreement / XMGlobal Client Agreement. Identify your contracting entity, " +
+          "then obtain and record written consent.",
+        appliesWhileUnverified: true,
+      },
+    ],
+  },
+  /**
+   * Exness — broker.
+   *
+   * The one provider in this registry whose automation posture depends on how
+   * the account is reached rather than on which platform it runs. Exness
+   * publishes a signed REST and WebSocket Trader API that a Durable Object can
+   * call directly, so REST and an MT5 terminal are two different permissions
+   * over the same account — which is why this entry declares `transports`.
+   *
+   * REST is marked automation-capable, but that is the *provider's* posture,
+   * not a statement about any particular account: API access needs keys the
+   * account holder has been granted, and which account types qualify is not
+   * documented. Per-account eligibility still has to be recorded, and the
+   * restriction below keeps that from being skipped.
+   */
+  {
+    id: "exness",
+    name: "Exness",
+    summary:
+      "Retail broker offering MT4 and MT5 accounts, and a signed REST and WebSocket " +
+      "Trader API for accounts granted API access.",
+    platforms: {
+      MT4: policy(
+        "manual-only",
+        "Terminal execution is not configured in this build. Treated as manual-only.",
+      ),
+      MT5: policy(
+        "manual-only",
+        "Terminal execution is not configured in this build. Treated as manual-only.",
+      ),
+      cTrader: policy("manual-only", "Not offered under this profile. Treated as manual-only."),
+      "Match-Trader": policy(
+        "manual-only",
+        "Not offered under this profile. Treated as manual-only.",
+      ),
+    },
+    programs: ["Standard", "Standard Cent", "Pro", "Raw Spread", "Zero", "Other / not listed"],
+    phases: ["Live", "Demo", "Not sure"],
+    accountSizes: [],
+    regions: [
+      "United Kingdom",
+      "European Union",
+      "Middle East",
+      "Africa",
+      "Asia-Pacific",
+      "Other / not listed",
+    ],
+    ruleSourceHint:
+      "Record which API permissions your account actually holds, and the key's scope and expiry.",
+    kind: "broker",
+    transports: {
+      "exness-rest": {
+        automation: "automation-capable",
+        note:
+          "Potentially automation-capable where the account holds API access with a " +
+          "write-scoped key. Record the permissions the account actually has.",
+      },
+      "mt5-terminal": {
+        automation: "manual-only",
+        note: "Terminal execution is not configured in this build. Treated as manual-only.",
+      },
+    },
+    restrictions: [
+      {
+        key: "account-eligibility-review",
+        statement:
+          "Which Exness account types qualify for Trader API access is not documented, and " +
+          "a write-scoped key covers exactly one account. Confirm the permissions your " +
+          "account actually holds before relying on them.",
+        confidence: "reported",
+        sourceRef:
+          "Exness API Developer Portal. Record the key scope, its expiry and its allowed IPs.",
+        appliesWhileUnverified: true,
+      },
+    ],
   },
 ];
 

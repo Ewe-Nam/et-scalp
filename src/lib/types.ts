@@ -55,6 +55,27 @@ export interface BrokerAccount {
   automationEnabled: boolean;
   /** Present on prop-firm accounts. Entirely operator-maintained. */
   compliance?: ComplianceProfile;
+
+  /* ----------------------------------------- added in Master 04C (Phase A1) */
+
+  /**
+   * Whether automation is permitted, as opposed to switched on.
+   *
+   * Optional because desks stored before Phase A1 do not carry it, and every
+   * reader goes through `eligibilityOf()`, which reads a missing value as
+   * `unverified` — manual-only. That follows the same pattern as
+   * `DeskData.engine`: additive, accessor-mediated, and defaulting to the
+   * restrictive answer rather than the convenient one.
+   */
+  automationEligibility?: AutomationEligibility;
+  /**
+   * The one execution path authorised for this account.
+   *
+   * Read-only in Phase A1 — nothing executes on it yet.
+   */
+  transport?: AccountTransport;
+  /** Margin currently committed, in account currency. */
+  marginUsed?: number;
 }
 
 /* ------------------------------------------------------------- compliance */
@@ -192,6 +213,59 @@ export interface PlatformPolicy {
   updatedAt: string | null;
 }
 
+/**
+ * How confident we are that a restriction reflects the provider's actual
+ * current terms.
+ *
+ * Nothing is `verified` because it was read on a blog. `reported` means a
+ * source stated it; `disputed` means sources contradict each other. Both of
+ * those still restrict — see `ProviderRestriction.appliesWhileUnverified`.
+ */
+export type RestrictionConfidence = "verified" | "reported" | "disputed";
+
+/**
+ * A provider term that constrains automation, recorded without asserting it
+ * as fact.
+ *
+ * This type exists so that a disputed rule — FundedNext's reported account
+ * size cap being the live example — can restrict automation without the
+ * number being written into the code as established truth. The statement is
+ * prose, the confidence is explicit, and the operator acknowledges the
+ * restriction per account rather than the desk silently applying a threshold
+ * nobody has confirmed.
+ */
+export interface ProviderRestriction {
+  /** Which compliance rule this bears on. */
+  key: RuleKey;
+  /** What the restriction is believed to be, in the provider's own terms. */
+  statement: string;
+  confidence: RestrictionConfidence;
+  /** Where the operator can check it. */
+  sourceRef: string;
+  /**
+   * Whether the restriction applies while its confidence is below `verified`.
+   *
+   * Always true in this build. Verification can lift a restriction; it can
+   * never impose one retroactively, so the conservative reading governs by
+   * construction.
+   */
+  appliesWhileUnverified: boolean;
+}
+
+/**
+ * The execution path an account uses.
+ *
+ * `none` is the honest default: an account ET Scalp monitors but has no
+ * authorised way to act on. Exactly one transport per account — two paths to
+ * one account is how one intent becomes two orders.
+ */
+export type AccountTransport = "none" | "exness-rest" | "mt5-terminal";
+
+export interface TransportPolicy {
+  automation: PlatformAutomation;
+  note: string;
+}
+
 export interface ProviderPolicy {
   id: string;
   name: string;
@@ -204,6 +278,60 @@ export interface ProviderPolicy {
   regions: string[];
   /** Where the operator should check the authoritative rules. */
   ruleSourceHint: string;
+  /** Broker or prop firm. Optional: desks stored before Master 04C lack it. */
+  kind?: AccountKind;
+  /**
+   * Automation posture per execution transport, where the provider's answer
+   * depends on how it is reached rather than on which platform it runs.
+   *
+   * Exness is the case this exists for: its REST API and an MT5 terminal are
+   * different permissions over the same account. A provider that declares
+   * this map requires its accounts to name a transport, and a transport it
+   * does not declare is refused.
+   */
+  transports?: Partial<Record<AccountTransport, TransportPolicy>>;
+  /** Terms that constrain automation pending verification. */
+  restrictions?: ProviderRestriction[];
+}
+
+/* ------------------------------------------------------ automation eligibility */
+
+/**
+ * Whether automation is *permitted* on an account.
+ *
+ * Distinct from `BrokerAccount.automationEnabled`, which is the operator's
+ * switch. The switch says "I want this"; the posture says "this is allowed".
+ * Both are required, and the posture is never derived from a default — an
+ * account whose eligibility nobody recorded is `unverified`, which is
+ * manual-only.
+ */
+export type AutomationPosture =
+  | "eligible"
+  | "manual-only"
+  | "read-only"
+  | "unverified";
+
+export interface AutomationEligibility {
+  posture: AutomationPosture;
+  /** Set only when a human recorded the evidence below. */
+  verified: boolean;
+  /** Who recorded it. */
+  verifiedBy: string | null;
+  /** When, ISO 8601. */
+  verifiedAt: string | null;
+  /** Operator-supplied reference to the written permission. */
+  evidenceRef: string;
+  /** Re-verification date where the provider's terms are time-bound. */
+  expiresAt: string | null;
+  /**
+   * Provider restrictions the operator has acknowledged for this account.
+   *
+   * A provider restriction that still applies and is not listed here refuses
+   * automation. This is how a disputed term binds without the desk asserting
+   * the term is true.
+   */
+  acknowledgedRestrictions: RuleKey[];
+  notes?: string;
 }
 
 /* --------------------------------------------------------------- strategies */
@@ -305,9 +433,16 @@ export interface RiskRuleSet {
 
 export type RiskField = keyof RiskRuleSet;
 
-export type RiskScopeKind = "global" | "account" | "symbol" | "strategy";
+export type RiskScopeKind = "global" | "provider" | "account" | "symbol" | "strategy";
 
-/** Partial overrides keyed by `global` | `account:<id>` | `symbol:<SYM>` | `strategy:<id>`. */
+/**
+ * Partial overrides keyed by `global` | `provider:<id>` | `account:<id>` |
+ * `symbol:<SYM>` | `strategy:<id>`.
+ *
+ * The `provider:` keys arrived in Phase A1. Nothing moved: a desk that holds
+ * no provider key resolves exactly as it did before, because an absent scope
+ * contributes nothing and the chain simply continues.
+ */
 export type RiskOverrideMap = Record<string, Partial<RiskRuleSet>>;
 
 export interface Provenance {
@@ -315,9 +450,31 @@ export interface Provenance {
   sourceLabel: string;
 }
 
+/**
+ * A scope whose override could not be trusted.
+ *
+ * Carried out of resolution rather than thrown, because resolution runs on
+ * every render and a malformed override must not blank the screen. The
+ * safety is in the refusal: a resolution with rejections must not authorise
+ * automation. Dropping the patch and using the looser value underneath it
+ * would be failing open.
+ */
+export interface ScopeRejection {
+  scope: RiskScopeKind;
+  scopeKey: string;
+  issues: ValidationIssue[];
+}
+
 export interface EffectiveRules {
   rules: RiskRuleSet;
   provenance: Record<RiskField, Provenance>;
+  /**
+   * Overrides that failed validation and were not applied.
+   *
+   * Optional so that existing construction sites keep compiling; always
+   * populated by `resolveRules`.
+   */
+  rejections?: ScopeRejection[];
 }
 
 export interface ValidationIssue {

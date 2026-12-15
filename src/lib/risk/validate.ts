@@ -1,4 +1,4 @@
-import type { RiskRuleSet, ValidationIssue } from "../types";
+import type { RiskField, RiskRuleSet, SizingMode, ValidationIssue } from "../types";
 
 /**
  * Guards against configurations that could not be executed safely, even in
@@ -112,3 +112,122 @@ export function validateRules(r: RiskRuleSet): ValidationIssue[] {
 
 export const errorsOf = (issues: ValidationIssue[]) => issues.filter((i) => i.severity === "error");
 export const warningsOf = (issues: ValidationIssue[]) => issues.filter((i) => i.severity === "warning");
+
+/* ------------------------------------------------- override validation (A1) */
+
+/**
+ * Intrinsic bounds for the numeric fields of a rule set.
+ *
+ * Deliberately *intrinsic*: each bound is true of the field on its own, with
+ * no reference to any other field. `validateRules` above checks relationships
+ * as well — that the take profit sits beyond the stop, that setups times
+ * positions fits the ticket cap — but it can only do that because it holds a
+ * complete rule set. An override is a fragment, and judging a fragment
+ * against the defaults underneath it would invent relationships the operator
+ * never wrote.
+ */
+const BOUNDS: Partial<Record<RiskField, { min?: number; above?: number; max?: number }>> = {
+  riskPerTrade: { above: 0 },
+  baseLotSize: { min: 0 },
+  positionsPerSetup: { min: 1 },
+  maxOpenSetups: { min: 1 },
+  maxOpenPositions: { min: 1 },
+  maxAccountExposurePct: { above: 0, max: 100 },
+  stopLossPips: { above: 0 },
+  takeProfitPips: { min: 0 },
+  maxHoldingMinutes: { min: 0 },
+  dailyLossLimit: { above: 0 },
+  maxDrawdownPct: { above: 0, max: 100 },
+  maxConsecutiveLosses: { min: 1 },
+  maxSpreadPoints: { above: 0 },
+  maxSlippagePoints: { min: 0 },
+  minHoldingSeconds: { min: 0 },
+  maxTradesPerHour: { min: 1 },
+  maxOrdersPerMinute: { min: 1 },
+  maxConcurrentExposurePct: { above: 0, max: 100 },
+};
+
+const SIZING_MODES: readonly SizingMode[] = ["fixed-lot", "fixed-cash", "percent-risk"];
+
+/**
+ * Check a partial override before it is allowed to replace anything.
+ *
+ * Returns errors only. A warning on a fragment would be noise — the operator
+ * cannot act on "this is aggressive" about a single field divorced from the
+ * set it lands in — and the caller needs a yes or no.
+ *
+ * The point of this function is the one in the Phase A1 brief: a malformed
+ * override must produce a safe rejection, not a silent fall-through to the
+ * looser value underneath it. So it is strict about the things that make a
+ * value untrustworthy rather than merely unusual: wrong type, not finite,
+ * outside the bounds the field can hold at all.
+ */
+export function validateOverride(patch: unknown): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const err = (field: ValidationIssue["field"], message: string) =>
+    issues.push({ field, severity: "error", message });
+
+  if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
+    err("scope", "The override is not an object.");
+    return issues;
+  }
+  const p = patch as Partial<RiskRuleSet>;
+
+  (Object.keys(p) as RiskField[]).forEach((field) => {
+    const value = (p as Record<string, unknown>)[field];
+    if (value === undefined) return;
+
+    const bound = BOUNDS[field];
+    if (bound) {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        err(field, `${field} must be a finite number.`);
+        return;
+      }
+      if (bound.above !== undefined && value <= bound.above)
+        err(field, `${field} must be greater than ${bound.above}.`);
+      if (bound.min !== undefined && value < bound.min)
+        err(field, `${field} cannot be below ${bound.min}.`);
+      if (bound.max !== undefined && value > bound.max)
+        err(field, `${field} cannot exceed ${bound.max}.`);
+      return;
+    }
+
+    switch (field) {
+      case "sizingMode":
+        if (!SIZING_MODES.includes(value as SizingMode))
+          err(field, `Unrecognised sizing mode ${JSON.stringify(value)}.`);
+        break;
+      case "lockInProfit":
+        if (typeof value !== "boolean") err(field, "lockInProfit must be a boolean.");
+        break;
+      case "partials": {
+        if (!Array.isArray(value)) {
+          err("partials", "Partial take profits must be a list.");
+          break;
+        }
+        if (value.length > 5) err("partials", "A maximum of five partial take-profit levels is supported.");
+        const total = value.reduce(
+          (sum: number, row: unknown) =>
+            sum + (typeof (row as { closePercent?: unknown })?.closePercent === "number"
+              ? (row as { closePercent: number }).closePercent
+              : NaN),
+          0,
+        );
+        if (!Number.isFinite(total)) err("partials", "A partial level has no numeric close percentage.");
+        else if (total > 100) err("partials", `Partial take profits close ${total}% — more than 100%.`);
+        break;
+      }
+      case "breakEven":
+      case "trailing":
+        if (value === null || typeof value !== "object")
+          err(field, `${field} must be an object.`);
+        else if (typeof (value as { enabled?: unknown }).enabled !== "boolean")
+          err(field, `${field}.enabled must be a boolean.`);
+        break;
+      default:
+        err("scope", `Unrecognised rule field ${JSON.stringify(field)}.`);
+    }
+  });
+
+  return issues;
+}
