@@ -1636,3 +1636,85 @@ class TestTheArgumentContractChecksTheOffsetToo:
         assert acc.judge_g3_arguments(
             only="g3", bound=True, session_file="c.txt").ok
 
+
+def _iso(ms: int) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _book(tickets, *, closed=()):
+    return {
+        "selectedAccountId": "acct-1",
+        "accounts": [{"id": "acct-1"}],
+        "positions": [{"ticket": t, "status": "Open", "accountId": "acct-1"}
+                      for t in tickets],
+        "closedTrades": [dict(accountId="acct-1", pnl=1.0, **row) for row in closed],
+    }
+
+
+class TestAClosureDuringAnActualOutage:
+    """Master 03.4.4. G3a used to pass on a close 2.5s after the last poll."""
+
+    BEGAN = 1_700_000_000_000
+    LATE = BEGAN + 300_000   # past the 240s absence threshold
+    EARLY = BEGAN + 2_500    # the deployed run that prompted this
+
+    def _after(self, when):
+        return _book([], closed=[{"ticket": "T-1", "closedAt": _iso(when)}])
+
+    def test_a_close_after_the_absence_threshold_passes(self):
+        verdict = acc.judge_closed_while_absent(
+            _book(["T-1"]), self._after(self.LATE), outage_began_ms=self.BEGAN)
+        assert verdict.ok
+
+    def test_a_close_moments_after_the_last_heartbeat_is_not_run(self):
+        verdict = acc.judge_closed_while_absent(
+            _book(["T-1"]), self._after(self.EARLY), outage_began_ms=self.BEGAN)
+        assert not verdict.ok
+        assert verdict.blocker == "closed-before-absence"
+
+    def test_the_old_judgement_would_have_passed_that_same_close(self):
+        # The exact regression: this is why the run was reported as a pass.
+        assert acc.judge_closed_through_lifecycle(
+            _book(["T-1"]), self._after(self.EARLY)).ok
+
+    def test_a_close_exactly_on_the_threshold_counts(self):
+        exactly = acc.absent_from_ms(self.BEGAN)
+        assert acc.judge_closed_while_absent(
+            _book(["T-1"]), self._after(exactly), outage_began_ms=self.BEGAN).ok
+
+    def test_one_late_close_is_enough_even_if_another_was_early(self):
+        after = _book([], closed=[{"ticket": "T-1", "closedAt": _iso(self.EARLY)},
+                                  {"ticket": "T-2", "closedAt": _iso(self.LATE)}])
+        verdict = acc.judge_closed_while_absent(
+            _book(["T-1", "T-2"]), after, outage_began_ms=self.BEGAN)
+        assert verdict.ok
+        assert "T-2" in verdict.detail and "T-1" not in verdict.detail
+
+    def test_a_closure_with_no_timestamp_cannot_be_placed(self):
+        after = _book([], closed=[{"ticket": "T-1", "closedAt": None}])
+        verdict = acc.judge_closed_while_absent(
+            _book(["T-1"]), after, outage_began_ms=self.BEGAN)
+        assert verdict.blocker == "closure-not-timestamped"
+
+    def test_nothing_held_is_still_reported_as_nothing_held(self):
+        assert acc.judge_closed_while_absent(
+            _book([]), _book([]), outage_began_ms=self.BEGAN
+        ).blocker == "no-position-to-close"
+
+    def test_a_position_still_open_is_still_no_close_in_window(self):
+        assert acc.judge_closed_while_absent(
+            _book(["T-1"]), _book(["T-1"]), outage_began_ms=self.BEGAN
+        ).blocker == "no-close-in-window"
+
+    def test_a_vanished_position_is_still_reported_as_vanished(self):
+        assert acc.judge_closed_while_absent(
+            _book(["T-1"]), _book([]), outage_began_ms=self.BEGAN
+        ).blocker == "position-vanished"
+
+    def test_the_threshold_is_twice_the_stale_window(self):
+        assert acc.absent_from_ms(0) == acc.ENGINE_STALE_SECONDS * 2 * 1000
+
+    def test_the_threshold_follows_the_desks_own_constant(self):
+        assert acc.absent_from_ms(0, stale_seconds=10) == 20_000
+

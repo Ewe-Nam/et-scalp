@@ -196,8 +196,13 @@ def main() -> int:
                          "that the desk's own marking should reach it inside the "
                          "outage window; 0 opens no such position and leaves G3 "
                          "to whatever the book already holds.")
-    ap.add_argument("--g-wait", dest="g_wait", type=int, default=260,
-                    help="Seconds of silence before G reads the desk. Default 260.")
+    ap.add_argument("--g-wait", dest="g_wait", type=int, default=600,
+                    help="Seconds of silence before G reads the desk. Must leave "
+                         "a real interval AFTER the desk marks the engine absent "
+                         "(240s) for a closure to happen in: the old 260s default "
+                         "left 20s, and the one deployed run that passed closed "
+                         "2.5s in, while the desk still saw the engine. Default "
+                         "600 leaves about six minutes of genuine absence.")
     args = ap.parse_args()
 
     # The deployed Worker reads the agent token from the engine's own .env;
@@ -664,6 +669,7 @@ def main() -> int:
     # once" is counted across the desk's whole history, and a test desk that
     # has been through earlier outages today reads as one that floods.
     journal_before = snap_live.get("journal")
+    began_ms = int(time.time() * 1000)
     time.sleep(wait)
 
     snap_gone = desk(args.base, cookie) or {}
@@ -677,7 +683,8 @@ def main() -> int:
     # Master 03.4: the half of G3 that Master 03.3.3 could not show. Holding a
     # book through an outage was proved then; closing one through it was not,
     # because nothing closed in the window.
-    closed_through = acc.judge_closed_through_lifecycle(snap_live, snap_gone)
+    closed_through = acc.judge_closed_while_absent(
+        snap_live, snap_gone, outage_began_ms=began_ms)
     say("G3a a held position reached its close with the engine absent",
         closed_through, 0)
     if closed_through.ok:
@@ -918,6 +925,7 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
 
     journal_before = snap_open.get("journal")
     began = datetime.now(timezone.utc)
+    began_ms = int(began.timestamp() * 1000)
     print(f"         outage begins {began.strftime('%H:%M:%SZ')}; "
           f"no heartbeat will be sent until G5")
     nap(wait)
@@ -931,7 +939,10 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
     say("G3 the desk kept managing the book it already held",
         acc.judge_positions_managed(snap_open, snap_gone), 0)
 
-    closed_through = acc.judge_closed_through_lifecycle(snap_open, snap_gone)
+    # Strict since Master 03.4.4: the close must land after the desk would
+    # have marked the engine absent, not merely inside the window.
+    closed_through = acc.judge_closed_while_absent(
+        snap_open, snap_gone, outage_began_ms=began_ms)
     say("G3a a held position reached its close with the engine absent",
         closed_through, 0)
     if closed_through.ok:

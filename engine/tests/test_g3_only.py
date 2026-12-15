@@ -13,6 +13,7 @@ the Master 03.4 run, where G3 arrived at a desk its own suite had halted.
 from __future__ import annotations
 
 import importlib.util
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -364,6 +365,17 @@ class TestItStopsWhenThePreconditionsFail:
         assert t.sent == []
 
 
+def late_in_the_outage(seconds_in: int = 300) -> str:
+    """A closedAt that falls after the desk would have marked the engine absent.
+
+    Master 03.4.4 made G3a read the timestamp, not just the ticket's absence
+    from the book. `nap` is mocked, so the clock does not advance during a
+    test run: the stamp is placed relative to the real start instead.
+    """
+    when = real_now() + seconds_in * 1000
+    return datetime.fromtimestamp(when / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def sequence(*, closes: bool) -> Transport:
     """A full run. `closes` decides whether G3a has its evidence."""
     start = fresh()
@@ -372,7 +384,7 @@ def sequence(*, closes: bool) -> Transport:
         gone = fresh(
             seen_ms=absent(), positions=[],
             closed=[{"accountId": "acct-1", "pnl": 1.5, "ticket": "T-1",
-                     "closedAt": "2026-12-15T10:05:00Z", "exitPrice": 3660.4,
+                     "closedAt": late_in_the_outage(), "exitPrice": 3660.4,
                      "exitReason": "take-profit"}],
             journal=[{"id": "j1", "type": "order.partial-tp",
                       "message": "Ticket T-1 closed at its take-profit",
@@ -601,4 +613,44 @@ class TestTheOffsetMustBeWorthSending:
     def test_a_sane_offset_still_runs(self):
         t = sequence(closes=True)
         assert run_g3(t, Args(g_tp=0.40)) == 0 or t.proposals
+
+
+class TestG3aWillNotAcceptACloseFromBeforeTheOutageBit:
+    """Master 03.4.4, end to end through the mode."""
+
+    def _run_with_close_at(self, iso: str):
+        start = fresh()
+        open_snap = fresh(positions=[held()])
+        gone = fresh(
+            seen_ms=absent(), positions=[],
+            closed=[{"accountId": "acct-1", "pnl": 1.5, "ticket": "T-1",
+                     "closedAt": iso, "exitPrice": 3660.4,
+                     "exitReason": "take-profit"}],
+            journal=[{"id": "j1", "type": "order.partial-tp",
+                      "message": "Ticket T-1 closed at its take-profit",
+                      "details": {"ticket": "T-1"}}])
+        t = Transport(
+            [start, start, start, open_snap, gone, dict(gone), fresh()],
+            [(200, {}), accepted("verify-1-g3-open"),
+             rejected("verify-1-g3-absent", "engine-not-connected"), (200, {})],
+        )
+        run_g3(t)
+        return t
+
+    def test_a_close_late_in_the_outage_still_passes(self):
+        self._run_with_close_at(late_in_the_outage())
+        assert not any("closed-before-absence" in b for b in vd.blockers)
+
+    def test_a_close_seconds_after_the_last_poll_is_not_accepted(self):
+        self._run_with_close_at(late_in_the_outage(seconds_in=2))
+        assert any("closed-before-absence" in b for b in vd.blockers)
+
+    def test_the_downstream_closure_checks_are_skipped_with_it(self):
+        self._run_with_close_at(late_in_the_outage(seconds_in=2))
+        assert any("G3b-G3d" in sk for sk in vd.skipped)
+
+    def test_the_run_still_finishes_rather_than_crashing(self):
+        t = self._run_with_close_at(late_in_the_outage(seconds_in=2))
+        # G4 and G5 are independent of the closure and still run.
+        assert t.polls_after_sleep() == 1
 

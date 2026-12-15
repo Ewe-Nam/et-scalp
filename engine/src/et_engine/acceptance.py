@@ -2014,3 +2014,85 @@ def refusal_origin(blocker: Any) -> str:
     """
     return "harness" if blocker in HARNESS_PRICING_REJECTIONS else "desk"
 
+
+# ---------------------------------------------------------------------------
+# Master 03.4.4: a closure that happened while the engine was ACTUALLY absent.
+#
+# The deployed run of 2026-12-15 passed G3a with two positions that closed
+# 2.5 seconds into a 260-second window. The desk does not mark an engine
+# absent until ENGINE_STALE_SECONDS * 2 of silence, so when they closed it
+# still saw the engine as connected. The run proved the desk closes a
+# position with no engine instruction -- which is the substance -- but not
+# the thing G3a's wording claims, because
+# `judge_closed_through_lifecycle` compares the open tickets in two
+# snapshots and never reads `closedAt`.
+#
+# Third defect of the same family in this harness, after the G1 ordering
+# fault and the mid-versus-ask mispricing: an assertion whose English is
+# stronger than its code. This closes it.
+# ---------------------------------------------------------------------------
+
+
+def absent_from_ms(outage_began_ms: int, *, stale_seconds: int = ENGINE_STALE_SECONDS) -> int:
+    """The moment the desk would first regard the engine as absent."""
+    return int(outage_began_ms) + stale_seconds * 2 * 1000
+
+
+def judge_closed_while_absent(
+    before: Any,
+    after: Any,
+    *,
+    outage_began_ms: int,
+    stale_seconds: int = ENGINE_STALE_SECONDS,
+) -> Verdict:
+    """Did a held position close AFTER the desk had marked the engine absent?
+
+    Strictly more than `judge_closed_through_lifecycle`, which this still
+    calls first: a closure that happened in the seconds after the last
+    heartbeat is a closure the desk made while it believed the engine was
+    there, and it demonstrates nothing about an outage.
+
+    An early close is NOT RUN, not a failure. Nothing is broken when the
+    market reaches a target quickly -- the evidence simply is not evidence
+    of the thing being asserted.
+    """
+    base = judge_closed_through_lifecycle(before, after)
+    if not base.ok:
+        return base
+
+    threshold = absent_from_ms(outage_began_ms, stale_seconds=stale_seconds)
+    closed_now = sorted(
+        {t for t in open_tickets(before) - open_tickets(after) if closed_rows_for(after, t)},
+        key=str,
+    )
+
+    stamps: dict = {}
+    for ticket in closed_now:
+        times = [_closed_at_ms(row) for row in closed_rows_for(after, ticket)]
+        times = [t for t in times if t]
+        if not times:
+            return _no(
+                f"ticket {ticket} closed with no usable closedAt, so when it "
+                f"closed cannot be established",
+                blocker="closure-not-timestamped",
+            )
+        stamps[ticket] = min(times)
+
+    late = sorted((t for t, when in stamps.items() if when >= threshold), key=str)
+    if not late:
+        earliest = min(stamps.values())
+        early_by = (threshold - earliest) / 1000.0
+        return _no(
+            f"{len(stamps)} position(s) closed {early_by:.1f}s before the desk "
+            f"would have marked the engine absent, so the desk still saw the "
+            f"engine as connected when they closed; this shows a close without "
+            f"an engine instruction, not a close during an outage",
+            blocker="closed-before-absence",
+        )
+
+    return _ok(
+        f"{len(late)} position(s) closed after the desk had marked the engine "
+        f"absent (ticket{'s' if len(late) > 1 else ''} "
+        f"{', '.join(str(t) for t in late)})"
+    )
+
