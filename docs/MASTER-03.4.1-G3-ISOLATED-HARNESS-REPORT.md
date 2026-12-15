@@ -25,7 +25,7 @@ threshold, desk setting or account record was changed.
 |---|---|
 | `engine/src/et_engine/acceptance.py` | Added `judge_entry_halts`, `judge_g3_preconditions`, `judge_g3_arguments`, `judge_mode_isolation`, `tests_for_mode`, the `MODE_TESTS` and `ENTRY_SPENDING_TESTS` tables, and three private helpers |
 | `engine/scripts/verify_deployed.py` | Added the `g3` choice to `--only`, an early branch that takes it before any other test, and `g3_only()` |
-| `engine/tests/test_g3_only.py` | **New.** 59 offline tests |
+| `engine/tests/test_g3_only.py` | **New.** 62 offline tests |
 | `docs/MASTER-03.4.1-G3-ISOLATED-HARNESS-REPORT.md` | **New.** This report |
 
 No file under `src/` was touched. The Worker, the Durable Object, the risk
@@ -104,12 +104,15 @@ is sent. In order:
    the main run; it reports BLOCKED and exits.
 2. **Read the desk** through the operator's session.
 3. **Preconditions** — `judge_g3_preconditions`, in the desk's own order:
-   bound → bot `Running` → feed live with a usable mark → engine already
-   connected → **the three halts** → entry room and frequency limits.
-   Any failure is a **BLOCKER**, not a FAIL, and **nothing is sent**.
+   bound → bot `Running` → feed live with a usable mark → **the three
+   halts** → entry room and frequency limits. Any failure is a **BLOCKER**,
+   not a FAIL, and **nothing is sent**.
+   Connectivity is deliberately *not* checked here; see §4.1.
 4. **Print the plan**, naming the single proposal it intends to submit and
    the exact take-profit and mark.
-5. **G1** — one poll, then confirm the desk reports the engine connected.
+5. **G1** — one poll to establish contact, then confirm the desk reports
+   the engine connected. If it does not, the run **blocks before G0**:
+   without contact there is no outage to create.
 6. **G0** — **exactly one** market proposal through the ordinary route, with
    the take-profit `--g-tp` above the mark. If refused, the run **stops**:
    no alternative is tried.
@@ -126,6 +129,27 @@ is sent. In order:
     refused `engine-not-connected`, asserted to have opened nothing.
 13. **G5** — one poll, then read the desk to confirm it sees the engine.
     **G6 is deliberately not run.**
+
+### 4.1 Contact is established before it is asserted
+
+The first live invocation of this mode blocked on `connectivity-absent`
+against a desk that was otherwise ready, and that was a defect in this
+master, not in the desk.
+
+During this test **the harness is the engine**. Its own G1 poll is the only
+thing recording contact. A preflight that demanded a connected engine before
+polling could therefore never be satisfied by a run that had not already been
+started by something else — which is not how the operator will invoke it.
+
+Connectivity moved out of the preflight (`require_connected=False`) and into
+G1, where contact is made and then asserted, still ahead of any proposal. A
+desk that stays absent after the poll blocks before G0, because an outage
+cannot interrupt contact that was never there. Three tests cover this, among
+them `test_a_cold_desk_still_reaches_g1_and_opens_its_position`.
+
+Verified live afterwards: against the halted test desk the mode now reaches
+the halt check and reports `daily-loss` — the real blocker — **having sent
+nothing at all**.
 
 ### What it sends, in total
 
@@ -180,7 +204,7 @@ Run after the change, on this working tree:
 
 | Suite | Result |
 |---|---|
-| `pytest engine/` | **456 passed** (397 before, +59) |
+| `pytest engine/` | **459 passed** (397 before, +62) |
 | `npx vitest run` | **527 passed**, 16 files (unchanged) |
 | `npx tsc --noEmit` | clean, no output |
 | `npm run build` | **Build complete** |
@@ -232,10 +256,13 @@ engine\.venv\Scripts\python.exe engine\scripts\verify_deployed.py ^
    — not the ordinary operator. The cookie header written to a file, path
    passed to `--session-file`. No credential through chat.
 2. The test desk bound, with its bot `Running` and the feed live.
-3. **The Python engine running and polling**, so the desk sees it connected
-   when the run starts and the outage means something. The run blocks on
-   `connectivity-absent` otherwise — as it did when this was checked today.
-4. The engine stopped when the run says to, and restarted for G5.
+3. Nothing else polling the desk. **The harness establishes contact itself**
+   at G1 and is the only thing recording it, which is what makes the outage
+   an outage. Do not run the Python agent alongside it: a heartbeat from
+   anywhere else during the window would end the absence being measured.
+4. No operator action during the run. The harness controls the outage by
+   simply not polling; the "stop the agent" line in the output is a
+   precaution for the case where the agent is already running.
 5. **The desk's daily loss limit not already spent.** This is the one that
    stopped Master 03.4, and the harness now checks it before sending
    anything. It must be read from the live desk, not assumed to have cleared
@@ -248,15 +275,18 @@ engine\.venv\Scripts\python.exe engine\scripts\verify_deployed.py ^
 **The deployed G3 has still not run.** Everything below is local unit-test
 evidence. No deployed acceptance evidence was produced by this master.
 
-- **The test desk was halted throughout.** At the time of writing it had used
-  **488.62** of its **250** daily loss limit over 16 trades, all of them
-  closed by the Master 03.3.3 run between 13:01Z and 15:00Z on 2026-12-14.
-  The harness now reports this as a blocker instead of discovering it by
-  being refused.
-- **Whether the window has cleared must be read from the live desk.** The
-  figure is a rolling 24 hours over the account's own closed trades; it is
-  not a scheduled reset, and the estimate in the Master 03.4 report is an
-  estimate.
+- **The test desk was halted throughout.** Read live at **2026-12-15
+  08:32Z**: **488.62** used of **250**, over 16 trades still inside the
+  rolling 24 hours, all closed by the Master 03.3.3 run between 13:01:30Z
+  and 15:00:08Z on 2026-12-14. The harness now reports this as a blocker
+  instead of discovering it by being refused.
+- **It clears at 2026-12-15 15:00:09Z**, computed from the live desk against
+  production's own rule — one second after the newest of those trades falls
+  outside the window, at which point usage drops to 0.00. The losses are
+  clustered at the end of that run, so no partial ageing brings it under the
+  limit beforehand. **This must be re-read before the run, not assumed**: it
+  is a rolling window over the account's own trades, not a scheduled reset,
+  and any trade closed in the meantime moves it.
 - **G3a remains at the market's discretion.** The harness can ask for a
   take-profit a few tenths from the mark; whether gold travels that far
   inside the outage window is not the harness's to arrange. A window that

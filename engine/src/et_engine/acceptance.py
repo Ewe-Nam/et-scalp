@@ -1825,7 +1825,9 @@ def judge_g3_arguments(*, only: str, bound: bool, session_file: str | None) -> V
     return _ok("g3-only has the desk, the binding and the operator session it needs")
 
 
-def judge_g3_preconditions(snapshot: Any, *, now_ms: int) -> Verdict:
+def judge_g3_preconditions(
+    snapshot: Any, *, now_ms: int, require_connected: bool = True
+) -> Verdict:
     """
     Everything that must hold before the isolated run sends its one proposal.
 
@@ -1833,6 +1835,15 @@ def judge_g3_preconditions(snapshot: Any, *, now_ms: int) -> Verdict:
     is a BLOCKER rather than a FAIL: a halted or unbound desk has not failed
     the outage test, it has prevented it from starting. The distinction is
     the difference between a defect report and a scheduling note.
+
+    `require_connected` is false for the preflight, and that is not a
+    loosening. During this test the harness IS the engine -- its own G1 poll
+    is the only thing recording contact -- so a preflight that demanded a
+    connected engine before polling could never be satisfied by a run that
+    had not already been started by something else. That is not a thought
+    experiment: the first live invocation of this mode blocked on
+    `connectivity-absent` against a desk that was otherwise ready. Contact is
+    established by G1 and asserted there, before anything is proposed.
     """
     if not isinstance(snapshot, Mapping):
         return _no("the operator session did not return a desk", blocker="no-desk")
@@ -1855,13 +1866,14 @@ def judge_g3_preconditions(snapshot: Any, *, now_ms: int) -> Verdict:
             blocker="feed-not-live",
         )
 
-    connected = judge_connectivity(snapshot, now_ms=now_ms, expected="connected")
-    if not connected.ok:
-        return _no(
-            f"the desk does not see a connected engine to begin with, so an "
-            f"outage would prove nothing: {connected.detail}",
-            blocker=connected.blocker or "engine-not-connected",
-        )
+    if require_connected:
+        connected = judge_connectivity(snapshot, now_ms=now_ms, expected="connected")
+        if not connected.ok:
+            return _no(
+                f"the desk does not see a connected engine to begin with, so an "
+                f"outage would prove nothing: {connected.detail}",
+                blocker=connected.blocker or "engine-not-connected",
+            )
 
     halts = judge_entry_halts(snapshot, now_ms=now_ms)
     if not halts.ok:

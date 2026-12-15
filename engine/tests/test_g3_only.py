@@ -450,3 +450,42 @@ class TestARefusedOpeningStopsTheRun:
         run_g3(t)
         assert any("G0" in b for b in vd.blockers)
         assert any("G2-G5" in s for s in vd.skipped)
+
+
+class TestItEstablishesTheContactItThenInterrupts:
+    """The defect the first live invocation found.
+
+    During this test the harness IS the engine: its own G1 poll is the only
+    thing recording contact. A preflight that demanded a connected engine
+    before polling could never be satisfied by a run that had not already
+    been started by something else, which is not how the mode is meant to be
+    used and is not how the operator will use it.
+    """
+
+    def test_the_preflight_does_not_demand_contact_it_has_not_made_yet(self):
+        cold = fresh(seen_ms=absent())
+        assert not acc.judge_g3_preconditions(cold, now_ms=real_now()).ok
+        assert acc.judge_g3_preconditions(
+            cold, now_ms=real_now(), require_connected=False).ok
+
+    def test_a_cold_desk_still_reaches_g1_and_opens_its_position(self):
+        cold = fresh(seen_ms=absent())
+        warm = fresh()
+        open_snap = fresh(positions=[held()])
+        gone = fresh(seen_ms=absent(), positions=[held()])
+        t = Transport(
+            [cold, warm, open_snap, gone, dict(gone), fresh()],
+            [(200, {}), accepted("verify-1-g3-open"),
+             rejected("verify-1-g3-absent", "engine-not-connected"), (200, {})],
+        )
+        run_g3(t)
+        assert any("G1" in p for p in vd.passed)
+        assert len(t.proposals) == 2
+
+    def test_a_desk_that_stays_absent_after_the_poll_blocks_before_g0(self):
+        cold = fresh(seen_ms=absent())
+        t = Transport([cold, cold], [(200, {})])
+        run_g3(t)
+        assert t.proposals == []
+        assert any("G1" in b for b in vd.blockers)
+        assert t.slept == []

@@ -781,7 +781,12 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
     now = lambda: int(time.time() * 1000)
     snap = read()
 
-    pre = acc.judge_g3_preconditions(snap, now_ms=now())
+    # Connectivity is deliberately NOT required here. The harness's own G1
+    # poll is the only thing recording contact during this test, so a
+    # preflight that demanded a connected engine before polling could never
+    # be satisfied. It is established by G1 and asserted there, below, before
+    # anything is proposed.
+    pre = acc.judge_g3_preconditions(snap, now_ms=now(), require_connected=False)
     if not pre.ok:
         print(f"BLOCKED  g3-only preconditions are not met\n         {pre.detail}")
         if pre.blocker in ("daily-loss", "max-drawdown", "consecutive-losses"):
@@ -813,8 +818,16 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
                      {"agentVersion": "verify", "state": "idle", "startedAt": 0,
                       "deskId": desk_id})
     snap = read() or snap
-    say("G1 the bound desk sees a connected engine",
-        acc.judge_connectivity(snap, now_ms=now(), expected="connected"), status)
+    contact = acc.judge_connectivity(snap, now_ms=now(), expected="connected")
+    say("G1 the bound desk sees a connected engine", contact, status)
+    if not contact.ok:
+        # Without contact there is no outage to create: the engine is already
+        # absent, and G2 would be measuring a state it did not cause.
+        print("BLOCKED  the desk does not see the engine even after a poll, so "
+              "there is\n         no contact for the outage to interrupt.")
+        blockers.append(f"G1: {contact.blocker}")
+        skipped.append("G0-G5: contact could not be established to interrupt")
+        return report()
 
     # G0. The one deliberate entry. An ordinary proposal through the ordinary
     # route; the only thing chosen is where the take-profit sits, which is the
