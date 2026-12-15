@@ -2,12 +2,21 @@
 
 ## Verdict: **BLOCKED**
 
-The live preflight failed. **No proposal was sent, the harness was not
-invoked, and the desk was not altered in any way.** Per §2 and §7 of the
-brief the run stopped at the preflight and was not retried.
+There were two attempts under this master, both blocked, for different
+reasons. **Neither opened a position, and neither altered the desk.**
 
-The blocker is the test desk's own daily loss limit, still in force from the
-Master 03.3.3 run. It is not a defect, and nothing was done to get past it.
+| Attempt | Time | Stopped at | Cause |
+|---|---|---|---|
+| First | 08:41:29Z | preflight | the desk's own daily loss limit, 488.62 of 250 |
+| Second | 15:01:05Z | G0, after a passing preflight | **the harness asked for an invalid take-profit** |
+
+The first blocker was the test desk behaving correctly. **The second is a
+defect in the harness**, found only by running it against production:
+§8 below has the diagnosis. G3a has still never executed, and the deployed
+outage-closure property is still undemonstrated.
+
+Sections 1–7 record the first attempt as written at the time. Section 8
+records the second.
 
 ---
 
@@ -187,11 +196,154 @@ a pass.
 
 ## Final verdict
 
-**BLOCKED** — the live preflight failed on the test desk's own daily loss
-limit, 488.62 used of 250. No proposal was sent, no desk state was altered,
-and no risk control was touched or weakened to get past it.
+**BLOCKED** — twice. The first attempt stopped at the preflight on the test
+desk's own daily loss limit, 488.62 used of 250. The second passed every
+preflight condition and was refused by the desk at G0, because the harness
+computed a take-profit the desk could not accept. No proposal was ever
+accepted, no position was opened, no desk state was altered, and no risk
+control was touched or weakened in either attempt.
 
 **Master 03 remains conditionally accepted.** The deployed G3 outage-closure
 property has still not been demonstrated against production.
 
 Master 04 has not been started.
+
+---
+
+## 8. Second attempt — 2026-12-15, authorised after the limit cleared
+
+### 8.1 The window cleared on its own
+
+No limit was changed, no history was cleared and no balance was touched. The
+two −235.78 closures of 2026-12-14T15:00:08Z aged out of the rolling 24-hour
+window, and the used figure fell from 488.62 straight to 0.00, exactly as
+§3 predicted and at the predicted time.
+
+### 8.2 Live preflight — 2026-12-15 15:01:05Z
+
+| # | Condition | Result |
+|---|---|---|
+| 1 | Test operator session valid | PASS — HTTP 200 |
+| 2 | Desk bound to the engine grant | PASS |
+| 3 | `botState` Running, feed live, XAUUSD mid **3696.555** | PASS |
+| 4–5 | Daily loss / drawdown / consecutive losses | **PERMIT — 0.00 of 250 used** |
+| 6 | Position ceiling | PASS — 0 of 6 |
+| 7 | Frequency controls | PASS |
+| 8 | No unexpected open positions | PASS — 0 |
+| 9 | Nothing else polling the desk | PASS — no Python agent process running |
+
+`PREFLIGHT -> GO`. Only then was the command executed, exactly as §3 of the
+brief specifies and with no flag altered:
+
+```
+engine/.venv/Scripts/python.exe engine/scripts/verify_deployed.py \
+  --only g3 --g --bound \
+  --desk d809bf82-02df-49ff-8db4-31d605f28ae1 \
+  --session-file <test operator session file>
+```
+
+Run `1797346897`.
+
+### 8.3 Result — 1 passed, 1 failed, G2–G5 not applicable
+
+| Test | Result |
+|---|---|
+| G1 the bound desk sees a connected engine | **PASS** — HTTP 200, connected |
+| G0 one position is opened for the outage to close | **FAIL** — HTTP 422, `invalid-take-profit` |
+| G2, G3, **G3a**, G3b, G3c, G3d, G4, G5 | **N/A** — no position was opened |
+
+The harness stopped at the refusal and sent nothing further, as §4 requires.
+No alternative proposal was constructed.
+
+### 8.4 Diagnosis — the defect is in the harness, not the desk
+
+The harness proposed a take-profit of **3695.55 against a mark of 3695.15**:
+`mid + 0.40`, the `--g-tp` default. The desk refused it.
+
+The desk is right to. `resolveEntryPrice` (src/lib/desk/engine.ts:186) opens a
+**long at the ask** whenever the feed is live — not at the mid the harness
+read:
+
+```ts
+const side = proposal.direction === "long" ? quote.ask : quote.bid;
+```
+
+and `targetsFromProposal` (src/lib/desk/engine.ts:238) then requires the
+take-profit to sit strictly above *that* entry:
+
+```ts
+if (long && tp <= entry) return { rejection: "invalid-take-profit" };
+```
+
+So the offset the harness adds to the mid has to cover two things it does not
+account for: **half the spread**, and **any drift between the harness's read
+and the desk's resolution**. A live quote read immediately after the run:
+
+| | |
+|---|---|
+| bid | 3696.14 |
+| ask | 3696.55 |
+| mid | 3696.345 |
+| spread | **0.41** |
+| ask − mid | **0.205** |
+| harness offset (`--g-tp`) | **0.40** |
+
+The margin is 0.40 − 0.205 ≈ **0.195** — smaller than gold moves between two
+ticks. The mark had risen about 1.2 over the minutes around the run, so by
+the time the Durable Object resolved the entry, the ask had passed the
+take-profit the harness had already committed to. The refusal is a race the
+harness loses whenever price ticks up in the interval, and it will recur.
+
+This is the same class of defect as the one Master 03.4.1 fixed in G1: an
+assumption in the harness about the desk's behaviour that only a live run
+disproves. Unit tests could not have caught it — they mock the transport, so
+there is no spread and no drift.
+
+### 8.5 G3a is not claimed
+
+| Assertion | Result |
+|---|---|
+| G3a the held position reaches its close during the outage | **NOT RUN** |
+| G3b closure recorded in history | **NOT RUN** |
+| G3c closure journalled with the ticket | **NOT RUN** |
+| G3d no duplicate book entry | **NOT RUN** |
+| G4 a proposal from an absent engine is refused | **NOT RUN** |
+| G5 the desk sees the engine again | **NOT RUN** |
+
+**Identifiers: none.** No proposal was accepted, so no position id, ticket,
+entry or target exists. **Nothing is claimed about outage closure.**
+
+### 8.6 What was not changed
+
+Read back from the deployed desk immediately after the run:
+
+| | Before | After |
+|---|---|---|
+| Open positions | 0 | **0** |
+| Closed trades | 16 | **16** |
+| Equity | 9,593.34 | **9,593.34** |
+| `botState` | Running | **Running** |
+| `dailyLossLimit`, `maxDrawdownPct`, `maxConsecutiveLosses`, `maxOpenPositions`, `positionsPerSetup`, `maxOrdersPerMinute` | — | **untouched** |
+
+No code was deployed, no desk configuration was changed, and the ordinary
+operator's desk was never used. `main` is still `9c10f72`.
+
+### 8.7 What a third attempt needs
+
+A harness correction, which **this master does not authorise** (§9 permits
+one isolated attempt, and it has been spent):
+
+1. Derive the take-profit from the side the desk will actually open at —
+   `ask` for a long, `bid` for a short — rather than from `mid`.
+2. Add a margin over that side large enough to absorb tick drift, and make it
+   a named constant with the reasoning attached, not a bare default.
+3. Re-read the quote immediately before sending, so the gap between the read
+   and the desk's resolution is as small as the network allows.
+4. Treat a refusal caused by the harness's own arithmetic as a harness
+   failure in the report, distinct from a desk refusal — the current output
+   reports both as a failed G0.
+
+Point 1 alone would have let this run proceed. Even then, **G3a stays at the
+market's discretion**: whether gold travels far enough inside the outage
+window is not the harness's to arrange, and a window that closes with the
+position still open is NOT RUN, never a pass.
