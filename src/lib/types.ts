@@ -250,6 +250,15 @@ export interface ProviderRestriction {
    * construction.
    */
   appliesWhileUnverified: boolean;
+  /**
+   * What would actually settle this restriction for one account.
+   *
+   * Written for the operator, and deliberately specific: "the provider
+   * confirmed X in writing" rather than "verified". A restriction is only
+   * lifted by a `RestrictionEvidence` record, never by acknowledgement, so
+   * this is the text that tells someone what they have to go and obtain.
+   */
+  evidenceRequirement: string;
 }
 
 /**
@@ -311,6 +320,34 @@ export type AutomationPosture =
   | "read-only"
   | "unverified";
 
+/**
+ * Evidence that one provider restriction was actually checked.
+ *
+ * The distinction this type exists to enforce: **acknowledgement is not
+ * verification**. Phase A1 let a restriction fall away as soon as its key
+ * appeared in `acknowledgedRestrictions`, which meant an operator could
+ * tick past a disputed FundedNext term without ever contacting FundedNext.
+ * Reading a warning and checking a fact are different acts, and only the
+ * second one may lift anything.
+ *
+ * So a restriction is resolved only by one of these: a named person, a date,
+ * a reference to what they actually saw, and an optional expiry for terms
+ * that go stale. Anything missing, malformed or expired fails closed.
+ */
+export interface RestrictionEvidence {
+  /** The restriction this settles. */
+  key: RuleKey;
+  /** Who checked it. */
+  verifiedBy: string;
+  /** When they checked it, ISO 8601. */
+  verifiedAt: string;
+  /** What they saw — a ticket, a reply, a policy page they read. */
+  evidenceRef: string;
+  /** When it must be checked again, where the term is time-bound. */
+  expiresAt: string | null;
+  notes?: string;
+}
+
 export interface AutomationEligibility {
   posture: AutomationPosture;
   /** Set only when a human recorded the evidence below. */
@@ -324,13 +361,20 @@ export interface AutomationEligibility {
   /** Re-verification date where the provider's terms are time-bound. */
   expiresAt: string | null;
   /**
-   * Provider restrictions the operator has acknowledged for this account.
+   * Provider restrictions the operator has read and acknowledged.
    *
-   * A provider restriction that still applies and is not listed here refuses
-   * automation. This is how a disputed term binds without the desk asserting
-   * the term is true.
+   * Necessary and **not sufficient**. Acknowledgement records that someone
+   * saw the restriction; it never lifts one. See `verifiedRestrictions`.
    */
   acknowledgedRestrictions: RuleKey[];
+  /**
+   * Evidence that each restriction was checked against something real.
+   *
+   * Optional so a record written before this field existed reads as "no
+   * evidence" — which refuses automation — rather than as malformed. Absent
+   * and empty mean the same thing here, and both fail closed.
+   */
+  verifiedRestrictions?: RestrictionEvidence[];
   notes?: string;
 }
 

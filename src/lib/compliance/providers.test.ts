@@ -83,8 +83,28 @@ describe("Exness is answered by transport, not by platform", () => {
 
   it("does not claim every Exness account qualifies", () => {
     const pending = pendingRestrictions(byId("exness"));
-    expect(pending).toHaveLength(1);
+    expect(pending.map((r) => r.key)).toEqual([
+      "account-eligibility-review",
+      "paper-trading-only",
+    ]);
     expect(pending[0].statement).toMatch(/not documented/i);
+  });
+
+  it("keeps the undocumented demo environment as its own restriction", () => {
+    // A different question from "may this account use the API": it asks where
+    // a first order would land, and the answer is not known.
+    const demo = pendingRestrictions(byId("exness")).find(
+      (r) => r.key === "paper-trading-only",
+    );
+    expect(demo?.statement).toMatch(/real money/i);
+  });
+
+  it("requires account-level evidence, not provider-level capability", () => {
+    const api = pendingRestrictions(byId("exness")).find(
+      (r) => r.key === "account-eligibility-review",
+    );
+    expect(api?.evidenceRequirement).toMatch(/THIS account/);
+    expect(api?.evidenceRequirement).toMatch(/not evidence about an individual account/i);
   });
 });
 
@@ -125,6 +145,14 @@ describe("nothing ships pre-verified", () => {
     SEED_PROVIDERS.forEach((p) =>
       (p.restrictions ?? []).forEach((r) => {
         expect(r.confidence, `${p.id} / ${r.key}`).not.toBe("verified");
+      }),
+    );
+  });
+
+  it("says what would settle every restriction", () => {
+    SEED_PROVIDERS.forEach((p) =>
+      (p.restrictions ?? []).forEach((r) => {
+        expect(r.evidenceRequirement.trim(), `${p.id} / ${r.key}`).not.toBe("");
       }),
     );
   });

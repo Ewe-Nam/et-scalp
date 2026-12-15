@@ -149,6 +149,128 @@ const BOUNDS: Partial<Record<RiskField, { min?: number; above?: number; max?: nu
 
 const SIZING_MODES: readonly SizingMode[] = ["fixed-lot", "fixed-cash", "percent-risk"];
 
+type Err = (field: ValidationIssue["field"], message: string) => void;
+
+const isFiniteNumber = (v: unknown): v is number =>
+  typeof v === "number" && Number.isFinite(v);
+
+/**
+ * `breakEven` and `trailing`: the whole object, not just its lid.
+ *
+ * Phase A1 checked that these were objects carrying a boolean `enabled`, and
+ * stopped. That let `{ enabled: true, triggerPips: NaN }` through — a rule the
+ * desk would act on and no arithmetic could satisfy. Every field is required
+ * and every distance must be a finite, non-negative number.
+ *
+ * Non-negative rather than strictly positive: a zero trigger or offset is a
+ * coherent instruction ("move the stop the moment it is free to move"), while
+ * a negative one asks for a stop placed on the wrong side of its own
+ * reference. The first is the operator's business; the second is malformed.
+ *
+ * `enabled: false` is validated just as strictly as `enabled: true`. A
+ * disabled rule carrying damaged numbers is still a damaged record, and it
+ * becomes live the moment somebody toggles it in the editor.
+ */
+function validateNested(
+  value: unknown,
+  field: "breakEven" | "trailing",
+  distances: string[],
+  err: Err,
+): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    err(field, `${field} must be an object.`);
+    return;
+  }
+  const o = value as Record<string, unknown>;
+
+  if (typeof o.enabled !== "boolean") {
+    err(field, `${field}.enabled must be a boolean.`);
+  }
+  distances.forEach((name) => {
+    if (!(name in o)) {
+      err(field, `${field}.${name} is missing.`);
+      return;
+    }
+    if (!isFiniteNumber(o[name])) {
+      err(field, `${field}.${name} must be a finite number.`);
+      return;
+    }
+    if ((o[name] as number) < 0) {
+      err(field, `${field}.${name} cannot be negative.`);
+    }
+  });
+
+  const extra = Object.keys(o).filter((k) => k !== "enabled" && !distances.includes(k));
+  if (extra.length > 0) {
+    err(field, `${field} carries unrecognised fields: ${extra.join(", ")}.`);
+  }
+}
+
+/**
+ * Partial take profits: every level, individually.
+ *
+ * The A1 validator summed `closePercent` and checked the total, which meant a
+ * level with no id, no label and a negative distance passed as long as the
+ * arithmetic came out under 100. The aggregate is the last check here, not
+ * the only one.
+ */
+function validatePartials(value: unknown, err: Err): void {
+  if (!Array.isArray(value)) {
+    err("partials", "Partial take profits must be a list.");
+    return;
+  }
+  if (value.length > 5) {
+    err("partials", "A maximum of five partial take-profit levels is supported.");
+  }
+
+  const ids = new Set<string>();
+  let total = 0;
+  let totalUsable = true;
+
+  value.forEach((row, i) => {
+    const at = `Partial level ${i + 1}`;
+    if (row === null || typeof row !== "object" || Array.isArray(row)) {
+      err("partials", `${at} is not an object.`);
+      totalUsable = false;
+      return;
+    }
+    const p = row as Record<string, unknown>;
+
+    if (typeof p.id !== "string" || p.id.trim() === "") {
+      err("partials", `${at} has no usable id.`);
+    } else if (ids.has(p.id)) {
+      err("partials", `${at} repeats the id ${JSON.stringify(p.id)}.`);
+    } else {
+      ids.add(p.id);
+    }
+
+    if (typeof p.label !== "string" || p.label.trim() === "") {
+      err("partials", `${at} has no usable label.`);
+    }
+
+    if (!isFiniteNumber(p.distancePips)) {
+      err("partials", `${at} distance must be a finite number.`);
+    } else if (p.distancePips <= 0) {
+      err("partials", `${at} distance must be greater than zero.`);
+    }
+
+    if (!isFiniteNumber(p.closePercent)) {
+      err("partials", `${at} close percentage must be a finite number.`);
+      totalUsable = false;
+    } else if (p.closePercent <= 0) {
+      err("partials", `${at} must close more than 0% of the position.`);
+    } else if (p.closePercent > 100) {
+      err("partials", `${at} cannot close more than 100% of the position.`);
+    } else {
+      total += p.closePercent;
+    }
+  });
+
+  if (totalUsable && total > 100) {
+    err("partials", `Partial take profits close ${total}% — more than 100%.`);
+  }
+}
+
 /**
  * Check a partial override before it is allowed to replace anything.
  *
@@ -200,29 +322,14 @@ export function validateOverride(patch: unknown): ValidationIssue[] {
       case "lockInProfit":
         if (typeof value !== "boolean") err(field, "lockInProfit must be a boolean.");
         break;
-      case "partials": {
-        if (!Array.isArray(value)) {
-          err("partials", "Partial take profits must be a list.");
-          break;
-        }
-        if (value.length > 5) err("partials", "A maximum of five partial take-profit levels is supported.");
-        const total = value.reduce(
-          (sum: number, row: unknown) =>
-            sum + (typeof (row as { closePercent?: unknown })?.closePercent === "number"
-              ? (row as { closePercent: number }).closePercent
-              : NaN),
-          0,
-        );
-        if (!Number.isFinite(total)) err("partials", "A partial level has no numeric close percentage.");
-        else if (total > 100) err("partials", `Partial take profits close ${total}% — more than 100%.`);
+      case "partials":
+        validatePartials(value, err);
         break;
-      }
       case "breakEven":
+        validateNested(value, "breakEven", ["triggerPips", "offsetPips"], err);
+        break;
       case "trailing":
-        if (value === null || typeof value !== "object")
-          err(field, `${field} must be an object.`);
-        else if (typeof (value as { enabled?: unknown }).enabled !== "boolean")
-          err(field, `${field}.enabled must be a boolean.`);
+        validateNested(value, "trailing", ["startPips", "distancePips"], err);
         break;
       default:
         err("scope", `Unrecognised rule field ${JSON.stringify(field)}.`);

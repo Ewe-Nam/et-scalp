@@ -98,6 +98,8 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
         confidence: "disputed",
         sourceRef:
           "Confirm the current size rule for your exact programme with FundedNext in writing.",
+        evidenceRequirement:
+          "A written statement from FundedNext, naming this account's programme and size, confirming whether an Expert Advisor may run on it.",
         appliesWhileUnverified: true,
       },
       {
@@ -107,6 +109,9 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
           "distinct from the challenge fee.",
         confidence: "reported",
         sourceRef: "Confirm whether the add-on is active on your account with FundedNext.",
+        evidenceRequirement:
+          "A FundedNext receipt or account page showing the Expert Advisor add-on " +
+          "active on this specific account.",
         appliesWhileUnverified: true,
       },
       {
@@ -116,6 +121,9 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
           "permitted. Each account is expected to carry its own settings.",
         confidence: "reported",
         sourceRef: "Confirm the configuration rule for your programme with FundedNext.",
+        evidenceRequirement:
+          "A written statement from FundedNext on configuration reuse, together with " +
+          "the distinct configuration recorded for this account.",
         appliesWhileUnverified: true,
       },
     ],
@@ -183,6 +191,10 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
         sourceRef:
           "XM Client Agreement / XMGlobal Client Agreement. Identify your contracting entity, " +
           "then obtain and record written consent.",
+        evidenceRequirement:
+          "XM's prior written consent for automated trading, naming the entity that " +
+          "holds this account. Consent does not by itself change the manual-only " +
+          "platform policy, which stays until it is changed deliberately.",
         appliesWhileUnverified: true,
       },
     ],
@@ -259,6 +271,28 @@ export const SEED_PROVIDERS: ProviderPolicy[] = [
         confidence: "reported",
         sourceRef:
           "Exness API Developer Portal. Record the key scope, its expiry and its allowed IPs.",
+        evidenceRequirement:
+          "Confirmation that THIS account holds Trader API access, together with the " +
+          "write scope, expiry and allowed IPs of the key issued for it. Provider-level " +
+          "REST capability is not evidence about an individual account.",
+        appliesWhileUnverified: true,
+      },
+      {
+        // Recorded as its own restriction because it is a different question
+        // from "may this account use the API": it asks where a first order
+        // would land. `LIVE-EXECUTION-SCOPE.md` calls the absence of a
+        // documented demo environment the single biggest open risk, and if
+        // access is live-only then the first order is real money.
+        key: "paper-trading-only",
+        statement:
+          "No demo or sandbox environment is documented for the Trader API. If API " +
+          "access is live-only, a first order would be placed with real money.",
+        confidence: "reported",
+        sourceRef:
+          "Exness API Developer Portal. Establish whether a non-live environment exists.",
+        evidenceRequirement:
+          "Confirmation from Exness of a non-live environment for this account, with the " +
+          "host or key that reaches it. Until that exists, this account stays restricted.",
         appliesWhileUnverified: true,
       },
     ],

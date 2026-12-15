@@ -33,6 +33,7 @@ import type {
   BrokerAccount,
   ProviderPolicy,
   ProviderRestriction,
+  RestrictionEvidence,
   RuleKey,
 } from "../types";
 
@@ -62,6 +63,7 @@ export function eligibilityOf(
 
 export type AutomationRefusal =
   | "account-disabled"
+  | "account-unidentified"
   | "eligibility-missing"
   | "eligibility-malformed"
   | "eligibility-contradictory"
@@ -74,7 +76,14 @@ export type AutomationRefusal =
   | "platform-restricted"
   | "transport-undeclared"
   | "transport-restricted"
-  | "provider-restriction-unacknowledged"
+  /** The operator has not even read the restriction. */
+  | "restriction-unacknowledged"
+  /** Read, but nobody checked it against anything. */
+  | "restriction-unverified"
+  /** Evidence exists but does not hold up. */
+  | "restriction-evidence-malformed"
+  /** Evidence held once and has gone stale. */
+  | "restriction-evidence-expired"
   | "operator-switch-off";
 
 export type AutomationDecision =
@@ -187,6 +196,118 @@ export function pendingRestrictions(policy: ProviderPolicy): ProviderRestriction
 }
 
 /**
+ * How one restriction stands for one account.
+ *
+ * Separated from the decision so the UI can show an operator what is
+ * outstanding and what would settle it, and so each stage is testable on its
+ * own. The ordering is the argument: acknowledgement first, because it is the
+ * cheap act; evidence second, because it is the one that counts.
+ */
+export type RestrictionState =
+  | { resolved: true; evidence: RestrictionEvidence }
+  | { resolved: false; reason: AutomationRefusal; detail: string };
+
+function evidenceIssue(
+  e: RestrictionEvidence,
+  restriction: ProviderRestriction,
+  now: number,
+): { reason: AutomationRefusal; detail: string } | null {
+  const named = (what: string) =>
+    `Evidence for "${restriction.key}" ${what}. Required: ${restriction.evidenceRequirement}`;
+
+  if (e === null || typeof e !== "object") {
+    return { reason: "restriction-evidence-malformed", detail: named("is not an object") };
+  }
+  if (typeof e.verifiedBy !== "string" || e.verifiedBy.trim() === "") {
+    return { reason: "restriction-evidence-malformed", detail: named("names nobody who checked it") };
+  }
+  if (typeof e.evidenceRef !== "string" || e.evidenceRef.trim() === "") {
+    return { reason: "restriction-evidence-malformed", detail: named("references nothing") };
+  }
+  const verifiedMs = instant(e.verifiedAt);
+  if (verifiedMs === null) {
+    return { reason: "restriction-evidence-malformed", detail: named("has no usable check date") };
+  }
+  if (e.expiresAt !== undefined && e.expiresAt !== null) {
+    const expiresMs = instant(e.expiresAt);
+    if (expiresMs === null) {
+      return { reason: "restriction-evidence-malformed", detail: named("has no usable expiry") };
+    }
+    if (expiresMs <= verifiedMs) {
+      return {
+        reason: "restriction-evidence-malformed",
+        detail: named("expires at or before it was checked"),
+      };
+    }
+    if (expiresMs <= now) {
+      return {
+        reason: "restriction-evidence-expired",
+        detail: named(`expired at ${e.expiresAt} and must be checked again`),
+      };
+    }
+  }
+  return null;
+}
+
+export function restrictionState(
+  restriction: ProviderRestriction,
+  eligibility: Readonly<AutomationEligibility>,
+  now: number,
+): RestrictionState {
+  const unresolved = (reason: AutomationRefusal, detail: string): RestrictionState => ({
+    resolved: false,
+    reason,
+    detail,
+  });
+
+  const acknowledged = Array.isArray(eligibility.acknowledgedRestrictions)
+    ? eligibility.acknowledgedRestrictions
+    : [];
+  if (!acknowledged.includes(restriction.key)) {
+    return unresolved(
+      "restriction-unacknowledged",
+      `${restriction.statement} (${restriction.confidence}; see ${restriction.sourceRef}) ` +
+        "This restriction has not been acknowledged for this account.",
+    );
+  }
+
+  // Acknowledged is where Phase A1 stopped, and stopping here is the defect
+  // this release corrects: it let an operator tick past a disputed term
+  // without anybody having asked the provider anything.
+  const records = eligibility.verifiedRestrictions;
+  if (records !== undefined && !Array.isArray(records)) {
+    return unresolved(
+      "restriction-evidence-malformed",
+      "The verified-restrictions list is not a list.",
+    );
+  }
+  const evidence = (records ?? []).find((r) => r && r.key === restriction.key);
+  if (!evidence) {
+    return unresolved(
+      "restriction-unverified",
+      `"${restriction.key}" is acknowledged but not verified. ` +
+        `Required: ${restriction.evidenceRequirement}`,
+    );
+  }
+
+  const issue = evidenceIssue(evidence, restriction, now);
+  if (issue) return unresolved(issue.reason, issue.detail);
+
+  return { resolved: true, evidence };
+}
+
+/** Every pending restriction that is not settled, in policy order. */
+export function unresolvedRestrictions(
+  policy: ProviderPolicy,
+  eligibility: Readonly<AutomationEligibility>,
+  now: number,
+): Array<{ restriction: ProviderRestriction; state: RestrictionState }> {
+  return pendingRestrictions(policy)
+    .map((restriction) => ({ restriction, state: restrictionState(restriction, eligibility, now) }))
+    .filter((row) => !row.state.resolved);
+}
+
+/**
  * Does the provider permit automation for this account, before the operator's
  * switch is even considered?
  *
@@ -198,6 +319,7 @@ export function pendingRestrictions(policy: ProviderPolicy): ProviderRestriction
 export function providerPermits(
   account: Pick<BrokerAccount, "providerId" | "platform" | "transport" | "automationEligibility">,
   providers: ProviderPolicy[],
+  now: number,
 ): AutomationDecision {
   if (!account.providerId) {
     return deny(
@@ -261,16 +383,14 @@ export function providerPermits(
     }
   }
 
-  // A term that nobody has verified still binds. The operator lifts it for a
-  // given account by acknowledging it, not by the desk assuming it is false.
-  const acknowledged = new Set(eligibilityOf(account).acknowledgedRestrictions ?? []);
-  const unmet = pendingRestrictions(policy).find((r) => !acknowledged.has(r.key));
-  if (unmet) {
-    return deny(
-      "provider-restriction-unacknowledged",
-      `${policy.name}: ${unmet.statement} (${unmet.confidence}; see ${unmet.sourceRef}) ` +
-        "This restriction has not been acknowledged for this account.",
-    );
+  // A term nobody has checked still binds. It is lifted for one account only
+  // by evidence that someone checked it — never by the operator having read
+  // it, and never by the desk assuming it is false.
+  const outstanding = unresolvedRestrictions(policy, eligibilityOf(account), now);
+  if (outstanding.length > 0) {
+    const first = outstanding[0];
+    const state = first.state as { reason: AutomationRefusal; detail: string };
+    return deny(state.reason, `${policy.name}: ${state.detail}`);
   }
 
   return ALLOW;
@@ -287,6 +407,8 @@ export function providerPermits(
 export function automationPermitted(
   account: Pick<
     BrokerAccount,
+    | "id"
+    | "accountId"
     | "enabled"
     | "automationEnabled"
     | "automationEligibility"
@@ -299,6 +421,17 @@ export function automationPermitted(
 ): AutomationDecision {
   if (!account.enabled) {
     return deny("account-disabled", "The account is disabled.");
+  }
+
+  // An account the desk cannot name is one it cannot hold evidence about.
+  if (typeof account.id !== "string" || account.id.trim() === "") {
+    return deny("account-unidentified", "The account has no identifier.");
+  }
+  if (typeof account.accountId !== "string" || account.accountId.trim() === "") {
+    return deny(
+      "account-unidentified",
+      "The account carries no broker account identifier, so evidence cannot be tied to it.",
+    );
   }
 
   if (!account.automationEligibility) {
@@ -334,7 +467,7 @@ export function automationPermitted(
       break;
   }
 
-  const provider = providerPermits(account, providers);
+  const provider = providerPermits(account, providers, now);
   if (!provider.permitted) return provider;
 
   if (!account.automationEnabled) {

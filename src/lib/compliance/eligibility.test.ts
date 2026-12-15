@@ -12,6 +12,7 @@ import type {
   AutomationEligibility,
   BrokerAccount,
   ProviderPolicy,
+  RestrictionEvidence,
   RuleKey,
 } from "../types";
 
@@ -72,6 +73,28 @@ const acknowledgeAll = (providerId: string): RuleKey[] => {
   const policy = SEED_PROVIDERS.find((p) => p.id === providerId);
   return pendingRestrictions(policy as ProviderPolicy).map((r) => r.key);
 };
+
+/** Sound evidence for every pending restriction a provider has. */
+const evidenceAll = (providerId: string): RestrictionEvidence[] =>
+  acknowledgeAll(providerId).map((key) => ({
+    key,
+    verifiedBy: "operator",
+    verifiedAt: new Date(NOW - 12 * HOUR).toISOString(),
+    evidenceRef: `ticket-${key}`,
+    expiresAt: null,
+  }));
+
+/**
+ * An account that has done everything: acknowledged and verified the lot.
+ *
+ * Used by the cases that expect a permit, so that any case which does NOT use
+ * it is visibly short of something.
+ */
+const settled = (providerId: string) =>
+  verified({
+    acknowledgedRestrictions: acknowledgeAll(providerId),
+    verifiedRestrictions: evidenceAll(providerId),
+  });
 
 describe("an account with no eligibility recorded", () => {
   it("reads as unverified rather than as a blank", () => {
@@ -185,6 +208,7 @@ describe("expiry", () => {
       automationEligibility: verified({
         expiresAt,
         acknowledgedRestrictions: acknowledgeAll("exness"),
+        verifiedRestrictions: evidenceAll("exness"),
       }),
     });
 
@@ -221,7 +245,7 @@ describe("the provider is consulted before the operator's switch", () => {
       providerId: "xm",
       platform: "MT5",
       automationEnabled: true,
-      automationEligibility: verified({ acknowledgedRestrictions: acknowledgeAll("xm") }),
+      automationEligibility: settled("xm"),
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
@@ -234,7 +258,7 @@ describe("the provider is consulted before the operator's switch", () => {
       providerId: "exness",
       transport: "exness-rest",
       automationEnabled: false,
-      automationEligibility: verified({ acknowledgedRestrictions: acknowledgeAll("exness") }),
+      automationEligibility: settled("exness"),
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
@@ -246,7 +270,7 @@ describe("the provider is consulted before the operator's switch", () => {
 describe("unknown and undeclared providers fail closed", () => {
   it("refuses an account naming no provider", () => {
     expect(
-      providerPermits(account({ providerId: null, automationEligibility: verified() }), SEED_PROVIDERS),
+      providerPermits(account({ providerId: null, automationEligibility: verified() }), SEED_PROVIDERS, NOW),
     ).toMatchObject({ permitted: false, reason: "provider-undeclared" });
   });
 
@@ -255,13 +279,14 @@ describe("unknown and undeclared providers fail closed", () => {
       providerPermits(
         account({ providerId: "not-a-provider", automationEligibility: verified() }),
         SEED_PROVIDERS,
+        NOW,
       ),
     ).toMatchObject({ permitted: false, reason: "provider-unknown" });
   });
 
   it("refuses when the registry is empty, rather than treating it as unrestricted", () => {
     expect(
-      providerPermits(account({ providerId: "exness", automationEligibility: verified() }), []),
+      providerPermits(account({ providerId: "exness", automationEligibility: verified() }), [], NOW),
     ).toMatchObject({ permitted: false, reason: "provider-unknown" });
   });
 });
@@ -270,33 +295,33 @@ describe("transports, where a provider distinguishes them", () => {
   const exness = (over: Partial<BrokerAccount>) =>
     account({
       providerId: "exness",
-      automationEligibility: verified({ acknowledgedRestrictions: acknowledgeAll("exness") }),
+      automationEligibility: settled("exness"),
       ...over,
     });
 
   it("refuses an Exness account that names no transport", () => {
-    expect(providerPermits(exness({ transport: undefined }), SEED_PROVIDERS)).toMatchObject({
+    expect(providerPermits(exness({ transport: undefined }), SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
       reason: "transport-undeclared",
     });
   });
 
   it("refuses one whose transport is none", () => {
-    expect(providerPermits(exness({ transport: "none" }), SEED_PROVIDERS)).toMatchObject({
+    expect(providerPermits(exness({ transport: "none" }), SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
       reason: "transport-undeclared",
     });
   });
 
   it("refuses the MT5 terminal, which this build does not drive", () => {
-    expect(providerPermits(exness({ transport: "mt5-terminal" }), SEED_PROVIDERS)).toMatchObject({
+    expect(providerPermits(exness({ transport: "mt5-terminal" }), SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
       reason: "transport-restricted",
     });
   });
 
   it("permits the REST transport", () => {
-    expect(providerPermits(exness({ transport: "exness-rest" }), SEED_PROVIDERS).permitted).toBe(
+    expect(providerPermits(exness({ transport: "exness-rest" }), SEED_PROVIDERS, NOW).permitted).toBe(
       true,
     );
   });
@@ -306,11 +331,9 @@ describe("transports, where a provider distinguishes them", () => {
       providerId: "fundednext",
       platform: "MT5",
       transport: undefined,
-      automationEligibility: verified({
-        acknowledgedRestrictions: acknowledgeAll("fundednext"),
-      }),
+      automationEligibility: settled("fundednext"),
     });
-    expect(providerPermits(fn, SEED_PROVIDERS).permitted).toBe(true);
+    expect(providerPermits(fn, SEED_PROVIDERS, NOW).permitted).toBe(true);
   });
 });
 
@@ -323,7 +346,7 @@ describe("restrictions pending verification still bind", () => {
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
-      reason: "provider-restriction-unacknowledged",
+      reason: "restriction-unacknowledged",
     });
   });
 
@@ -333,21 +356,22 @@ describe("restrictions pending verification still bind", () => {
     const acc = account({
       providerId: "fundednext",
       platform: "MT5",
-      automationEligibility: verified({ acknowledgedRestrictions: all.slice(0, 1) }),
+      // All but the FIRST, so the first is genuinely unacknowledged. Slicing
+      // the other way would leave the first acknowledged-but-unverified, a
+      // different refusal tested in its own right below.
+      automationEligibility: verified({ acknowledgedRestrictions: all.slice(1) }),
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
-      reason: "provider-restriction-unacknowledged",
+      reason: "restriction-unacknowledged",
     });
   });
 
-  it("permits one that has acknowledged all of them", () => {
+  it("permits one that has acknowledged AND verified all of them", () => {
     const acc = account({
       providerId: "fundednext",
       platform: "MT5",
-      automationEligibility: verified({
-        acknowledgedRestrictions: acknowledgeAll("fundednext"),
-      }),
+      automationEligibility: settled("fundednext"),
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW).permitted).toBe(true);
   });
@@ -361,6 +385,7 @@ describe("restrictions pending verification still bind", () => {
           statement: "Confirmed in writing.",
           confidence: "verified",
           sourceRef: "ticket-99",
+          evidenceRequirement: "Already confirmed in writing.",
           appliesWhileUnverified: true,
         },
       ],
@@ -375,7 +400,7 @@ describe("a disabled account never reaches the eligibility question", () => {
       enabled: false,
       providerId: "exness",
       transport: "exness-rest",
-      automationEligibility: verified({ acknowledgedRestrictions: acknowledgeAll("exness") }),
+      automationEligibility: settled("exness"),
     });
     expect(automationPermitted(acc, SEED_PROVIDERS, NOW)).toMatchObject({
       permitted: false,
