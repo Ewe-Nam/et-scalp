@@ -3,7 +3,7 @@
 **Repository:** `Ewe-Nam/et-scalp`
 **Branch:** `feature/python-engine-foundation`
 **Starting commit:** `7d27500`
-**Final commit:** recorded at the end of §9.
+**Final commit:** `1f64c68` (implementation `97ad90f`, report `1f64c68`).
 **`main` preserved at:** `9c10f729666a0f50688585b1b0dafae23582196d`
 **Build posture:** Paper trading / simulated only. No live execution, no broker credentials, no deployment.
 
