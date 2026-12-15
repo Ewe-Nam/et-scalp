@@ -52,7 +52,13 @@ def desk_snapshot(
     return {
         "botState": bot_state,
         "engine": {"bound": bound, "lastSeenAt": seen_ms, "last": None, "degraded": None},
-        "feed": {"status": feed, "quotes": {"XAUUSD": {"mid": 3660.0, "tradeable": True}}},
+        # A real quote has a spread, and the desk opens a long at the ask.
+        # The fixture carried only a mid until Master 03.4.3, which is why
+        # every offline test agreed with a harness the live desk refused.
+        "feed": {"status": feed, "quotes": {"XAUUSD": {
+            "bid": 3659.8, "ask": 3660.2, "mid": 3660.0,
+            "spread": 0.4, "tradeable": True,
+        }}},
         "selectedAccountId": "acct-1",
         "activeStrategyId": "strat-1",
         "strategies": [{"id": "strat-1", "accountIds": ["acct-1"]}],
@@ -373,8 +379,11 @@ def sequence(*, closes: bool) -> Transport:
                       "details": {"ticket": "T-1"}}])
     else:
         gone = fresh(seen_ms=absent(), positions=[held()])
+    # Snapshots, in the order the run reads them: preflight, after the G1
+    # poll, the late quote read immediately before G0 (Master 03.4.3), the
+    # desk after G0, then the outage reads.
     return Transport(
-        [start, start, open_snap, gone, dict(gone), fresh()],
+        [start, start, start, open_snap, gone, dict(gone), fresh()],
         [(200, {}), accepted("verify-1-g3-open"),
          rejected("verify-1-g3-absent", "engine-not-connected"), (200, {})],
     )
@@ -489,3 +498,107 @@ class TestItEstablishesTheContactItThenInterrupts:
         assert t.proposals == []
         assert any("G1" in b for b in vd.blockers)
         assert t.slept == []
+
+
+def quoting(bid: float, ask: float, **kw) -> dict:
+    """A desk whose XAUUSD quote sits exactly where the test wants it."""
+    snap = fresh(**kw)
+    snap["feed"]["quotes"]["XAUUSD"] = {
+        "bid": bid, "ask": ask, "mid": (bid + ask) / 2,
+        "spread": ask - bid, "tradeable": True,
+    }
+    return snap
+
+
+class TestItPricesAgainstTheEntryTheDeskWillResolve:
+    """Master 03.4.3.
+
+    The first deployed run was refused `invalid-take-profit`: the harness
+    offset its target from the mid while the desk opened the long at the ask,
+    so most of the offset was spent on the half-spread. These tests fail
+    against that harness and pass against this one.
+    """
+
+    def test_the_target_clears_the_ask_not_the_mid(self):
+        t = sequence(closes=True)
+        run_g3(t)
+        opening = [b for b in t.proposals
+                   if str(b["proposal"]["proposalId"]).endswith("g3-open")][0]
+        # ask 3660.2, mid 3660.0, offset 0.40
+        assert opening["proposal"]["takeProfits"] == [3660.6]
+
+    def test_the_old_mid_based_target_would_not_have_cleared_the_ask(self):
+        # The regression this encodes: mid + 0.40 against a spread of 0.4
+        # leaves 0.2 over the ask, and any upward drift eats it.
+        wide = quoting(3659.0, 3661.0)
+        assert wide["feed"]["quotes"]["XAUUSD"]["mid"] + 0.40 < acc.entry_side(wide)
+
+    def test_the_stop_is_placed_against_the_entry_too(self):
+        t = sequence(closes=True)
+        run_g3(t)
+        opening = [b for b in t.proposals
+                   if str(b["proposal"]["proposalId"]).endswith("g3-open")][0]
+        assert opening["proposal"]["stopLoss"] == 3660.2 * 0.99
+
+    def test_it_reads_the_quote_again_immediately_before_sending(self):
+        moved = quoting(3669.8, 3670.2)
+        t = Transport(
+            [fresh(), fresh(), moved, fresh(positions=[held()]),
+             fresh(seen_ms=absent(), positions=[held()]),
+             fresh(seen_ms=absent(), positions=[held()]), fresh()],
+            [(200, {}), accepted("verify-1-g3-open"),
+             rejected("verify-1-g3-absent", "engine-not-connected"), (200, {})],
+        )
+        run_g3(t)
+        opening = [b for b in t.proposals
+                   if str(b["proposal"]["proposalId"]).endswith("g3-open")][0]
+        # The late read's ask, not the one the preflight saw.
+        assert opening["proposal"]["takeProfits"] == [3670.6]
+
+    def test_it_blocks_rather_than_guess_when_the_ask_disappears(self):
+        dark = fresh()
+        dark["feed"]["quotes"]["XAUUSD"] = {"mid": 3660.0, "tradeable": True}
+        t = Transport([fresh(), fresh(), dark], [(200, {})])
+        run_g3(t)
+        assert t.proposals == []
+        assert any("no-tradeable-quote" in b for b in vd.blockers)
+
+
+class TestItSaysWhoseFaultARefusalIs:
+    def test_a_mispriced_proposal_is_reported_as_the_harness_defect_it_is(self):
+        t = Transport(
+            [fresh(), fresh(), fresh(), fresh()],
+            [(200, {}), rejected("verify-1-g3-open", "invalid-take-profit")],
+        )
+        run_g3(t)
+        assert any("[harness]" in b for b in vd.blockers)
+
+    def test_a_risk_refusal_is_still_the_desks_to_make(self):
+        t = Transport(
+            [fresh(), fresh(), fresh(), fresh()],
+            [(200, {}), rejected("verify-1-g3-open", "limit-halt")],
+        )
+        run_g3(t)
+        assert any("[desk]" in b for b in vd.blockers)
+        assert not any("[harness]" in b for b in vd.blockers)
+
+    def test_either_way_it_stops_and_sends_nothing_more(self):
+        t = Transport(
+            [fresh(), fresh(), fresh(), fresh()],
+            [(200, {}), rejected("verify-1-g3-open", "invalid-take-profit")],
+        )
+        run_g3(t)
+        assert len(t.proposals) == 1
+        assert t.slept == []
+
+
+class TestTheOffsetMustBeWorthSending:
+    def test_an_offset_inside_the_noise_is_refused_before_anything_is_sent(self):
+        t = Transport([fresh()], [])
+        run_g3(t, Args(g_tp=0.05))
+        assert t.sent == []
+
+    def test_a_sane_offset_still_runs(self):
+        t = sequence(closes=True)
+        assert run_g3(t, Args(g_tp=0.40)) == 0 or t.proposals
+

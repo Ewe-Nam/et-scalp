@@ -1801,7 +1801,10 @@ def judge_mode_isolation(only: str) -> Verdict:
     return _ok("g3-only runs the outage sequence and opens exactly one position (G0)")
 
 
-def judge_g3_arguments(*, only: str, bound: bool, session_file: str | None) -> Verdict:
+def judge_g3_arguments(
+    *, only: str, bound: bool, session_file: str | None,
+    g_tp: float | None = None,
+) -> Verdict:
     """
     The isolated mode's argument contract, refused before anything is sent.
 
@@ -1822,6 +1825,12 @@ def judge_g3_arguments(*, only: str, bound: bool, session_file: str | None) -> V
             "engine's own view cannot show a closed trade; pass --session-file",
             blocker="needs-session-file",
         )
+    if g_tp is not None:
+        # Checked here, with the other arguments, so a mispriced run is
+        # refused before it reads the desk rather than by the desk itself.
+        offset = judge_entry_offset(g_tp)
+        if not offset.ok:
+            return offset
     return _ok("g3-only has the desk, the binding and the operator session it needs")
 
 
@@ -1884,3 +1893,124 @@ def judge_g3_preconditions(
         return room
 
     return _ok("the desk is bound, running, marking live, connected and taking entries")
+
+
+# ---------------------------------------------------------------------------
+# Master 03.4.3: pricing an entry the desk will actually accept.
+#
+# The first deployed g3-only run was refused `invalid-take-profit` with a
+# target of 3695.55 against a mark of 3695.15. Nothing was wrong with the
+# desk. `resolveEntryPrice` (src/lib/desk/engine.ts:186) opens a long at the
+# ASK whenever the feed is live -- not at the mid -- and
+# `targetsFromProposal` (src/lib/desk/engine.ts:238) then requires every
+# take-profit strictly above THAT entry. The harness was offsetting from the
+# mid, so the whole of its offset had to cover the half-spread before any of
+# it counted as distance for the market to travel.
+#
+# At the quote read straight after that run -- bid 3696.14, ask 3696.55,
+# spread 0.41 -- the half-spread was 0.205 of the 0.40 offset, leaving about
+# 0.195. Gold moves further than that between ticks, so the target was behind
+# the ask by the time the Durable Object resolved the entry.
+#
+# Unit tests could not have found this: they mock the transport, so there is
+# no spread and no drift. It took a live run.
+# ---------------------------------------------------------------------------
+
+#: The least an offset may be before it is pricing a take-profit inside the
+#: noise. Not a safety margin that gets added silently -- an argument the
+#: harness refuses rather than send a proposal it can predict the desk will
+#: reject. Derived from the observed XAUUSD spread of 0.41: half of it is
+#: 0.205, and an offset at or below that cannot clear the ask at all.
+ENTRY_DRIFT_MARGIN = 0.25
+
+#: Rejections that mean the HARNESS computed a price the desk could not take,
+#: as opposed to the desk declining an entry it was entitled to decline. The
+#: distinction matters in a report: one is a defect to fix here, the other is
+#: evidence the desk works.
+HARNESS_PRICING_REJECTIONS = frozenset({
+    "invalid-take-profit",
+    "invalid-stop-loss",
+})
+
+
+def live_quote(snapshot: Any, symbol: str = "XAUUSD") -> Mapping | None:
+    """The whole tradeable quote the desk is marking `symbol` against."""
+    if not isinstance(snapshot, Mapping):
+        return None
+    feed = snapshot.get("feed")
+    if not isinstance(feed, Mapping) or feed.get("status") != "live":
+        return None
+    quotes = feed.get("quotes")
+    if not isinstance(quotes, Mapping):
+        return None
+    quote = quotes.get(symbol)
+    if not isinstance(quote, Mapping) or quote.get("tradeable") is False:
+        return None
+    return quote
+
+
+def _price(value: Any) -> float | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")) or value <= 0:
+        return None
+    return value
+
+
+def entry_side(
+    snapshot: Any, symbol: str = "XAUUSD", *, direction: str = "long"
+) -> float | None:
+    """The price the desk will OPEN at: the ask for a long, the bid for a short.
+
+    This mirrors `resolveEntryPrice`, and it is the number a take-profit has
+    to clear. Reading the mid instead -- which this harness used to do -- is
+    right only for a feed with no spread, and there is no such feed.
+    """
+    quote = live_quote(snapshot, symbol)
+    if quote is None:
+        return None
+    return _price(quote.get("ask" if direction == "long" else "bid"))
+
+
+def take_profit_for(
+    side: float, offset: float, *, direction: str = "long"
+) -> float:
+    """A target `offset` away from the side the desk opens at, in its favour."""
+    return side + offset if direction == "long" else side - offset
+
+
+def judge_entry_offset(offset: float, *, margin: float = ENTRY_DRIFT_MARGIN) -> Verdict:
+    """Whether an offset is far enough from the entry to be worth sending.
+
+    Refusing here costs nothing. The same offset discovered by the desk costs
+    the run: g3-only is allowed one proposal, and a refusal ends it.
+    """
+    if not isinstance(offset, (int, float)) or isinstance(offset, bool):
+        return _no("the take-profit offset is not a number", blocker="g-tp-not-a-number")
+    offset = float(offset)
+    if offset != offset or offset <= 0:
+        return _no(
+            "the take-profit offset must be positive; a target at or behind the "
+            "entry is refused by the desk as invalid-take-profit",
+            blocker="g-tp-not-positive",
+        )
+    if offset < margin:
+        return _no(
+            f"a take-profit {offset} from the entry is inside the price's own "
+            f"noise; at least {margin} is needed for the proposal to be worth "
+            f"sending",
+            blocker="g-tp-below-drift-margin",
+        )
+    return _ok(f"a take-profit {offset} from the entry clears the drift margin")
+
+
+def refusal_origin(blocker: Any) -> str:
+    """`'harness'` if the harness mispriced the proposal, else `'desk'`.
+
+    A refusal is evidence of something either way. Which thing depends
+    entirely on who got the arithmetic wrong, and a report that does not say
+    so invites the reader to conclude the desk is broken.
+    """
+    return "harness" if blocker in HARNESS_PRICING_REJECTIONS else "desk"
+

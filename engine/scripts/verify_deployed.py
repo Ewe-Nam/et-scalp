@@ -186,7 +186,12 @@ def main() -> int:
                     help="Seconds to wait after A's fills so the desk's "
                          "per-minute order limit does not refuse D. 0 to skip.")
     ap.add_argument("--g-tp", dest="g_tp", type=float, default=0.40,
-                    help="How far above the mark to put the take-profit on the "
+                    help="How far above the ENTRY the desk resolves -- the ask "
+                         "for a long, not the mid -- to put the take-profit on "
+                         "the position opened for G3, in price units. Must clear "
+                         "the drift margin. Formerly measured from the mid, which "
+                         "spent most of the offset on the half-spread and had the "
+                         "desk refuse the proposal as invalid-take-profit. "
                          "position opened for G3, in price units. Small enough "
                          "that the desk's own marking should reach it inside the "
                          "outage window; 0 opens no such position and leaves G3 "
@@ -217,7 +222,8 @@ def main() -> int:
     # reached G3 having already opened positions through A, D1 and D2.
     if args.only == "g3":
         contract = acc.judge_g3_arguments(
-            only=args.only, bound=args.bound, session_file=args.session_file)
+            only=args.only, bound=args.bound, session_file=args.session_file,
+            g_tp=args.g_tp)
         if not contract.ok:
             print(f"BLOCKED  g3-only cannot start\n         {contract.detail}")
             blockers.append(f"g3-only: {contract.blocker}")
@@ -618,8 +624,14 @@ def main() -> int:
     if args.g_tp > 0:
         ready = acc.will_take_an_entry(snap_live, now_ms=int(time.time() * 1000))
         mid_now = acc.live_mid(snap_live)
-        if not ready.ok or mid_now is None:
-            why = ready.detail if not ready.ok else "the desk's feed is not live"
+        # The desk opens a long at the ask, not the mid. Pricing from the mid
+        # spent most of the offset on the half-spread and had the deployed
+        # desk refuse the proposal as invalid-take-profit; see
+        # ENTRY_DRIFT_MARGIN in acceptance.py.
+        side_now = acc.entry_side(snap_live)
+        if not ready.ok or side_now is None:
+            why = (ready.detail if not ready.ok
+                   else "the desk's feed is not quoting a tradeable ask")
             print(f"NOT RUN  G3a-G3d a position that closes during the outage\n"
                   f"         {why}")
             skipped.append("G3a-G3d: no position could be opened to close")
@@ -630,8 +642,10 @@ def main() -> int:
             status, body = post(args.base, token, "/api/engine/proposal",
                                 {"proposal": proposal(desk_id, pid_c,
                                                       entryType="market",
-                                                      stopLoss=mid_now * 0.99,
-                                                      takeProfits=[mid_now + args.g_tp])})
+                                                      stopLoss=side_now * 0.99,
+                                                      takeProfits=[
+                                                          acc.take_profit_for(
+                                                              side_now, args.g_tp)])})
             snap_live = desk(args.base, cookie) or snap_live
             held_c_after = acc.count_positions(snap_live)
             say("G0 a position is opened for the outage to close",
@@ -641,7 +655,8 @@ def main() -> int:
                                      if held_c_after is not None else held_c),
                 status)
             watch = sorted(acc.open_tickets(snap_live) - before_open, key=str)
-            print(f"         target {mid_now + args.g_tp:.2f}, mark {mid_now:.2f}; "
+            print(f"         target {acc.take_profit_for(side_now, args.g_tp):.2f}, "
+                  f"ask {side_now:.2f}, mid {mid_now:.2f}; "
                   f"watching ticket(s) {', '.join(str(t) for t in watch) or 'none'}")
 
     held_before = acc.count_positions(snap_live) or 0
@@ -779,6 +794,18 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
     nap = nap or time.sleep
 
     now = lambda: int(time.time() * 1000)
+
+    # Checked here as well as in the argument contract: this is the function
+    # that sends, and an offset inside the price's own noise buys a refusal
+    # with the single proposal the mode is allowed.
+    offset = acc.judge_entry_offset(args.g_tp)
+    if not offset.ok:
+        print(f"BLOCKED  the take-profit offset is not worth sending\n"
+              f"         {offset.detail}")
+        blockers.append(f"g3-only: {offset.blocker}")
+        skipped.append("G1-G5: the run was refused before it read the desk")
+        return report()
+
     snap = read()
 
     # Connectivity is deliberately NOT required here. The harness's own G1
@@ -797,12 +824,18 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
         return report()
 
     mid = acc.live_mid(snap)
-    target = mid + args.g_tp
+    # The desk opens a long at the ASK, so that -- not the mid -- is what the
+    # take-profit has to clear. See ENTRY_DRIFT_MARGIN in acceptance.py for
+    # the run that established this the expensive way.
+    side = acc.entry_side(snap)
+    target = acc.take_profit_for(side, args.g_tp) if side is not None else None
     wait = args.g_wait
     print("plan   g3-only, in order:")
     print("         G1  confirm the desk sees a connected engine")
-    print(f"         G0  submit ONE market proposal, take-profit {target:.2f} "
-          f"against a mark of {mid:.2f}")
+    print(f"         G0  submit ONE market proposal, take-profit "
+          f"{target:.2f} against an ask of {side:.2f} (mid {mid:.2f})"
+          if target is not None else
+          "         G0  submit ONE market proposal (price read at send time)")
     print(f"         --  stop contact for {wait}s, crossing the "
           f"{acc.ENGINE_STALE_SECONDS * 2}s absence threshold")
     print("         G2  no new position opens while the engine is absent")
@@ -835,9 +868,24 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
     pid_open = f"verify-{run}-g3-open"
     before_open = acc.open_tickets(snap)
     held_before = acc.count_positions(snap) or 0
+
+    # Read the quote as late as possible. Everything between this read and
+    # the desk resolving the entry is drift the target has to absorb, so the
+    # gap is kept to one network round trip rather than the length of G1.
+    snap = read() or snap
+    side = acc.entry_side(snap)
+    if side is None:
+        print("BLOCKED  the feed stopped quoting a tradeable ask before G0; "
+              "there is\n         no entry to price a take-profit against.")
+        blockers.append("G0: no-tradeable-quote")
+        skipped.append("G2-G5: no position was opened for the outage to close")
+        return report()
+    target = acc.take_profit_for(side, args.g_tp)
+    print(f"         pricing off the ask {side:.2f}, target {target:.2f} "
+          f"(+{args.g_tp})")
     status, body = send("/api/engine/proposal",
                         {"proposal": proposal(desk_id, pid_open, entryType="market",
-                                              stopLoss=mid * 0.99,
+                                              stopLoss=side * 0.99,
                                               takeProfits=[target])})
     snap_open = read() or snap
     held_after = acc.count_positions(snap_open)
@@ -853,10 +901,18 @@ def g3_only(args, *, token: str, desk_id: str, run: str, cookie: str,
     # the harness negotiating with a risk control, which is the one thing it
     # must never do.
     if not opened.ok:
-        print("BLOCKED  the desk refused the one proposal g3-only is allowed to "
-              "send.\n         No alternative will be tried: a harness that "
-              "retries until something is accepted is not testing the desk.")
-        blockers.append(f"G0: {opened.blocker}")
+        origin = acc.refusal_origin(opened.blocker)
+        if origin == "harness":
+            print("BLOCKED  HARNESS DEFECT, not a desk finding. The desk refused "
+                  f"{opened.blocker!r}\n         because this harness computed a "
+                  "price it could not accept. Nothing is\n         proved about "
+                  "the desk by this run; fix the pricing and run it again.")
+        else:
+            print("BLOCKED  the desk refused the one proposal g3-only is allowed "
+                  "to send.\n         No alternative will be tried: a harness "
+                  "that retries until something is accepted is not testing the "
+                  "desk.")
+        blockers.append(f"G0 [{origin}]: {opened.blocker}")
         skipped.append("G2-G5: no position was opened for the outage to close")
         return report()
 

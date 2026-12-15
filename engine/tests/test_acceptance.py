@@ -1533,3 +1533,106 @@ class TestAPositionClosingWhileTheEngineIsAway:
         verdict = acc.judge_no_duplicate_book(before, after)
         assert not verdict.ok
         assert verdict.blocker == "position-opened"
+
+
+def _quoted(bid=3659.8, ask=3660.2, *, status="live", tradeable=True, drop=()):
+    quote = {"bid": bid, "ask": ask, "mid": (bid + ask) / 2,
+             "spread": ask - bid, "tradeable": tradeable}
+    for key in drop:
+        quote.pop(key, None)
+    return {"feed": {"status": status, "quotes": {"XAUUSD": quote}}}
+
+
+class TestTheEntrySideTheDeskWillOpenAt:
+    def test_a_long_opens_at_the_ask(self):
+        assert acc.entry_side(_quoted()) == 3660.2
+
+    def test_a_short_opens_at_the_bid(self):
+        assert acc.entry_side(_quoted(), direction="short") == 3659.8
+
+    def test_the_mid_is_not_the_entry(self):
+        snap = _quoted()
+        assert acc.entry_side(snap) != acc.live_mid(snap)
+
+    def test_a_feed_that_is_not_live_has_no_entry_side(self):
+        assert acc.entry_side(_quoted(status="simulated")) is None
+
+    def test_an_untradeable_quote_has_no_entry_side(self):
+        assert acc.entry_side(_quoted(tradeable=False)) is None
+
+    def test_a_quote_without_an_ask_has_no_entry_side(self):
+        assert acc.entry_side(_quoted(drop=("ask",))) is None
+
+    def test_a_nonsense_ask_is_refused_rather_than_used(self):
+        assert acc.entry_side(_quoted(ask=0)) is None
+
+    def test_nothing_is_read_out_of_a_non_mapping(self):
+        assert acc.entry_side(None) is None
+
+
+class TestTheTargetSitsBeyondTheEntry:
+    def test_a_long_target_is_above_the_entry(self):
+        assert acc.take_profit_for(3660.2, 0.40) == pytest.approx(3660.6)
+
+    def test_a_short_target_is_below_the_entry(self):
+        assert acc.take_profit_for(3659.8, 0.40, direction="short") == pytest.approx(3659.4)
+
+
+class TestAnOffsetWorthSending:
+    def test_a_sane_offset_passes(self):
+        assert acc.judge_entry_offset(0.40).ok
+
+    def test_an_offset_inside_the_noise_is_refused(self):
+        verdict = acc.judge_entry_offset(0.05)
+        assert not verdict.ok
+        assert verdict.blocker == "g-tp-below-drift-margin"
+
+    def test_a_zero_offset_is_refused(self):
+        assert acc.judge_entry_offset(0).blocker == "g-tp-not-positive"
+
+    def test_a_negative_offset_is_refused(self):
+        assert acc.judge_entry_offset(-1).blocker == "g-tp-not-positive"
+
+    def test_something_that_is_not_a_number_is_refused(self):
+        assert acc.judge_entry_offset("0.4").blocker == "g-tp-not-a-number"
+
+    def test_a_true_is_not_a_number(self):
+        assert acc.judge_entry_offset(True).blocker == "g-tp-not-a-number"
+
+    def test_the_margin_is_the_half_spread_that_defeated_the_first_run(self):
+        # ask 3696.55, mid 3696.345 -> 0.205 of any offset is spent before
+        # the target clears the entry at all.
+        assert acc.ENTRY_DRIFT_MARGIN > 3696.55 - 3696.345
+
+
+class TestWhoseFaultTheRefusalWas:
+    def test_an_invalid_take_profit_is_the_harness(self):
+        assert acc.refusal_origin("invalid-take-profit") == "harness"
+
+    def test_an_invalid_stop_is_the_harness(self):
+        assert acc.refusal_origin("invalid-stop-loss") == "harness"
+
+    def test_a_limit_halt_is_the_desk_doing_its_job(self):
+        assert acc.refusal_origin("limit-halt") == "desk"
+
+    def test_an_unknown_reason_is_attributed_to_the_desk(self):
+        assert acc.refusal_origin("something-new") == "desk"
+
+    def test_no_reason_at_all_is_attributed_to_the_desk(self):
+        assert acc.refusal_origin(None) == "desk"
+
+
+class TestTheArgumentContractChecksTheOffsetToo:
+    def test_a_mispriced_offset_is_refused_with_the_other_arguments(self):
+        verdict = acc.judge_g3_arguments(
+            only="g3", bound=True, session_file="c.txt", g_tp=0.05)
+        assert verdict.blocker == "g-tp-below-drift-margin"
+
+    def test_a_sane_offset_passes_the_contract(self):
+        assert acc.judge_g3_arguments(
+            only="g3", bound=True, session_file="c.txt", g_tp=0.40).ok
+
+    def test_the_offset_is_optional_so_existing_callers_are_unchanged(self):
+        assert acc.judge_g3_arguments(
+            only="g3", bound=True, session_file="c.txt").ok
+
