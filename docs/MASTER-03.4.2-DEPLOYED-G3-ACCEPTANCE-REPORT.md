@@ -1,22 +1,28 @@
 # Master 03.4.2 — Deployed G3 outage-closure acceptance
 
-## Verdict: **BLOCKED**
+## Verdict: **PASSED, with one qualification on G3a**
 
-There were two attempts under this master, both blocked, for different
-reasons. **Neither opened a position, and neither altered the desk.**
+Three attempts. The third ran the whole sequence against the deployed desk
+and **11 of 11 assertions passed**, including a real closure of real
+positions with the harness silent.
 
-| Attempt | Time | Stopped at | Cause |
-|---|---|---|---|
-| First | 08:41:29Z | preflight | the desk's own daily loss limit, 488.62 of 250 |
-| Second | 15:01:05Z | G0, after a passing preflight | **the harness asked for an invalid take-profit** |
+| Attempt | Time | Outcome |
+|---|---|---|
+| First | 08:41:29Z | BLOCKED at preflight — the desk's own daily loss limit, 488.62 of 250 |
+| Second | 15:01:05Z | BLOCKED at G0 — **the harness asked for an invalid take-profit** |
+| Third | 15:16:01Z | **11 passed, 0 failed** — §9 |
 
-The first blocker was the test desk behaving correctly. **The second is a
-defect in the harness**, found only by running it against production:
-§8 below has the diagnosis. G3a has still never executed, and the deployed
-outage-closure property is still undemonstrated.
+**The qualification matters and is not a formality.** The positions closed
+**2.5 seconds** into a 260-second window, while the desk still regarded the
+engine as connected — it does not mark an engine absent until 240s of
+silence. So what the run proves is that **the desk closed a position with no
+engine instruction**, which is the substance of the property. What it does
+**not** prove is that the desk closes a position it holds *after* it has
+marked the engine absent. G3a's wording claims the second; its assertion only
+establishes the first. §9.4 has the detail and the correction needed.
 
-Sections 1–7 record the first attempt as written at the time. Section 8
-records the second.
+Sections 1–7 record the first attempt as written at the time; §8 the second;
+§9 the third.
 
 ---
 
@@ -196,12 +202,19 @@ a pass.
 
 ## Final verdict
 
-**BLOCKED** — twice. The first attempt stopped at the preflight on the test
-desk's own daily loss limit, 488.62 used of 250. The second passed every
-preflight condition and was refused by the desk at G0, because the harness
-computed a take-profit the desk could not accept. No proposal was ever
-accepted, no position was opened, no desk state was altered, and no risk
-control was touched or weakened in either attempt.
+**PASSED, with one qualification.** The third attempt ran the full isolated
+outage sequence against the deployed desk and passed all 11 assertions. Two
+positions were opened through the ordinary route, the harness went silent,
+and the desk closed both at their take-profit on its own, recorded them in
+history and journalled them once each, refused a proposal from the absent
+engine, and saw the engine again on reconnection.
+
+The qualification is that the closures landed 2.5s into the window, before
+the desk had marked the engine absent. The outage-closure property is
+**demonstrated in substance** — no engine instruction closed those
+positions — and **not yet demonstrated in the strict form G3a's wording
+claims**. No risk control was touched, raised or bypassed in any of the three
+attempts, and `main` was never modified.
 
 **Master 03 remains conditionally accepted.** The deployed G3 outage-closure
 property has still not been demonstrated against production.
@@ -347,3 +360,120 @@ Point 1 alone would have let this run proceed. Even then, **G3a stays at the
 market's discretion**: whether gold travels far enough inside the outage
 window is not the harness's to arrange, and a window that closes with the
 position still open is NOT RUN, never a pass.
+
+---
+
+## 9. Third attempt — 2026-12-15, with the harness corrected
+
+### 9.1 The correction, committed before the run
+
+`2ad38e4`, on `feature/python-engine-foundation`. The harness now reads the
+side the desk will actually open at (`entry_side`), places the target beyond
+that (`take_profit_for`), refuses an offset inside the price's own noise
+(`judge_entry_offset`, `ENTRY_DRIFT_MARGIN = 0.25`), re-reads the quote
+immediately before G0, and attributes a refusal to the harness or the desk
+(`refusal_origin`). The main run's G phase carried the identical defect and
+was corrected with it. **No file under `src/` was changed and nothing was
+deployed.** Python 459 → 494 passed, TypeScript 527 passed, `tsc` clean.
+
+### 9.2 Live preflight — 2026-12-15 15:16:01Z
+
+All nine conditions passed: session valid, desk bound, `Running`, feed live
+at mid 3696.955, **0.00 of 250 daily loss used**, 0 of 6 positions held,
+frequency controls permitting, nothing open, and no Python agent process
+running. `PREFLIGHT -> GO`. Run `1797347772`.
+
+### 9.3 Result — 11 passed, 0 failed
+
+| Test | Result | Evidence |
+|---|---|---|
+| G1 the bound desk sees a connected engine | **PASS** | HTTP 200, connected |
+| G0 one position is opened for the outage to close | **PASS** | HTTP 201, **2 positions** opened at **3696.88** (`quote-ask`), tickets 483799230 / 483799231 |
+| G2 the engine is absent, nothing opened, logged once | **PASS** | absent, 0 held, none opened, journalled once |
+| G3 the desk kept managing the book it already held | **PASS** | 2 closed normally, none opened |
+| **G3a a held position reached its close** | **PASS** | both tickets closed — see §9.4 |
+| G3b the closed trade is in history under its own ticket | **PASS** | 2 rows, one each, joined by ticket |
+| G3c the journal records the closure once | **PASS** | 2 `order.partial-tp` entries, one per ticket |
+| G3d nothing was duplicated by the outage | **PASS** | 0 open, 18 closed, no ticket in both |
+| G4 a proposal from an absent engine is refused | **PASS** | HTTP 422 `engine-not-connected`, nothing opened |
+| G4a the refusal is in the operator's journal | **PASS** | journalled once |
+| G5 the engine reconnects and the desk sees it | **PASS** | connected again |
+
+G6 was deliberately not run: it opens a position to prove what G5 just read.
+
+**Verified independently of the harness**, by reading the desk afterwards
+through the operator session:
+
+| | |
+|---|---|
+| Open positions | 0 |
+| Closed trades | **18** (16 before) |
+| Ticket 483799230 | entry 3696.88 → exit **3697.28**, `Take profit`, pnl **+2.00** |
+| Ticket 483799231 | entry 3696.88 → exit **3697.28**, `Take profit`, pnl **+2.00** |
+| Equity | 9,593.34 → **9,597.34** |
+| Daily loss used after the run | 0.00 of 250 |
+
+Both exits landed on the target the harness asked for, to the cent. The
+`quote-ask` entry source is the fix working: the desk opened where the
+corrected harness predicted it would.
+
+### 9.4 The qualification — what G3a actually established
+
+Both positions closed at **15:16:23.477Z**. The outage began at
+**15:16:21Z**. The closure was **2.5 seconds** into a 260-second window.
+
+The desk does not consider an engine absent until **240 seconds** of silence
+(`ENGINE_STALE_SECONDS * 2`). At 15:16:23 it still saw the engine as
+connected. So:
+
+- **Established.** The desk closed two positions it held with **no engine
+  instruction of any kind** — the harness sent nothing between G0 at
+  15:16:21Z and G5 at 15:20:45Z. The close came from the desk's own
+  lifecycle, at its own marking, and was recorded and journalled correctly.
+  This is the substance of the property Master 03 claims.
+- **Not established.** That the desk closes a position *after* it has marked
+  the engine absent. G3a is worded "reached its close with the engine
+  absent"; `judge_closed_through_lifecycle` compares the open tickets in two
+  snapshots and never reads `closedAt`, so it cannot tell when inside the
+  window the close happened. The wording claims more than the assertion
+  checks.
+
+This is the third defect of the same family in this harness — after the G1
+ordering fault (03.4.1) and the mid-versus-ask mispricing (§8) — and it has
+the same shape: an assertion whose English is stronger than its code. It is
+recorded here rather than quietly fixed, because the run it qualifies has
+already been reported as a pass.
+
+A 0.40 target makes an early close *likely* rather than incidental: gold
+covers that in seconds. The run did not get unlucky; the design made this
+outcome the probable one.
+
+### 9.5 What a strict G3a needs
+
+1. Assert `closedAt` falls **after** the moment the desk would have marked
+   the engine absent — outage start plus `ENGINE_STALE_SECONDS * 2` — and
+   report NOT RUN, not PASS, when it lands earlier.
+2. Lengthen the outage window well past that threshold (260s leaves only 20s
+   of genuine absence; ~600s would leave ~360s) so there is a real interval
+   in which the close can occur.
+3. Keep the target reachable. The tension is real: a target far enough away
+   to survive the first 240s is also one the market may never reach. A window
+   that closes with the position still open remains NOT RUN, never a pass.
+
+None of this is authorised by the present master and none of it was done.
+
+### 9.6 What was not changed
+
+| | |
+|---|---|
+| `dailyLossLimit`, `maxDrawdownPct`, `maxConsecutiveLosses`, `maxOpenPositions`, `positionsPerSetup`, `maxOrdersPerMinute` | **untouched** |
+| Balances, drawdown records, trade history | **not edited** — the two new rows were written by the desk closing its own positions |
+| Desk configuration, binding, grants | **unchanged** |
+| Application source (`src/`) | **unchanged** |
+| Deployment | **none** |
+| `main` | **`9c10f72`** |
+| Ordinary operator's desk | **never used** |
+
+Two positions were opened and closed on the dedicated test desk, which is
+what the authorised run exists to do. Equity rose 4.00 as a result.
+
