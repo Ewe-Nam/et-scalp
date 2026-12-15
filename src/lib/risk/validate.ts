@@ -151,6 +151,9 @@ const SIZING_MODES: readonly SizingMode[] = ["fixed-lot", "fixed-cash", "percent
 
 type Err = (field: ValidationIssue["field"], message: string) => void;
 
+/** Every field a partial take-profit level may carry, and no others. */
+const PARTIAL_FIELDS: readonly string[] = ["id", "label", "distancePips", "closePercent"];
+
 const isFiniteNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
@@ -235,6 +238,16 @@ function validatePartials(value: unknown, err: Err): void {
       return;
     }
     const p = row as Record<string, unknown>;
+
+    // Unrecognised fields are rejected here exactly as they are on breakEven
+    // and trailing. A level carrying `closePct` alongside a correct
+    // `closePercent` is a typo that would otherwise apply silently at the
+    // wrong size; one carrying a field this build does not know is a record
+    // written by something whose assumptions are not this validator's.
+    const extra = Object.keys(p).filter((k) => !PARTIAL_FIELDS.includes(k));
+    if (extra.length > 0) {
+      err("partials", `${at} carries unrecognised fields: ${extra.join(", ")}.`);
+    }
 
     if (typeof p.id !== "string" || p.id.trim() === "") {
       err("partials", `${at} has no usable id.`);

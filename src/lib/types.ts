@@ -220,6 +220,15 @@ export interface PlatformPolicy {
  * Nothing is `verified` because it was read on a blog. `reported` means a
  * source stated it; `disputed` means sources contradict each other. Both of
  * those still restrict — see `ProviderRestriction.appliesWhileUnverified`.
+ *
+ * **This is a claim about the statement, not about any account.** `verified`
+ * here means "we are confident the provider's terms say this", which is a
+ * reason to enforce the restriction, not to lift it. Whether one account
+ * satisfies the restriction is a separate question answered only by a
+ * `RestrictionEvidence` record bound to that provider and that account.
+ * Treating the two as the same thing meant a registry edit could grant
+ * automation across every account at once; `pendingRestrictions()` no longer
+ * reads this field at all.
  */
 export type RestrictionConfidence = "verified" | "reported" | "disputed";
 
@@ -335,16 +344,73 @@ export type AutomationPosture =
  * that go stale. Anything missing, malformed or expired fails closed.
  */
 export interface RestrictionEvidence {
-  /** The restriction this settles. */
+  /** The restriction this settles, and only this one. */
   key: RuleKey;
-  /** Who checked it. */
+  /**
+   * The provider the check was made with. Matches `BrokerAccount.providerId`.
+   *
+   * Bound because "FundedNext confirmed it" says nothing about XM. Evidence
+   * recorded against one provider must never settle another's restriction,
+   * and moving an account to a different provider must strand the evidence
+   * that was gathered under the old one rather than carry it across.
+   */
+  providerId: string;
+  /**
+   * The account the check was made for. Matches `BrokerAccount.id`.
+   *
+   * Not `BrokerAccount.accountId` — that is the broker's own number and is
+   * carried separately below. The two names are asymmetric in `BrokerAccount`
+   * for historic reasons, so this comment is the bridge between them.
+   *
+   * Bound because a provider's answer about one account is not an answer
+   * about another, even for two accounts at the same provider: programme,
+   * size, and paid add-ons differ per account.
+   */
+  accountId: string;
+  /**
+   * The broker's own account number at the time of the check. Matches
+   * `BrokerAccount.accountId`.
+   *
+   * Carried in addition to `accountId` so that repointing a desk record at a
+   * different broker account — same internal id, new number — strands the
+   * evidence instead of silently inheriting it.
+   */
+  brokerAccountId: string;
+  /**
+   * The authenticated operator who recorded this, as a user id.
+   *
+   * Not a free-text name. The desk's command path is session-authenticated
+   * and single-owner, so the only party who can write to a desk is the
+   * operator the desk belongs to; this field is checked against that owner
+   * rather than taken on trust. See `src/lib/compliance/eligibility.ts`.
+   */
   verifiedBy: string;
-  /** When they checked it, ISO 8601. */
+  /** When the check was made against the provider, ISO 8601. */
   verifiedAt: string;
-  /** What they saw — a ticket, a reply, a policy page they read. */
+  /**
+   * What they saw — a ticket, a reply, a policy page they read.
+   *
+   * This records what was reviewed. It is not independent confirmation from
+   * the provider, and nothing here attempts to prove the referenced document
+   * is genuine.
+   */
   evidenceRef: string;
   /** When it must be checked again, where the term is time-bound. */
   expiresAt: string | null;
+  /**
+   * When this record was written to the desk, ISO 8601.
+   *
+   * Distinct from `verifiedAt`: one is when the provider was asked, the other
+   * is when somebody wrote it down. A large gap between them is itself worth
+   * seeing.
+   */
+  recordedAt?: string;
+  /** The `evidenceRef` this record replaces, where it replaces one. */
+  supersedes?: string;
+  /** Set when the evidence was withdrawn. A withdrawn record never resolves. */
+  invalidatedAt?: string | null;
+  /** The operator who withdrew it. */
+  invalidatedBy?: string;
   notes?: string;
 }
 

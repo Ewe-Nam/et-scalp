@@ -84,6 +84,14 @@ export type AutomationRefusal =
   | "restriction-evidence-malformed"
   /** Evidence held once and has gone stale. */
   | "restriction-evidence-expired"
+  /** Evidence exists for this restriction, but for a different provider or account. */
+  | "restriction-evidence-mismatched"
+  /** Two or more records claim the same restriction for the same account. */
+  | "restriction-evidence-ambiguous"
+  /** The record was withdrawn. */
+  | "restriction-evidence-invalidated"
+  /** Nobody who could have recorded it is named as having done so. */
+  | "restriction-evidence-unattributed"
   | "operator-switch-off";
 
 export type AutomationDecision =
@@ -188,11 +196,28 @@ export function eligibilityIssue(
   return null;
 }
 
-/** Restrictions that still bind, because verification has not lifted them. */
+/**
+ * Restrictions that bind until this account's own evidence lifts them.
+ *
+ * `confidence` is deliberately absent from this test, and that is the whole
+ * of Correction B. It used to read `r.confidence !== "verified"`, which
+ * conflated two unrelated questions:
+ *
+ *   confidence — how reliable the *statement about the provider* is
+ *   evidence   — whether *this account* has been checked against it
+ *
+ * A policy author marking a statement "verified" means only that the term is
+ * well sourced; a well-sourced restriction is, if anything, the one most
+ * worth enforcing. Under the old test it vanished from every account's
+ * decision at once, with no account ever having been checked — a provider
+ * registry edit silently granting automation across the desk.
+ *
+ * So confidence now governs display and nothing else. Only
+ * `appliesWhileUnverified` — a policy-authoring choice about whether a
+ * statement binds at all — can keep a restriction out of this list.
+ */
 export function pendingRestrictions(policy: ProviderPolicy): ProviderRestriction[] {
-  return (policy.restrictions ?? []).filter(
-    (r) => r.appliesWhileUnverified && r.confidence !== "verified",
-  );
+  return (policy.restrictions ?? []).filter((r) => r.appliesWhileUnverified);
 }
 
 /**
@@ -207,42 +232,148 @@ export type RestrictionState =
   | { resolved: true; evidence: RestrictionEvidence }
   | { resolved: false; reason: AutomationRefusal; detail: string };
 
-function evidenceIssue(
+/**
+ * What a piece of evidence has to be about.
+ *
+ * Derived from the account under decision, never from the evidence itself.
+ * Checking a record against identifiers it supplied would be circular.
+ */
+export interface EvidenceSubject {
+  /** `BrokerAccount.providerId`. */
+  providerId: string;
+  /** `BrokerAccount.id` — the desk's own identity for the account. */
+  accountId: string;
+  /** `BrokerAccount.accountId` — the broker's account number. */
+  brokerAccountId: string;
+  /**
+   * The authenticated operator this desk belongs to.
+   *
+   * Null where the caller cannot establish one, which refuses every piece of
+   * evidence. That is deliberate: an eligibility decision made without
+   * knowing who is asking has nobody to attribute the verification to.
+   */
+  operatorId: string | null;
+}
+
+/** What the caller knows about who is asking. */
+export interface EligibilityContext {
+  operatorId: string | null;
+}
+
+/** Non-empty string, or not a string at all. */
+const named = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+type Issue = { reason: AutomationRefusal; detail: string };
+
+/**
+ * Does this record even claim to be about the right thing?
+ *
+ * Identity before substance. A record with a perfect date, a real verifier
+ * and a solid reference is still worthless if it was gathered for another
+ * account, and checking its contents first would mean reporting the wrong
+ * problem.
+ */
+function identityIssue(
   e: RestrictionEvidence,
   restriction: ProviderRestriction,
-  now: number,
-): { reason: AutomationRefusal; detail: string } | null {
-  const named = (what: string) =>
-    `Evidence for "${restriction.key}" ${what}. Required: ${restriction.evidenceRequirement}`;
+  subject: EvidenceSubject,
+): Issue | null {
+  const about = (what: string): Issue => ({
+    reason: "restriction-evidence-malformed",
+    detail: `Evidence for "${restriction.key}" ${what}.`,
+  });
+  const wrong = (field: string, got: string, want: string): Issue => ({
+    reason: "restriction-evidence-mismatched",
+    detail:
+      `Evidence for "${restriction.key}" was recorded for ${field} ${JSON.stringify(got)}, ` +
+      `but this decision is about ${JSON.stringify(want)}. Evidence does not transfer.`,
+  });
 
-  if (e === null || typeof e !== "object") {
-    return { reason: "restriction-evidence-malformed", detail: named("is not an object") };
+  if (!named(e.providerId)) return about("names no provider");
+  if (!named(e.accountId)) return about("names no account");
+  if (!named(e.brokerAccountId)) return about("names no broker account number");
+
+  if (e.providerId !== subject.providerId) {
+    return wrong("provider", e.providerId, subject.providerId);
   }
-  if (typeof e.verifiedBy !== "string" || e.verifiedBy.trim() === "") {
-    return { reason: "restriction-evidence-malformed", detail: named("names nobody who checked it") };
+  if (e.accountId !== subject.accountId) {
+    return wrong("account", e.accountId, subject.accountId);
   }
-  if (typeof e.evidenceRef !== "string" || e.evidenceRef.trim() === "") {
-    return { reason: "restriction-evidence-malformed", detail: named("references nothing") };
+  if (e.brokerAccountId !== subject.brokerAccountId) {
+    return wrong("broker account", e.brokerAccountId, subject.brokerAccountId);
   }
+  return null;
+}
+
+/** Is the record sound, current, attributed and still standing? */
+function contentIssue(
+  e: RestrictionEvidence,
+  restriction: ProviderRestriction,
+  subject: EvidenceSubject,
+  now: number,
+): Issue | null {
+  const about = (what: string): Issue => ({
+    reason: "restriction-evidence-malformed",
+    detail:
+      `Evidence for "${restriction.key}" ${what}. ` +
+      `Required: ${restriction.evidenceRequirement}`,
+  });
+
+  // Withdrawn beats everything else, including a sound date and reference.
+  if (e.invalidatedAt !== undefined && e.invalidatedAt !== null) {
+    return {
+      reason: "restriction-evidence-invalidated",
+      detail:
+        `Evidence for "${restriction.key}" was withdrawn at ${String(e.invalidatedAt)}` +
+        (named(e.invalidatedBy) ? ` by ${e.invalidatedBy}` : "") +
+        ". It must be checked again.",
+    };
+  }
+
+  if (!named(e.evidenceRef)) return about("references nothing");
+
+  // Attribution. The desk's command path is session-authenticated and
+  // single-owner, so the operator who could have written this is known; a
+  // record naming anyone else is not something this desk can vouch for.
+  if (!named(e.verifiedBy)) return about("names nobody who checked it");
+  if (subject.operatorId === null) {
+    return {
+      reason: "restriction-evidence-unattributed",
+      detail:
+        `Evidence for "${restriction.key}" cannot be attributed: the operator making ` +
+        "this decision is not known, so there is nobody to check it against.",
+    };
+  }
+  if (e.verifiedBy !== subject.operatorId) {
+    return {
+      reason: "restriction-evidence-unattributed",
+      detail:
+        `Evidence for "${restriction.key}" names ${JSON.stringify(e.verifiedBy)}, who is not ` +
+        "this desk's operator. Only the operator who owns the desk can record evidence on it.",
+    };
+  }
+
   const verifiedMs = instant(e.verifiedAt);
-  if (verifiedMs === null) {
-    return { reason: "restriction-evidence-malformed", detail: named("has no usable check date") };
+  if (verifiedMs === null) return about("has no usable check date");
+  if (verifiedMs > now) return about("was checked at a time that has not happened yet");
+
+  if (e.recordedAt !== undefined && instant(e.recordedAt) === null) {
+    return about("has no usable recorded date");
   }
+  if (e.supersedes !== undefined && !named(e.supersedes)) {
+    return about("claims to supersede something it does not name");
+  }
+
   if (e.expiresAt !== undefined && e.expiresAt !== null) {
     const expiresMs = instant(e.expiresAt);
-    if (expiresMs === null) {
-      return { reason: "restriction-evidence-malformed", detail: named("has no usable expiry") };
-    }
-    if (expiresMs <= verifiedMs) {
-      return {
-        reason: "restriction-evidence-malformed",
-        detail: named("expires at or before it was checked"),
-      };
-    }
+    if (expiresMs === null) return about("has no usable expiry");
+    if (expiresMs <= verifiedMs) return about("expires at or before it was checked");
     if (expiresMs <= now) {
       return {
         reason: "restriction-evidence-expired",
-        detail: named(`expired at ${e.expiresAt} and must be checked again`),
+        detail:
+          `Evidence for "${restriction.key}" expired at ${e.expiresAt} and must be checked ` +
+          `again. Required: ${restriction.evidenceRequirement}`,
       };
     }
   }
@@ -252,6 +383,7 @@ function evidenceIssue(
 export function restrictionState(
   restriction: ProviderRestriction,
   eligibility: Readonly<AutomationEligibility>,
+  subject: EvidenceSubject,
   now: number,
 ): RestrictionState {
   const unresolved = (reason: AutomationRefusal, detail: string): RestrictionState => ({
@@ -271,9 +403,9 @@ export function restrictionState(
     );
   }
 
-  // Acknowledged is where Phase A1 stopped, and stopping here is the defect
-  // this release corrects: it let an operator tick past a disputed term
-  // without anybody having asked the provider anything.
+  // Acknowledged is where Phase A1 stopped, and stopping there was the defect
+  // 04C.1 corrected: it let an operator tick past a disputed term without
+  // anybody having asked the provider anything.
   const records = eligibility.verifiedRestrictions;
   if (records !== undefined && !Array.isArray(records)) {
     return unresolved(
@@ -281,8 +413,12 @@ export function restrictionState(
       "The verified-restrictions list is not a list.",
     );
   }
-  const evidence = (records ?? []).find((r) => r && r.key === restriction.key);
-  if (!evidence) {
+
+  const candidates = (records ?? []).filter(
+    (r): r is RestrictionEvidence =>
+      r !== null && typeof r === "object" && !Array.isArray(r) && r.key === restriction.key,
+  );
+  if (candidates.length === 0) {
     return unresolved(
       "restriction-unverified",
       `"${restriction.key}" is acknowledged but not verified. ` +
@@ -290,20 +426,39 @@ export function restrictionState(
     );
   }
 
-  const issue = evidenceIssue(evidence, restriction, now);
+  const matching = candidates.filter((r) => identityIssue(r, restriction, subject) === null);
+  if (matching.length === 0) {
+    // Report why the first candidate failed rather than a bare "no evidence":
+    // "recorded for another account" is actionable, "unverified" is not.
+    const issue = identityIssue(candidates[0], restriction, subject)!;
+    return unresolved(issue.reason, issue.detail);
+  }
+  if (matching.length > 1) {
+    return unresolved(
+      "restriction-evidence-ambiguous",
+      `${matching.length} evidence records claim "${restriction.key}" for this account. ` +
+        "Which one governs is undecidable, so none of them does.",
+    );
+  }
+
+  const issue = contentIssue(matching[0], restriction, subject, now);
   if (issue) return unresolved(issue.reason, issue.detail);
 
-  return { resolved: true, evidence };
+  return { resolved: true, evidence: matching[0] };
 }
 
 /** Every pending restriction that is not settled, in policy order. */
 export function unresolvedRestrictions(
   policy: ProviderPolicy,
   eligibility: Readonly<AutomationEligibility>,
+  subject: EvidenceSubject,
   now: number,
 ): Array<{ restriction: ProviderRestriction; state: RestrictionState }> {
   return pendingRestrictions(policy)
-    .map((restriction) => ({ restriction, state: restrictionState(restriction, eligibility, now) }))
+    .map((restriction) => ({
+      restriction,
+      state: restrictionState(restriction, eligibility, subject, now),
+    }))
     .filter((row) => !row.state.resolved);
 }
 
@@ -317,9 +472,13 @@ export function unresolvedRestrictions(
  * this function is for.
  */
 export function providerPermits(
-  account: Pick<BrokerAccount, "providerId" | "platform" | "transport" | "automationEligibility">,
+  account: Pick<
+    BrokerAccount,
+    "id" | "accountId" | "providerId" | "platform" | "transport" | "automationEligibility"
+  >,
   providers: ProviderPolicy[],
   now: number,
+  context: EligibilityContext,
 ): AutomationDecision {
   if (!account.providerId) {
     return deny(
@@ -386,7 +545,15 @@ export function providerPermits(
   // A term nobody has checked still binds. It is lifted for one account only
   // by evidence that someone checked it — never by the operator having read
   // it, and never by the desk assuming it is false.
-  const outstanding = unresolvedRestrictions(policy, eligibilityOf(account), now);
+  // Built from the account, not from the evidence. The identity a record has
+  // to match is the one the desk holds, never the one the record asserts.
+  const subject: EvidenceSubject = {
+    providerId: account.providerId,
+    accountId: account.id,
+    brokerAccountId: account.accountId,
+    operatorId: context.operatorId,
+  };
+  const outstanding = unresolvedRestrictions(policy, eligibilityOf(account), subject, now);
   if (outstanding.length > 0) {
     const first = outstanding[0];
     const state = first.state as { reason: AutomationRefusal; detail: string };
@@ -418,6 +585,7 @@ export function automationPermitted(
   >,
   providers: ProviderPolicy[],
   now: number,
+  context: EligibilityContext,
 ): AutomationDecision {
   if (!account.enabled) {
     return deny("account-disabled", "The account is disabled.");
@@ -467,7 +635,7 @@ export function automationPermitted(
       break;
   }
 
-  const provider = providerPermits(account, providers, now);
+  const provider = providerPermits(account, providers, now, context);
   if (!provider.permitted) return provider;
 
   if (!account.automationEnabled) {

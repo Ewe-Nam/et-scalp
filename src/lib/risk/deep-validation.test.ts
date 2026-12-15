@@ -219,6 +219,32 @@ describe("every partial level is validated individually", () => {
     rejects({ partials: [level({ id: 1 })] }, "partials");
   });
 
+  it("rejects unrecognised fields on a level", () => {
+    // Correction D. `breakEven` and `trailing` already refused unknown
+    // fields; partial levels did not. A level carrying `closePct` beside a
+    // correct `closePercent` is a typo that would otherwise apply silently at
+    // the wrong size.
+    rejects({ partials: [level({ closePct: 40 })] }, "partials");
+    rejects({ partials: [level({ unexpected: true })] }, "partials");
+  });
+
+  it("names the unrecognised field so the typo is findable", () => {
+    const issues = validateOverride({ partials: [level({ closePct: 40 })] });
+    expect(issues.some((i) => i.message.includes("closePct"))).toBe(true);
+  });
+
+  it("rejects an unrecognised field even when every known field is sound", () => {
+    const issues = validateOverride({ partials: [level({ extra: "harmless" })] });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].field).toBe("partials");
+  });
+
+  it("rejects negative infinity as well as positive", () => {
+    rejects({ partials: [level({ distancePips: -Infinity })] }, "partials");
+    rejects({ partials: [level({ closePercent: -Infinity })] }, "partials");
+    rejects({ partials: [level({ closePercent: Infinity })] }, "partials");
+  });
+
   it("rejects a repeated id", () => {
     rejects({ partials: [level(), level({ distancePips: 45 })] }, "partials");
   });
@@ -321,6 +347,36 @@ describe("one bad nested value invalidates the whole scope", () => {
       "account:acc-1": { partials: [{ id: "", label: "", distancePips: -1, closePercent: 50 }] },
     });
     expect(r.rules.partials).toEqual(DEFAULTS.partials);
+    expect(isSafe(r)).toBe(false);
+  });
+});
+
+describe("an unrecognised partial field invalidates its whole scope", () => {
+  it("discards every other field of that override", () => {
+    const r = resolve({
+      "account:acc-1": {
+        dailyLossLimit: 100,
+        partials: [
+          { id: "tp-1", label: "TP1", distancePips: 25, closePercent: 40, closePct: 40 },
+        ],
+      } as unknown as Partial<RiskRuleSet>,
+    });
+    expect(r.rules.dailyLossLimit).toBe(250);
+    expect(r.rules.partials).toEqual(DEFAULTS.partials);
+    expect(isSafe(r)).toBe(false);
+  });
+
+  it("falls through to a sound lower-priority scope", () => {
+    const r = resolve({
+      "symbol:XAUUSD": {
+        maxSpreadPoints: 25,
+        partials: [{ id: "tp-1", label: "TP1", distancePips: 25, closePercent: 40, oops: 1 }],
+      } as unknown as Partial<RiskRuleSet>,
+      "account:acc-1": { maxSpreadPoints: 28 },
+    });
+    expect(r.rules.maxSpreadPoints).toBe(28);
+    expect(r.provenance.maxSpreadPoints.source).toBe("account");
+    expect(r.rejections?.[0]).toMatchObject({ scope: "symbol" });
     expect(isSafe(r)).toBe(false);
   });
 });
