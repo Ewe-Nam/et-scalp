@@ -217,3 +217,24 @@ export interface CommandResult {
   data: DeskData;
   events: JournalEvent[];
 }
+
+/**
+ * What the server knows about who sent a command, and when it arrived.
+ *
+ * Supplied by the caller rather than read from the request, because the only
+ * caller entitled to assert an operator is the one that resolved the session:
+ * `src/app/api/desk/route.ts`. Everything else — the engine's authenticated
+ * poll, the browser's optimistic replay — passes `operatorId: null` and is
+ * therefore unable to record evidence at all.
+ *
+ * This is the mechanism that makes verifier attribution *observed* rather
+ * than *asserted*. A command body cannot carry an operator id into here: the
+ * route builds this object from `session.user.id` and nothing else, and the
+ * Durable Object is not addressable except through the Worker.
+ */
+export interface CommandContext {
+  /** The authenticated operator, or null where none was established. */
+  operatorId: string | null;
+  /** Server clock when the command was accepted, epoch milliseconds. */
+  now: number;
+}

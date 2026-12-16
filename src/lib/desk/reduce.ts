@@ -1,8 +1,10 @@
 import type {
+  AutomationEligibility,
   BrokerAccount,
   ClosedTrade,
   JournalEvent,
   JournalEventType,
+  RestrictionEvidence,
   Severity,
   SimulatedPosition,
 } from "../types";
@@ -28,7 +30,13 @@ import {
   engineState,
   withEngine,
 } from "./engine";
-import type { CommandResult, DeskCommand, DeskData, FeedState } from "./types";
+import type {
+  CommandContext,
+  CommandResult,
+  DeskCommand,
+  DeskData,
+  FeedState,
+} from "./types";
 
 /**
  * The desk's rules, written once and run in two places.
@@ -172,6 +180,233 @@ function closeOut(p: SimulatedPosition, closedAt: string): ClosedTrade {
   };
 }
 
+
+/* ------------------------------------------------ restriction evidence */
+
+/**
+ * Server-side attribution for restriction evidence.
+ *
+ * Master 04C.2 validated a client-supplied `verifiedBy` against the desk
+ * owner, which was sound as far as it went: only the owner can command their
+ * own desk, so a matching value was accurate. It still recorded what the
+ * client *said* rather than what the server *saw*, and those are different
+ * claims to make in a compliance record.
+ *
+ * Here the server does the saying. `verifiedBy` is overwritten with the
+ * authenticated operator, `recordedAt` and any invalidation are stamped from
+ * the server clock, and a record the server cannot attribute is refused
+ * outright rather than stored unattributed.
+ *
+ * What is NOT touched is `verifiedAt`. That is the operator's claim about
+ * when they checked with the provider — a real-world act the server did not
+ * witness and must not invent. Overwriting it with the current time would
+ * manufacture evidence of a check that may never have happened.
+ */
+
+type EvidenceOutcome =
+  | { ok: true; eligibility: AutomationEligibility | undefined; events: JournalEvent[] }
+  | { ok: false; events: JournalEvent[] };
+
+/** Same restriction, same provider, same account, same broker account. */
+const sameSubject = (a: RestrictionEvidence, b: RestrictionEvidence): boolean =>
+  a.key === b.key &&
+  a.providerId === b.providerId &&
+  a.accountId === b.accountId &&
+  a.brokerAccountId === b.brokerAccountId;
+
+/** Unchanged in every way the operator controls. */
+const sameClaim = (a: RestrictionEvidence, b: RestrictionEvidence): boolean =>
+  sameSubject(a, b) &&
+  a.evidenceRef === b.evidenceRef &&
+  a.verifiedAt === b.verifiedAt &&
+  (a.expiresAt ?? null) === (b.expiresAt ?? null);
+
+const evidenceEvent = (
+  type: JournalEventType,
+  severity: Severity,
+  message: string,
+  record: RestrictionEvidence,
+  accountId: string,
+  extra: JournalEvent["details"] = {},
+): JournalEvent =>
+  makeEvent(
+    type,
+    severity,
+    message,
+    {
+      restriction: record.key,
+      providerId: record.providerId,
+      brokerAccountId: record.brokerAccountId,
+      evidenceRef: record.evidenceRef,
+      verifiedAt: record.verifiedAt,
+      ...extra,
+    },
+    accountId,
+    null,
+    { providerId: record.providerId, phase: null, status: null, ruleKey: record.key },
+  );
+
+function attributeEvidence(
+  incoming: BrokerAccount,
+  prior: BrokerAccount | undefined,
+  ctx: CommandContext,
+): EvidenceOutcome {
+  const submitted = incoming.automationEligibility?.verifiedRestrictions;
+  const existing = prior?.automationEligibility?.verifiedRestrictions ?? [];
+  const stampedAt = new Date(ctx.now).toISOString();
+  const events: JournalEvent[] = [];
+
+  const touchesEvidence =
+    (Array.isArray(submitted) && submitted.length > 0) || existing.length > 0;
+
+  // Fail closed. An evidence write the server cannot attribute is refused,
+  // not stored anonymously.
+  if (touchesEvidence && ctx.operatorId === null) {
+    events.push(
+      makeEvent(
+        "compliance.evidence-rejected",
+        "error",
+        "Evidence was submitted without an authenticated operator, and was refused.",
+        { accountId: incoming.id, submitted: Array.isArray(submitted) ? submitted.length : 0 },
+        incoming.id,
+        null,
+      ),
+    );
+    return { ok: false, events };
+  }
+
+  if (!Array.isArray(submitted)) {
+    // No evidence list on the incoming account. If the stored account had
+    // one, this removes it — permitted, but never silent.
+    existing.forEach((record) =>
+      events.push(
+        evidenceEvent(
+          "compliance.evidence-invalidated",
+          "warning",
+          `Evidence for "${record.key}" was removed from the account record.`,
+          record,
+          incoming.id,
+          { removedBy: ctx.operatorId, removedAt: stampedAt },
+        ),
+      ),
+    );
+    return { ok: true, eligibility: incoming.automationEligibility, events };
+  }
+
+  const operatorId = ctx.operatorId as string;
+
+  // Contradictory input is rejected rather than quietly overwritten, so an
+  // operator who believes they are recording someone else's verification is
+  // told no instead of having their meaning changed.
+  const impostor = submitted.find(
+    (r) =>
+      r !== null &&
+      typeof r === "object" &&
+      typeof r.verifiedBy === "string" &&
+      r.verifiedBy.trim() !== "" &&
+      r.verifiedBy !== operatorId,
+  );
+  if (impostor) {
+    events.push(
+      evidenceEvent(
+        "compliance.evidence-rejected",
+        "error",
+        `Evidence for "${impostor.key}" named a different verifier than the operator ` +
+          "submitting it, and was refused.",
+        impostor,
+        incoming.id,
+        { claimedVerifier: impostor.verifiedBy, authenticatedOperator: operatorId },
+      ),
+    );
+    return { ok: false, events };
+  }
+
+  const stamped = submitted.map((record) => {
+    const previous = existing.find((e) => sameSubject(e, record));
+    const unchanged = previous ? sameClaim(previous, record) : false;
+
+    const next: RestrictionEvidence = {
+      ...record,
+      // Always the authenticated operator, whatever arrived.
+      verifiedBy: operatorId,
+      recordedAt: unchanged ? (previous?.recordedAt ?? stampedAt) : stampedAt,
+    };
+
+    if (!unchanged && previous && previous.evidenceRef !== record.evidenceRef) {
+      next.supersedes = record.supersedes ?? previous.evidenceRef;
+    }
+
+    const newlyInvalidated =
+      next.invalidatedAt !== undefined &&
+      next.invalidatedAt !== null &&
+      (previous?.invalidatedAt ?? null) === null;
+    if (newlyInvalidated) {
+      next.invalidatedAt = stampedAt;
+      next.invalidatedBy = operatorId;
+      events.push(
+        evidenceEvent(
+          "compliance.evidence-invalidated",
+          "warning",
+          `Evidence for "${next.key}" was withdrawn.`,
+          next,
+          incoming.id,
+          { invalidatedBy: operatorId, invalidatedAt: stampedAt },
+        ),
+      );
+    } else if (!previous) {
+      events.push(
+        evidenceEvent(
+          "compliance.evidence-recorded",
+          "info",
+          `Evidence for "${next.key}" was recorded.`,
+          next,
+          incoming.id,
+          { verifiedBy: operatorId, recordedAt: next.recordedAt ?? stampedAt },
+        ),
+      );
+    } else if (!unchanged) {
+      events.push(
+        evidenceEvent(
+          "compliance.evidence-replaced",
+          "info",
+          `Evidence for "${next.key}" was replaced.`,
+          next,
+          incoming.id,
+          {
+            verifiedBy: operatorId,
+            recordedAt: next.recordedAt ?? stampedAt,
+            supersedes: next.supersedes ?? null,
+          },
+        ),
+      );
+    }
+
+    return next;
+  });
+
+  // Anything the stored account held that is simply gone from the submission.
+  existing.forEach((record) => {
+    if (!stamped.some((r) => sameSubject(r, record))) {
+      events.push(
+        evidenceEvent(
+          "compliance.evidence-invalidated",
+          "warning",
+          `Evidence for "${record.key}" was removed from the account record.`,
+          record,
+          incoming.id,
+          { removedBy: operatorId, removedAt: stampedAt },
+        ),
+      );
+    }
+  });
+
+  const eligibility = incoming.automationEligibility
+    ? { ...incoming.automationEligibility, verifiedRestrictions: stamped }
+    : undefined;
+
+  return { ok: true, eligibility, events };
+}
+
 /**
  * Applies one operator command.
  *
@@ -179,17 +414,40 @@ function closeOut(p: SimulatedPosition, closedAt: string): ClosedTrade {
  * never left the browser. What is here is everything that changes what the bot
  * would do if nobody were watching.
  */
-export function applyCommand(data: DeskData, command: DeskCommand): CommandResult {
+export function applyCommand(
+  data: DeskData,
+  command: DeskCommand,
+  ctx: CommandContext,
+): CommandResult {
   switch (command.type) {
     case "upsertAccount": {
       const { account } = command;
-      const exists = data.accounts.some((a) => a.id === account.id);
-      return none({
-        ...data,
-        accounts: exists
-          ? data.accounts.map((a) => (a.id === account.id ? account : a))
-          : [...data.accounts, account],
-      });
+      const prior = data.accounts.find((a) => a.id === account.id);
+
+      // Evidence is attributed by the server or not stored at all.
+      const attributed = attributeEvidence(account, prior, ctx);
+      if (!attributed.ok) {
+        // The whole command is refused. Applying the rest of it would store an
+        // account whose evidence the operator believes they just changed.
+        return { data, events: attributed.events };
+      }
+
+      const stored: BrokerAccount = { ...account };
+      if (attributed.eligibility === undefined) {
+        delete stored.automationEligibility;
+      } else {
+        stored.automationEligibility = attributed.eligibility;
+      }
+
+      return {
+        data: {
+          ...data,
+          accounts: prior
+            ? data.accounts.map((a) => (a.id === stored.id ? stored : a))
+            : [...data.accounts, stored],
+        },
+        events: attributed.events,
+      };
     }
 
     case "removeAccount": {

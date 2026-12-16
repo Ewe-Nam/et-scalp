@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { advance, applyCommand, seedDeskData } from "./reduce";
+import { advance, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
+import type { CommandContext, CommandResult, DeskCommand } from "./types";
+/**
+ * Master 04C.3 gave `applyCommand` a third argument: the operator context the
+ * server supplies. These suites predate it and test commands that carry no
+ * restriction evidence, so they run under a fixed authenticated operator and
+ * behave exactly as before.
+ */
+const TEST_CTX: CommandContext = { operatorId: "user-test-operator", now: Date.now() };
+const applyCommand = (data: DeskData, command: DeskCommand): CommandResult =>
+  applyCommandWith(data, command, { ...TEST_CTX, now: Date.now() });
+
 import type { DeskData } from "./types";
 import type {
   BrokerAccount,

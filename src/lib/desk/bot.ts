@@ -21,7 +21,7 @@ import {
 } from "./ledger";
 import { deskBoundary } from "./boundary";
 import { mutateDesk, type DeskStore, type Gate } from "./critical";
-import type { DeskCommand, DeskData, DeskSnapshot } from "./types";
+import type { CommandContext, DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
  * The desk, running on a server.
@@ -423,8 +423,29 @@ export class DeskBot extends DurableObject<Env> {
     if (request.method === "POST") {
       const body = (await request.json().catch(() => null)) as {
         commands?: DeskCommand[];
+        operatorId?: string;
       } | null;
       const commands = body?.commands ?? [];
+
+      // Who is asking, as the server knows it.
+      //
+      // A Durable Object is not addressable from outside the Worker, so this
+      // body was written by one of our own routes. Only `/api/desk` sets
+      // `operatorId`, and it sets it from `session.user.id` — never from the
+      // request it received. The engine's authenticated poll reaches this
+      // same handler to record a check-in and sets nothing, which leaves it
+      // null and unable to record evidence. That is deliberate: an engine
+      // may say it saw the desk, never that an operator verified anything.
+      //
+      // The desk id is NOT used here. It equals the operator's user id, but
+      // the engine path supplies one too, so reading identity from it would
+      // let a poll wear the operator's name.
+      const ctx: CommandContext = {
+        operatorId: typeof body?.operatorId === "string" && body.operatorId !== ""
+          ? body.operatorId
+          : null,
+        now: Date.now(),
+      };
 
       // Including `recordEngineSeen`, the authenticated poll's check-in. It
       // is read, applied and persisted without the desk being touched in
@@ -435,7 +456,7 @@ export class DeskBot extends DurableObject<Env> {
         let data = loaded;
         const events: JournalEvent[] = [];
         for (const command of commands) {
-          const result = applyCommand(data, command);
+          const result = applyCommand(data, command, ctx);
           data = result.data;
           events.push(...result.events);
         }

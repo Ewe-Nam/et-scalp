@@ -38,6 +38,10 @@ const EVENT_LABEL: Record<JournalEventType, string> = {
   "compliance.rule-breach": "Compliance rule breach",
   "compliance.profile-updated": "Compliance profile updated",
   "compliance.manual-intervention": "Manual intervention required",
+  "compliance.evidence-recorded": "Restriction evidence recorded",
+  "compliance.evidence-replaced": "Restriction evidence replaced",
+  "compliance.evidence-invalidated": "Restriction evidence withdrawn",
+  "compliance.evidence-rejected": "Restriction evidence refused",
   "engine.binding-changed": "Engine binding changed",
   "engine.degraded": "Engine entries unavailable",
   "engine.proposal-rejected": "Engine proposal refused",
@@ -49,6 +53,10 @@ const COMPLIANCE_TYPES: JournalEventType[] = [
   "compliance.rule-breach",
   "compliance.profile-updated",
   "compliance.manual-intervention",
+  "compliance.evidence-recorded",
+  "compliance.evidence-replaced",
+  "compliance.evidence-invalidated",
+  "compliance.evidence-rejected",
 ];
 
 const SEVERITY_TONE: Record<Severity, "long" | "warn" | "short" | "info"> = {

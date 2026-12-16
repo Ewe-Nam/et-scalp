@@ -238,7 +238,15 @@ export const useDesk = create<DeskState>()(
           let data = deskDataOf(s);
           const events: JournalEvent[] = [];
           for (const command of commands) {
-            const result = applyCommand(data, command);
+            // No operator. The browser cannot establish who is signed in
+            // in a way the desk should trust, so the optimistic replay runs
+            // unattributed: it previews ordinary commands and declines to
+            // preview an evidence write, which only the server can attribute.
+            // The snapshot that comes back carries the stamped record.
+            const result = applyCommand(data, command, {
+              operatorId: null,
+              now: Date.now(),
+            });
             if (result.data !== data || result.events.length > 0) effective.push(command);
             data = result.data;
             events.push(...result.events);

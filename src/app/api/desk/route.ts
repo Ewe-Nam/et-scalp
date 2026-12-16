@@ -32,15 +32,19 @@ function unauthenticated(): Response {
  * same desk from any browser, and so one operator can never be handed
  * another's positions.
  */
-async function deskFor(request: Request, init?: RequestInit): Promise<Response | null> {
+async function deskFor(
+  request: Request,
+  init?: RequestInit | ((userId: string) => RequestInit),
+): Promise<Response | null> {
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session) return null;
 
   const userId = session.user.id;
   const stub = env.DESK.get(env.DESK.idFromName(userId));
   const url = `https://desk.internal/?desk=${encodeURIComponent(userId)}`;
+  const resolved = typeof init === "function" ? init(userId) : init;
 
-  const response = await stub.fetch(url, init);
+  const response = await stub.fetch(url, resolved);
   // The Durable Object's own cache-control would be absent; a trading snapshot
   // must never be served from any cache, so it is stated here.
   const out = new Response(response.body, response);
@@ -56,10 +60,16 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as { commands?: DeskCommand[] } | null;
   const commands = Array.isArray(body?.commands) ? body.commands : [];
 
-  const response = await deskFor(request, {
+  const response = await deskFor(request, (userId) => ({
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ commands }),
-  });
+    // `operatorId` is the server's own answer to "who is this", taken from
+    // the session and never from the request body. The client cannot set it:
+    // only `commands` is read from what arrived, and this object is built
+    // fresh rather than spread from it. The Durable Object uses it to stamp
+    // restriction evidence, so a verifier is recorded because the server saw
+    // who it was, not because the browser said so.
+    body: JSON.stringify({ commands, operatorId: userId }),
+  }));
   return response ?? unauthenticated();
 }

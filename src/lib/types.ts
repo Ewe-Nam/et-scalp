@@ -752,6 +752,19 @@ export type JournalEventType =
   | "compliance.rule-breach"
   | "compliance.profile-updated"
   | "compliance.manual-intervention"
+  /**
+   * Restriction-evidence lifecycle.
+   *
+   * Written to the journal, which lives in D1 and is only ever inserted into,
+   * so the history of a piece of evidence survives the account record being
+   * rewritten underneath it. `DeskData` holds the current evidence; these
+   * events hold what happened to it.
+   */
+  | "compliance.evidence-recorded"
+  | "compliance.evidence-replaced"
+  | "compliance.evidence-invalidated"
+  /** Submitted evidence the server would not attribute, and refused. */
+  | "compliance.evidence-rejected"
   /** The operator bound this desk to an engine, or released it. */
   | "engine.binding-changed"
   /** A bound desk could not open entries, and why. One per episode. */
