@@ -2,6 +2,7 @@
 
 **Branch:** `feature/python-engine-foundation`
 **Protected baseline:** `main` at `9c10f72` — unchanged.
+**Commit:** `819a11b` — *fix(compliance): let the server, not the client, name the verifier*
 **Scope:** a narrow security correction. Phase A2 was not begun. Eligibility was not wired into the trading loop.
 
 | Requirement | Status |
