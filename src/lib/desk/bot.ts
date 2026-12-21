@@ -196,12 +196,19 @@ export class DeskBot extends DurableObject<Env> {
     // then loads -- rather than being buried under a copy read before it.
     const quotes = await loadQuotes();
 
+    // Who this desk belongs to, read from storage rather than a request:
+    // an alarm has none. Written once from the authenticated session that
+    // created the desk, so it is the server's own answer and not a claim.
+    // Null here refuses eligibility-dependent entries, which is the correct
+    // answer for a desk whose owner was never recorded.
+    const owner = await this.owner();
+
     const stepped = await mutateDesk(this.gate, this.store, (data) => {
       const now = Date.now();
       const priced = quotes.ok
         ? applyQuoteSnapshot(data, quotes.snapshot, now)
         : markFeedFailure(data, quotes.kind, now);
-      return advance(priced, now);
+      return advance(priced, now, Math.random, owner);
     });
 
     // State first, journal after: the same ordering, and the same reason, as

@@ -407,6 +407,21 @@ export type DeskRejection =
   | "invalid-take-profit"
   | "risk-blocked"
   | "limit-halt"
+  /* ------------------------------------------- added by Master 04D (A2) */
+  /**
+   * The account may not be automated: the provider's terms, its eligibility
+   * record, or its restriction evidence refused it.
+   *
+   * Distinct from `risk-blocked` because it is not a limit the operator can
+   * raise. It is a permission the operator has to go and obtain. The `control`
+   * field carries the specific refusal.
+   */
+  | "automation-not-permitted"
+  /**
+   * The effective risk configuration could not be resolved safely, so there is
+   * no trustworthy set of limits to admit against.
+   */
+  | "unsafe-risk-config"
   | "bot-not-running";
 
 /**

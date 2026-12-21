@@ -1,6 +1,7 @@
 import { computeMetrics } from "../metrics";
 import { symbolMeta } from "../mock/symbols";
-import { resolveRules } from "../risk/resolve";
+import { isSafe, resolveRules } from "../risk/resolve";
+import { automationPermitted, type AutomationRefusal } from "../compliance/eligibility";
 import type {
   BrokerAccount,
   ClosedTrade,
@@ -8,6 +9,7 @@ import type {
   RiskOverrideMap,
   RiskRuleSet,
   SimulatedPosition,
+  ProviderPolicy,
   StrategyProfile,
   TakeProfitTarget,
 } from "../types";
@@ -92,6 +94,22 @@ export function targetsFor(
   ];
 }
 
+/**
+ * A stable sentence naming which scopes were refused, for the operator.
+ *
+ * Deliberately names the scopes rather than the fields. An operator hunting a
+ * refusal needs to know which override to open, and the scope key is the
+ * thing they can act on.
+ */
+function riskRefusal(rejections: ReadonlyArray<{ scope: string }> | undefined): string {
+  const scopes = [...new Set((rejections ?? []).map((r) => r.scope))];
+  if (scopes.length === 0) return "The effective risk configuration could not be resolved safely.";
+  return (
+    "The effective risk configuration could not be resolved safely. " +
+    `Check the risk overrides on: ${scopes.join(", ")}.`
+  );
+}
+
 export interface AdmissionContext {
   accounts: BrokerAccount[];
   strategies: StrategyProfile[];
@@ -104,6 +122,24 @@ export interface AdmissionContext {
   activeStrategyId: string;
   selectedAccountId: string;
   now: number;
+  /**
+   * The provider policy registry this decision is made against.
+   *
+   * Required, and deliberately not defaulted. An empty registry refuses every
+   * account that declares a provider, which is the correct answer when the
+   * desk does not know a provider's terms — not a reason to wave it through.
+   */
+  providers: ProviderPolicy[];
+  /**
+   * The authenticated operator this desk belongs to, or null.
+   *
+   * Established server-side from the Durable Object's stored desk id, which
+   * is written once from the authenticated session and never from a request
+   * body, an engine, or a proposal field. Null refuses every
+   * eligibility-dependent entry: evidence that cannot be attributed to the
+   * operator reading it is not evidence.
+   */
+  operatorId: string | null;
 }
 
 /** Why the day stopped, rather than this step. */
@@ -128,12 +164,34 @@ export type AdmissionBlock =
   | "cooldown"
   | "symbol-not-priced"
   | "spread-too-wide"
-  | "exposure-cap";
+  | "exposure-cap"
+  /* ------------------------------------------- added by Master 04D (A2) */
+  /**
+   * The provider's terms, the account's eligibility record, or its restriction
+   * evidence does not permit automation. The specific `AutomationRefusal` is
+   * carried alongside rather than collapsed into this one word.
+   */
+  | "automation-not-permitted"
+  /**
+   * The effective risk configuration could not be resolved safely.
+   *
+   * The resolver returns a complete rule set even when it rejects a patch, so
+   * the looser number is always available to anyone who does not look at
+   * `rejections`. Not looking was the defect.
+   */
+  | "unsafe-risk-config";
 
 export type AccountGate =
   | { kind: "ok"; account: BrokerAccount; strategy: StrategyProfile; rules: RiskRuleSet; metrics: ReturnType<typeof computeMetrics> }
   | { kind: "halt"; accountId: string; reason: HaltReason; message: string }
-  | { kind: "blocked"; reason: AdmissionBlock };
+  | {
+      kind: "blocked";
+      reason: AdmissionBlock;
+      /** The precise eligibility refusal, when that is what refused it. */
+      refusal?: AutomationRefusal;
+      /** Operator-facing explanation, for the paths that report one. */
+      detail?: string;
+    };
 
 /**
  * Everything decided before a symbol is known.
@@ -166,16 +224,86 @@ export function accountGate(
   if (!account) return { kind: "blocked", reason: "no-eligible-account" };
   if (account.status !== "Connected") return { kind: "blocked", reason: "account-not-connected" };
 
+  /**
+   * May this account be automated at all? (Master 04D, Phase A2.)
+   *
+   * Everything above this line is about whether the desk *wants* to trade
+   * this account. This is about whether it *may*: the provider's terms, the
+   * eligibility record, and account-bound evidence for every restriction the
+   * provider's policy leaves standing.
+   *
+   * Placed after selection rather than inside `eligible()` on purpose. Folding
+   * it into the predicate would make an ineligible account invisible, and the
+   * generator would quietly move on to the next one — which is precisely the
+   * cross-account fallback that must not happen. Here, an ineligible account
+   * refuses the step and says why, for both callers.
+   *
+   * Nothing below this line can open a position without passing it, and the
+   * refusal is final: there is no account this falls back to.
+   */
+  /**
+   * No operator, no automation — checked here rather than left to the
+   * evidence reader.
+   *
+   * `automationPermitted` needs the operator in order to attribute evidence,
+   * so it reports a missing one only while there is evidence to attribute.
+   * An account on a provider that happens to state no restrictions has none,
+   * and would otherwise be admitted by a desk that cannot say whose it is.
+   * Eligibility is a claim about an operator either way, so the claim is
+   * refused before the record is read.
+   */
+  if (ctx.operatorId === null) {
+    return {
+      kind: "blocked",
+      reason: "automation-not-permitted",
+      refusal: "account-unidentified",
+      detail:
+        "The desk could not establish which authenticated operator it belongs to, " +
+        "so it will not open an automated entry against this account's eligibility.",
+    };
+  }
+
+  const permission = automationPermitted(account, ctx.providers, now, {
+    operatorId: ctx.operatorId,
+  });
+  if (!permission.permitted) {
+    return {
+      kind: "blocked",
+      reason: "automation-not-permitted",
+      refusal: permission.reason,
+      detail: permission.detail,
+    };
+  }
+
   const mine = positions.filter((p) => p.accountId === account.id);
   const theirs = closedTrades.filter((t) => t.accountId === account.id);
 
   // Account-scoped rules: everything decided before a symbol is known.
-  const { rules } = resolveRules(defaults, overrides, {
+  const effective = resolveRules(defaults, overrides, {
     accountId: account.id,
     strategyId: strategy.id,
     accounts,
     strategies,
   });
+  const { rules } = effective;
+
+  /**
+   * A rejected override is not a smaller number. It is an unanswered question.
+   *
+   * `resolveRules` always returns a complete rule set, because the Effective
+   * rules panel has to render something. When it rejects a malformed patch
+   * the field falls through to the scope underneath, which is usually looser
+   * than what the operator wrote. Reading `rules` and ignoring `rejections`
+   * therefore turns a configuration error into a silent authorisation to
+   * trade on limits nobody chose.
+   */
+  if (!isSafe(effective)) {
+    return {
+      kind: "blocked",
+      reason: "unsafe-risk-config",
+      detail: riskRefusal(effective.rejections),
+    };
+  }
 
   const metrics = computeMetrics(account, mine, theirs, rules, now);
 
@@ -253,7 +381,14 @@ export type SymbolGate =
       spread: number;
       lots: number;
     }
-  | { kind: "blocked"; reason: AdmissionBlock };
+  | {
+      kind: "blocked";
+      reason: AdmissionBlock;
+      /** The precise eligibility refusal, when that is what refused it. */
+      refusal?: AutomationRefusal;
+      /** Operator-facing explanation, for the paths that report one. */
+      detail?: string;
+    };
 
 /**
  * Everything that needs a symbol: the per-symbol rule tier, the spread cap and
@@ -273,13 +408,25 @@ export function symbolGate(ctx: AdmissionContext, gate: Extract<AccountGate, { k
   const meta = symbolMeta(symbol);
   const spread = ctx.spreads[symbol] ?? meta.typicalSpreadPoints;
 
-  const { rules: symbolRules } = resolveRules(ctx.defaults, ctx.overrides, {
+  const symbolEffective = resolveRules(ctx.defaults, ctx.overrides, {
     accountId: gate.account.id,
     symbol,
     strategyId: gate.strategy.id,
     accounts: ctx.accounts,
     strategies: ctx.strategies,
   });
+  const { rules: symbolRules } = symbolEffective;
+
+  // The symbol tier is resolved separately and can carry its own malformed
+  // patch, so it needs its own safety check. A per-symbol override that was
+  // rejected must not be read as "use the account's looser value instead".
+  if (!isSafe(symbolEffective)) {
+    return {
+      kind: "blocked",
+      reason: "unsafe-risk-config",
+      detail: riskRefusal(symbolEffective.rejections),
+    };
+  }
 
   const spreadCap = Math.min(
     gate.strategy.spreadLimitPoints > 0 ? gate.strategy.spreadLimitPoints : Infinity,

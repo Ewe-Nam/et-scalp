@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { decideProposal, seedDeskData } from "./reduce";
+import {
+  eligibilityFor,
+  permissiveProvider,
+  TEST_OPERATOR,
+} from "../sim/admission-fixtures";
 import { accountGate } from "../sim/admit";
+import type { ProviderPolicy } from "../types";
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import type { DeskData } from "./types";
 import type {
@@ -33,10 +39,27 @@ const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
 
 const RULES: RiskRuleSet = { ...seedDeskData().defaults };
 
-const account = (over: Partial<BrokerAccount> = {}): BrokerAccount => ({
+const PROVIDER = permissiveProvider();
+const PROVIDERS = [PROVIDER];
+
+/**
+ * An account that is eligible by default.
+ *
+ * Master 04D made admission check the provider's terms and the account's
+ * evidence. This factory applies the overrides first and builds the evidence
+ * afterwards, so an account asked for under a different id gets evidence
+ * bound to *that* id — evidence does not transfer between accounts, and a
+ * factory that bound it to the base id would quietly refuse every ACC2.
+ */
+const account = (over: Partial<BrokerAccount> = {}): BrokerAccount => {
+  const base = baseAccount(over);
+  return { ...base, automationEligibility: eligibilityFor(base, PROVIDER) };
+};
+
+const baseAccount = (over: Partial<BrokerAccount> = {}): BrokerAccount => ({
   id: "acc-1",
   kind: "broker",
-  providerId: null,
+  providerId: PROVIDER.id,
   broker: "Test Broker",
   platform: "MT5",
   label: "Account One",
@@ -86,6 +109,8 @@ interface GateOver {
   overrides?: RiskOverrideMap;
   selectedAccountId?: string;
   activeStrategyId?: string;
+  providers?: ProviderPolicy[];
+  operatorId?: string | null;
 }
 
 /** The gate as the proposal path calls it: no fallback. */
@@ -97,6 +122,8 @@ function gate(over: GateOver = {}, allowAnyEligibleAccount = false) {
       positions: [],
       closedTrades: [],
       defaults: RULES,
+      providers: over.providers ?? PROVIDERS,
+      operatorId: over.operatorId === undefined ? TEST_OPERATOR : over.operatorId,
       overrides: over.overrides ?? {},
       prices: { XAUUSD: 3750 },
       spreads: { XAUUSD: 20 },
@@ -221,6 +248,7 @@ function desk(over: Partial<DeskData> = {}): DeskData {
   const base = seedDeskData();
   return {
     ...base,
+    providers: PROVIDERS,
     accounts: [ACC1, ACC2],
     strategies: [strategy()],
     defaults: RULES,

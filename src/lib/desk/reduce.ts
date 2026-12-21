@@ -994,6 +994,20 @@ export function advance(
   data: DeskData,
   now: number,
   random: () => number = Math.random,
+  /**
+   * The operator this desk belongs to, or null. (Master 04D, Phase A2.)
+   *
+   * A tick has no request behind it — it is an alarm — so there is no session
+   * to read. The Durable Object passes its own stored desk id, which was
+   * written once from the authenticated session that created the desk and is
+   * never taken from a request body, an engine or a proposal.
+   *
+   * Defaulted to null, and that default is a refusal rather than a
+   * convenience: a caller that does not know who owns the desk cannot open
+   * positions against evidence it cannot attribute. The one production caller
+   * supplies it.
+   */
+  operatorId: string | null = null,
 ): CommandResult {
   /* --- 1. prices ------------------------------------------------- */
   let simPrices = data.simPrices;
@@ -1088,6 +1102,8 @@ export function advance(
       activeStrategyId: data.activeStrategyId,
       selectedAccountId: data.selectedAccountId,
       now,
+      providers: data.providers,
+      operatorId,
       // Threaded through rather than left to default, so a test can decide
       // whether an entry appears and pin which gate refused it.
       random,

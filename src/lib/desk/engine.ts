@@ -152,6 +152,13 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "invalid-take-profit": "A take-profit is on the wrong side of the entry the desk resolved.",
   "risk-blocked": "An existing risk limit refused the entry.",
   "limit-halt": "A circuit breaker has halted new entries on this account.",
+  "automation-not-permitted":
+    "This account is not permitted to be automated. The provider's terms, the account's " +
+    "eligibility record, or its restriction evidence refused it. This is a permission to " +
+    "obtain, not a limit to raise.",
+  "unsafe-risk-config":
+    "The effective risk configuration could not be resolved safely, so the desk has no " +
+    "trustworthy limits to open against.",
   "bot-not-running": "The bot is not running, so the desk is not opening entries.",
 };
 
@@ -355,6 +362,18 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
     activeStrategyId: data.activeStrategyId,
     selectedAccountId: data.selectedAccountId,
     now,
+    providers: data.providers,
+    /**
+     * The desk's own owner, not anything the proposal said.
+     *
+     * `deskId` arrives from the Durable Object, which read it from its own
+     * storage — written once from the authenticated session that created the
+     * desk. The proposal's `deskId` field was already checked against this
+     * one above and is not used here; an engine that renamed itself the
+     * operator would still be refused, because this value never came from
+     * the engine at all.
+     */
+    operatorId: deskId,
   };
 
   // No fallback account. A proposal must land on the account the operator
@@ -365,6 +384,13 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
     if (gate.reason === "no-strategy") return no("no-strategy");
     if (gate.reason === "no-eligible-account") return no("no-eligible-account");
     if (gate.reason === "account-not-connected") return no("account-not-connected");
+    // Named rather than folded into `risk-blocked`: these are not limits an
+    // operator can raise, and saying "risk" would send them to the wrong
+    // screen entirely.
+    if (gate.reason === "automation-not-permitted") {
+      return no("automation-not-permitted", gate.refusal ?? gate.reason);
+    }
+    if (gate.reason === "unsafe-risk-config") return no("unsafe-risk-config", gate.reason);
     return no("risk-blocked", gate.reason);
   }
 
@@ -375,7 +401,9 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
 
   const sym = symbolGate(ctx, gate, proposal.symbol);
   if (sym.kind === "blocked") {
-    return no(sym.reason === "symbol-not-priced" ? "no-quote" : "risk-blocked", sym.reason);
+    if (sym.reason === "symbol-not-priced") return no("no-quote", sym.reason);
+    if (sym.reason === "unsafe-risk-config") return no("unsafe-risk-config", sym.reason);
+    return no("risk-blocked", sym.reason);
   }
 
   const long = proposal.direction === "long";

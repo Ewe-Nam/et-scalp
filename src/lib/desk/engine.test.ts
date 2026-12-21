@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { advance, applyCommand as applyCommandWith, decideProposal, seedDeskData } from "./reduce";
+import {
+  advance as advanceWith,
+  applyCommand as applyCommandWith,
+  decideProposal,
+  seedDeskData,
+} from "./reduce";
+import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -10,6 +16,13 @@ import type { CommandContext, CommandResult, DeskCommand } from "./types";
 const TEST_CTX: CommandContext = { operatorId: "user-test-operator", now: Date.now() };
 const applyCommand = (data: DeskData, command: DeskCommand): CommandResult =>
   applyCommandWith(data, command, { ...TEST_CTX, now: Date.now() });
+
+/**
+ * Master 04D gave `advance` the operator who owns the desk. These suites run
+ * as that operator, which is what lets their eligible account open anything.
+ */
+const advance = (data: DeskData, now: number, random?: () => number): CommandResult =>
+  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR);
 
 import { connectivity, degradedReason, engineFresh, engineState } from "./engine";
 import { deskExists } from "../engine/desks";
@@ -68,7 +81,7 @@ const RULES: RiskRuleSet = {
   maxConcurrentExposurePct: 0,
 };
 
-const ACCOUNT: BrokerAccount = {
+const BASE_ACCOUNT: BrokerAccount = {
   id: "acc-1",
   kind: "broker",
   providerId: null,
@@ -89,6 +102,12 @@ const ACCOUNT: BrokerAccount = {
   automationEnabled: true,
   lastUpdate: new Date(NOW).toISOString(),
 };
+
+// Declared on a fixture provider and carrying genuine, account-bound
+// eligibility, so the suites below test what they were written to test
+// rather than all failing at the Master 04D eligibility gate.
+const { account: ELIGIBLE, providers: PROVIDERS } = eligibleAccount(BASE_ACCOUNT);
+const ACCOUNT = ELIGIBLE;
 
 const STRATEGY: StrategyProfile = {
   id: "str-1",
@@ -136,6 +155,7 @@ const POSITION: SimulatedPosition = {
 function desk(over: Partial<DeskData> = {}): DeskData {
   return {
     ...seedDeskData(),
+    providers: PROVIDERS,
     accounts: [ACCOUNT],
     strategies: [STRATEGY],
     defaults: RULES,

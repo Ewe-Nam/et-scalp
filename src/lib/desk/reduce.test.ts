@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { advance, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
+import { advance as advanceWith, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
+import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -10,6 +11,10 @@ import type { CommandContext, CommandResult, DeskCommand } from "./types";
 const TEST_CTX: CommandContext = { operatorId: "user-test-operator", now: Date.now() };
 const applyCommand = (data: DeskData, command: DeskCommand): CommandResult =>
   applyCommandWith(data, command, { ...TEST_CTX, now: Date.now() });
+
+/** Master 04D: the tick now runs as the operator who owns the desk. */
+const advance = (data: DeskData, now: number, random?: () => number): CommandResult =>
+  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR);
 
 import type { DeskData } from "./types";
 import type {
@@ -62,7 +67,7 @@ const RULES: RiskRuleSet = {
   maxConcurrentExposurePct: 0,
 };
 
-const ACCOUNT: BrokerAccount = {
+const BASE_ACCOUNT: BrokerAccount = {
   id: "acc-1",
   kind: "broker",
   providerId: null,
@@ -83,6 +88,10 @@ const ACCOUNT: BrokerAccount = {
   automationEnabled: true,
   lastUpdate: new Date(NOW).toISOString(),
 };
+
+// Genuine, account-bound eligibility, so these suites fail on the thing they
+// are testing rather than on the Master 04D gate.
+const { account: ACCOUNT, providers: PROVIDERS } = eligibleAccount(BASE_ACCOUNT);
 
 const STRATEGY: StrategyProfile = {
   id: "str-1",
@@ -131,6 +140,7 @@ const POSITION: SimulatedPosition = {
 function desk(over: Partial<DeskData> = {}): DeskData {
   return {
     ...seedDeskData(),
+    providers: PROVIDERS,
     accounts: [ACCOUNT],
     strategies: [STRATEGY],
     defaults: RULES,

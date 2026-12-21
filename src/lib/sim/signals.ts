@@ -6,6 +6,7 @@ import type {
   RiskOverrideMap,
   RiskRuleSet,
   SimulatedPosition,
+  ProviderPolicy,
   StrategyProfile,
 } from "../types";
 import type { PriceMap, SimEvent } from "./engine";
@@ -43,6 +44,17 @@ export interface SignalInput {
   /** The account the operator is looking at, preferred where the strategy allows it. */
   selectedAccountId: string;
   now: number;
+  /** The provider policy registry this desk enforces. */
+  providers: ProviderPolicy[];
+  /**
+   * The authenticated operator who owns this desk, or null.
+   *
+   * Null refuses every entry that depends on eligibility evidence. The
+   * generator is an autonomous loop with no request behind it, so this comes
+   * from the Durable Object's stored desk id rather than from a session on
+   * the stack.
+   */
+  operatorId: string | null;
   /** Injected so the decision is reproducible under test. */
   random?: () => number;
 }
@@ -118,6 +130,8 @@ export function generateSignals(input: SignalInput): SignalResult {
     activeStrategyId,
     selectedAccountId,
     now,
+    providers,
+    operatorId,
     random = Math.random,
   } = input;
 
@@ -139,6 +153,8 @@ export function generateSignals(input: SignalInput): SignalResult {
     activeStrategyId,
     selectedAccountId,
     now,
+    providers,
+    operatorId,
   };
 
   const gate = accountGate(ctx, { allowAnyEligibleAccount: true });

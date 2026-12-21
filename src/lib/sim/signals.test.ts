@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { describeEntryBlock, generateSignals } from "./signals";
+import { eligibleAccount, TEST_OPERATOR } from "./admission-fixtures";
 import type {
+  ProviderPolicy,
   BrokerAccount,
   ClosedTrade,
   RiskOverrideMap,
@@ -78,6 +80,18 @@ const ACCOUNT: BrokerAccount = {
   lastUpdate: new Date(NOW).toISOString(),
 };
 
+/**
+ * The same account, declared on a provider and carrying genuine eligibility.
+ *
+ * Master 04D made admission refuse an account with no eligibility record, so
+ * suites that are testing a cooldown or a spread cap need an account that
+ * passes the new gate — otherwise every one of them would fail on eligibility
+ * and prove nothing about the gate it was written for. The tests that
+ * exercise the eligibility gate itself live in `admission-eligibility.test.ts`
+ * and build their own fixtures.
+ */
+const { account: ELIGIBLE, providers: PROVIDERS } = eligibleAccount(ACCOUNT);
+
 const STRATEGY: StrategyProfile = {
   id: "str-1",
   name: "Test Strategy",
@@ -109,11 +123,13 @@ interface Over {
   spreads?: Record<string, number>;
   random?: () => number;
   now?: number;
+  providers?: ProviderPolicy[];
+  operatorId?: string | null;
 }
 
 function signal(over: Over = {}) {
   return generateSignals({
-    accounts: over.accounts ?? [ACCOUNT],
+    accounts: over.accounts ?? [ELIGIBLE],
     strategies: over.strategies ?? [STRATEGY],
     positions: over.positions ?? [],
     closedTrades: over.closedTrades ?? [],
@@ -124,6 +140,8 @@ function signal(over: Over = {}) {
     activeStrategyId: STRATEGY.id,
     selectedAccountId: ACCOUNT.id,
     now: over.now ?? NOW,
+    providers: over.providers ?? PROVIDERS,
+    operatorId: over.operatorId === undefined ? TEST_OPERATOR : over.operatorId,
     random: over.random ?? ALWAYS,
   });
 }
@@ -374,18 +392,21 @@ describe("choosing the account", () => {
   });
 
   it("prefers the account on screen where the strategy allows it", () => {
-    const other: BrokerAccount = { ...ACCOUNT, id: "acc-2", label: "Other" };
+    // Built through the fixture rather than spread from ELIGIBLE: evidence is
+    // bound to the account it was written about, so a copy with a new id
+    // carries evidence naming the old one and is refused — correctly.
+    const { account: other } = eligibleAccount({ ...ACCOUNT, id: "acc-2", label: "Other" });
     const strategies = [{ ...STRATEGY, accountIds: ["acc-2", "acc-1"] }];
     // acc-2 is first in the strategy, but acc-1 is the selected one.
-    const r = signal({ accounts: [other, ACCOUNT], strategies });
+    const r = signal({ accounts: [other, ELIGIBLE], strategies });
 
     expect(r.opened[0].accountId).toBe("acc-1");
   });
 
   it("falls back to the strategy's first eligible account when the selection is not one", () => {
-    const other: BrokerAccount = { ...ACCOUNT, id: "acc-2", label: "Other" };
+    const { account: other } = eligibleAccount({ ...ACCOUNT, id: "acc-2", label: "Other" });
     const strategies = [{ ...STRATEGY, accountIds: ["acc-2"] }];
-    const r = signal({ accounts: [other, ACCOUNT], strategies });
+    const r = signal({ accounts: [other, ELIGIBLE], strategies });
 
     expect(r.opened[0].accountId).toBe("acc-2");
   });
