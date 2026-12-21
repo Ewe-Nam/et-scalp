@@ -51,6 +51,12 @@ def create_app(config: EngineConfig, state: AgentState) -> FastAPI:
             "connected": state.connected,
             "successfulPolls": state.polls_ok,
             "lastError": state.last_error,
+            # Whether the desk itself heard from this agent, which is a
+            # different question from whether the poll succeeded. A desk id
+            # naming a desk the operator is not looking at polls perfectly
+            # and reports "recorded" — against the wrong desk — so this is a
+            # diagnostic, not a guarantee.
+            "deskCheckIn": state.desk_check_in,
             # Stated rather than implied, so the answer is in the response
             # itself and not only in a document.
             "proposalsSubmitted": 0,

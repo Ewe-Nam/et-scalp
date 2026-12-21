@@ -81,10 +81,26 @@ class PollOutcome:
     next_poll_seconds: float
     request_id: str
     ingestion_enabled: bool
+    #: The desk the Worker accepted this agent as serving, or None.
+    #:
+    #: Not an echo of what we sent. The Worker returns null when it did not
+    #: take the claim, so a configured desk id with None here means the claim
+    #: was dropped rather than honoured.
+    desk_id: str | None = None
+    #: What the Worker did with the desk check-in: "recorded", "unavailable",
+    #: or "not-requested" when no desk was named. Unknown values are passed
+    #: through rather than rejected, so a newer Worker does not break an
+    #: older agent.
+    desk_check_in: str = "not-requested"
 
     @property
     def has_work(self) -> bool:
         return self.work != "none"
+
+    @property
+    def desk_reachable(self) -> bool:
+        """True only when the desk actually recorded the check-in."""
+        return self.desk_check_in == "recorded"
 
 
 def parse_poll_response(payload: Any) -> PollOutcome:
@@ -112,12 +128,23 @@ def parse_poll_response(payload: Any) -> PollOutcome:
     if next_poll != next_poll or next_poll <= 0:
         raise ValueError("poll response has a nonsensical nextPollSeconds")
 
+    # Both are optional and neither is allowed to fail a poll. A desk check-in
+    # that did not happen is worth saying loudly, but it is not a reason to
+    # treat an otherwise good poll as unreadable.
+    raw_desk = payload.get("deskId")
+    desk_id = raw_desk if isinstance(raw_desk, str) and raw_desk else None
+
+    raw_check_in = payload.get("deskCheckIn")
+    desk_check_in = raw_check_in if isinstance(raw_check_in, str) and raw_check_in else "not-requested"
+
     return PollOutcome(
         work=work,
         server_time_ms=server_time,
         next_poll_seconds=float(next_poll),
         request_id=str(payload.get("requestId", "")),
         ingestion_enabled=bool(payload.get("ingestionEnabled", False)),
+        desk_id=desk_id,
+        desk_check_in=desk_check_in,
     )
 
 

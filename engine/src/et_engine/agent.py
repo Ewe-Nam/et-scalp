@@ -29,7 +29,7 @@ from .client import (
     WorkerClient,
 )
 from .config import EngineConfig
-from .protocol import DRIFT_WARN_MS, clock_drift_ms, now_ms
+from .protocol import DRIFT_WARN_MS, PollOutcome, clock_drift_ms, now_ms
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,8 @@ class AgentState:
     last_error: str | None = None
     polls_ok: int = 0
     started_at_ms: int = field(default_factory=now_ms)
+    #: What the Worker last said it did with the desk check-in.
+    desk_check_in: str = "not-requested"
 
     @property
     def connected(self) -> bool:
@@ -81,6 +83,9 @@ class Agent:
         self._client = client
         self._rand = rand
         self._stopping = asyncio.Event()
+        # The last desk status actually logged, so a steady state is not
+        # repeated every poll. None until the first poll reports one.
+        self._last_desk_report: str | None = None
         # Whether this run has already sent the test fixture. Per run, not
         # persisted: a restart may legitimately re-send it, and the desk's own
         # deduplication is what stops a second position, not this flag.
@@ -138,6 +143,57 @@ class Agent:
         else:
             logger.warning("TEST MODE: the proposal did not reach a decision: %r", outcome)
 
+    def _report_desk_check_in(self, outcome: PollOutcome) -> None:
+        """Say what became of the desk check-in, once per change.
+
+        Every poll carries this, so logging it each time would bury it under
+        one line every thirty seconds. Logging only transitions means a desk
+        that stops recording check-ins says so at the moment it stops.
+
+        This exists because the field was previously parsed away and never
+        looked at. A desk id naming the wrong desk produced a textbook-healthy
+        agent — polls succeeding, no errors — while the operator's desk showed
+        no engine at all, and nothing anywhere said why.
+        """
+        # Reported on a derived status, not on the raw field. The Worker
+        # answers "not-requested" both when no desk was named and when it
+        # refused the one that was — and the second of those is the failure
+        # this method exists to catch. Deduplicating on the raw string made
+        # it indistinguishable from the starting state and swallowed it.
+        if not self._config.desk_id:
+            status = "not-claimed"
+        elif outcome.desk_id is None:
+            status = "claim-rejected"
+        else:
+            status = outcome.desk_check_in
+
+        self.state.desk_check_in = status
+        if status == self._last_desk_report:
+            return
+        self._last_desk_report = status
+
+        # Nothing was claimed, which is a configuration, not an event.
+        if status == "not-claimed":
+            return
+
+        if outcome.desk_reachable:
+            logger.info("desk check-in recorded")
+        elif status == "claim-rejected":
+            # The Worker returns a null desk id when it did not take the
+            # claim. Polling still succeeds, which is what makes this worth
+            # shouting about.
+            logger.warning(
+                "the Worker did not accept this agent's desk claim, so the desk "
+                "will show no engine. Check that ET_DESK_ID names a desk this "
+                "engine has been granted."
+            )
+        else:
+            logger.warning(
+                "the desk did not record the check-in (%s); it will show the "
+                "engine as absent even though polling is succeeding",
+                outcome.desk_check_in,
+            )
+
     async def poll_once(self) -> float:
         """One exchange. Returns how long to wait before the next."""
         result = await self._client.poll(
@@ -152,6 +208,8 @@ class Agent:
             self.state.last_poll_ok_ms = now_ms()
             self.state.polls_ok += 1
             self.state.state = "working" if result.outcome.has_work else "idle"
+
+            self._report_desk_check_in(result.outcome)
 
             drift = clock_drift_ms(result.outcome)
             if abs(drift) > DRIFT_WARN_MS:
