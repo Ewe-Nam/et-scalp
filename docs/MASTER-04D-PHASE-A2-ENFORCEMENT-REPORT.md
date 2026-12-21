@@ -34,32 +34,43 @@ Working tree was clean before implementation began.
 
 ## 2. Files changed
 
+> **Corrected 2026-12-21 (Master 04D.1).** The line counts in the tables below
+> were originally written from memory and several were wrong — the new test
+> file was given as +488 when the actual diff is +647. Every figure here is now
+> taken from `git diff --numstat cf37ab2 e7d1543`.
+>
+> **Superseded in part.** §4 below describes the stored desk owner as the
+> trusted operator. That remains true, but at the time of this report *any*
+> first contact could establish that owner, including an engine poll or
+> proposal on a desk no operator had opened. Master 04D.1 corrected it; see
+> `docs/MASTER-04D.1-SESSION-BOUND-OWNER-REPORT.md`.
+
 ### Production code
 
 | File | Lines | What |
 |---|---|---|
-| `src/lib/sim/admit.ts` | +159 −6 | the enforcement itself: eligibility gate, operator guard, risk-safety checks, new block reasons |
+| `src/lib/sim/admit.ts` | +153 −6 | the enforcement itself: eligibility gate, operator guard, risk-safety checks, new block reasons |
 | `src/lib/sim/signals.ts` | +16 | `providers` and `operatorId` on `SignalInput`, threaded into the admission context |
-| `src/lib/desk/engine.ts` | +30 | proposal path supplies the registry and the trusted operator; two new refusal reasons mapped and labelled |
+| `src/lib/desk/engine.ts` | +29 −1 | proposal path supplies the registry and the trusted operator; two new refusal reasons mapped and labelled |
 | `src/lib/engine/types.ts` | +15 | `automation-not-permitted` and `unsafe-risk-config` added to `DeskRejection` |
 | `src/lib/desk/reduce.ts` | +16 | **context propagation only** — `advance()` carries an operator; passed to `generateSignals` |
-| `src/lib/desk/bot.ts` | +9 −1 | **context propagation only** — reads `this.owner()` and passes it to `advance()` |
+| `src/lib/desk/bot.ts` | +8 −1 | **context propagation only** — reads `this.owner()` and passes it to `advance()` |
 
 `reduce.ts` and `bot.ts` are the two files §8 permits to change for "strictly
 necessary justified context propagation". Neither contains a decision. The
-full diff of both is nine added lines of plumbing and a comment explaining
-where the identity comes from.
+full diff of both is twenty-four added lines, all of them plumbing and the comments
+explaining where the identity comes from.
 
 ### Tests
 
 | File | Lines | What |
 |---|---|---|
-| `src/lib/sim/admission-enforcement.test.ts` | +488 (new) | the 37 Phase A2 cases |
-| `src/lib/sim/admission-fixtures.ts` | +128 (new) | test-only fixtures (see §13) |
-| `src/lib/sim/signals.test.ts` | +31 −7 | fixture account made genuinely eligible |
-| `src/lib/desk/engine.test.ts` | +24 −3 | same, plus an `advance` wrapper supplying the operator |
-| `src/lib/desk/reduce.test.ts` | +14 −2 | same |
-| `src/lib/desk/routing.test.ts` | +32 −3 | account factory now builds eligible accounts |
+| `src/lib/sim/admission-enforcement.test.ts` | +647 (new) | the 37 Phase A2 cases |
+| `src/lib/sim/admission-fixtures.ts` | +133 (new) | test-only fixtures (see §13) |
+| `src/lib/sim/signals.test.ts` | +26 −5 | fixture account made genuinely eligible |
+| `src/lib/desk/engine.test.ts` | +22 −2 | same, plus an `advance` wrapper supplying the operator |
+| `src/lib/desk/reduce.test.ts` | +12 −2 | same |
+| `src/lib/desk/routing.test.ts` | +30 −2 | account factory now builds eligible accounts |
 
 No existing assertion was deleted, weakened or skipped. The changes to the
 four existing suites give their fixture accounts a genuine, account-bound

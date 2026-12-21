@@ -21,6 +21,7 @@ import {
 } from "./ledger";
 import { deskBoundary } from "./boundary";
 import { mutateDesk, type DeskStore, type Gate } from "./critical";
+import { resolveDeskOwner, SESSION_OWNER_HEADER } from "./identity";
 import type { CommandContext, DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -287,14 +288,34 @@ export class DeskBot extends DurableObject<Env> {
   }
 
   private async handle(request: Request): Promise<Response> {
-    // The caller has already checked the session; this is the operator it
-    // belongs to. It is recorded on first contact so an alarm, which arrives
-    // with no request behind it, still knows whose journal it is writing.
+    /**
+     * Establish, or decline to establish, who this desk belongs to.
+     *
+     * The owner is recorded on first contact so an alarm — which arrives with
+     * no request behind it — still knows whose journal it is writing. Master
+     * 04D.1 narrowed *which* first contact counts: only the session-
+     * authenticated desk route may assert an owner, and only its own. Three
+     * engine routes reach this same object, and before this they could record
+     * an owner for a desk no operator had ever opened.
+     *
+     * An engine request to an unowned desk is still served. It simply runs
+     * with no operator, so every eligibility-dependent decision below fails
+     * closed — which is the correct answer for a desk that is not set up.
+     */
     const deskId = new URL(request.url).searchParams.get("desk");
-    if (!deskId) return new Response("desk id required", { status: 400 });
-    if ((await this.owner()) === null) {
-      this.deskId = deskId;
-      await this.ctx.storage.put("deskId", deskId);
+    const decision = resolveDeskOwner({
+      storedOwner: await this.owner(),
+      deskParam: deskId,
+      sessionOwner: request.headers.get(SESSION_OWNER_HEADER),
+    });
+
+    if (decision.kind === "refuse") {
+      const status = decision.reason === "desk-id-missing" ? 400 : 403;
+      return new Response(decision.reason, { status });
+    }
+    if (decision.kind === "establish") {
+      this.deskId = decision.owner;
+      await this.ctx.storage.put("deskId", decision.owner);
     }
 
     /**

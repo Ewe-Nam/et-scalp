@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
 import { getAuth } from "@/lib/auth";
+import { SESSION_OWNER_HEADER } from "@/lib/desk/identity";
 import type { DeskCommand } from "@/lib/desk/types";
 
 /**
@@ -44,7 +45,20 @@ async function deskFor(
   const url = `https://desk.internal/?desk=${encodeURIComponent(userId)}`;
   const resolved = typeof init === "function" ? init(userId) : init;
 
-  const response = await stub.fetch(url, resolved);
+  /**
+   * The one route that may tell a desk who owns it.
+   *
+   * Built here, from the session this function just resolved, onto a request
+   * this function constructs — the incoming request's headers are never
+   * forwarded, so a browser sending this header cannot have it reach the
+   * desk. The engine routes reach the same Durable Object and deliberately
+   * do not set it: an engine grant authorises talking to a desk, not being
+   * its operator. See `src/lib/desk/identity.ts`.
+   */
+  const headersWithOwner = new Headers(resolved?.headers);
+  headersWithOwner.set(SESSION_OWNER_HEADER, userId);
+
+  const response = await stub.fetch(url, { ...resolved, headers: headersWithOwner });
   // The Durable Object's own cache-control would be absent; a trading snapshot
   // must never be served from any cache, so it is stated here.
   const out = new Response(response.body, response);
