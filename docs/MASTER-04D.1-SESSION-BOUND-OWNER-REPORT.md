@@ -7,6 +7,14 @@ to a broker, or stores a credential.
 
 ---
 
+> **Amended 2026-12-21 (Master 04D.1.1).** This report originally described
+> all three `/api/engine/*` routes as engine-token authenticated. That was
+> wrong: `/api/engine/status` is guarded by the operator's own session and is
+> read-only. The security behaviour was correct and is unchanged — status
+> never established ownership — but the classification was not. §2 and §4 are
+> corrected, and the comments in `identity.ts` and `bot.ts` and the
+> route-wiring tests were corrected with it.
+
 ## 1. Starting state
 
 | | |
@@ -40,21 +48,39 @@ if ((await this.owner()) === null) {
 
 Four Worker routes reach that same Durable Object with `?desk=`:
 
-| Route | Authenticated by |
-|---|---|
-| `src/app/api/desk/route.ts` | the operator's **live session** |
-| `src/app/api/engine/poll/route.ts` | an engine token + desk grant |
-| `src/app/api/engine/proposal/route.ts` | an engine token + desk grant |
-| `src/app/api/engine/status/route.ts` | an engine token + desk grant |
+| Route | Authenticated by | May establish ownership |
+|---|---|---|
+| `src/app/api/desk/route.ts` | the operator's **live session** | **Yes — the one designated route** |
+| `src/app/api/engine/poll/route.ts` | engine token + desk grant | No |
+| `src/app/api/engine/proposal/route.ts` | engine token + desk grant | No |
+| `src/app/api/engine/status/route.ts` | the operator's **live session**, read-only | No, deliberately |
 
-So on a desk whose Durable Object had never been touched, the **first engine
-poll would establish that desk's owner**. The value written would be the
+Only **poll and proposal** use engine-token authentication. `/api/engine/status`
+is guarded by the operator's own session — its own docstring says so: *"Guarded
+by the operator's existing session, not by the agent token"* — and it derives
+its desk from `session.user.id`. It is a `GET` with no `POST` handler.
+
+That makes status the interesting case. It holds a genuine operator session,
+so it *could* assert an owner correctly. It deliberately does not. Owner
+establishment belongs to **one designated route**, not to every route that
+happens to hold a session: one writer is a boundary that can be read off the
+code in a single place, four writers is a rule somebody has to remember. So
+status does not send the owner context, and a status read on an unowned desk
+leaves it unowned — the desk stays unowned, and no automated entry becomes
+possible merely because the operator looked at the engine status page.
+
+So on a desk whose Durable Object had never been touched, the **first request
+of any kind would establish that desk's owner** — including an engine poll,
+which has no operator behind it at all. The value written would be the
 granted desk id, so in practice it would be the right user — but the
 provenance was wrong, and provenance is the entire basis on which Master 04D
 treats that value as a trusted operator identity.
 
-An engine grant says an engine may talk to a desk. It does not say an operator
-is present. Those were being treated as the same thing.
+Two distinct things were being treated as establishment. An engine grant says
+an engine may talk to a desk; it does not say an operator is present. A
+session on a read-only status route says an operator *is* present, but that
+route is not the one designated to record it. Neither should write an owner,
+and both could.
 
 ---
 
@@ -136,14 +162,16 @@ if (decision.kind === "establish") {
 
 ---
 
-## 4. Why the engine routes cannot establish or replace an owner
+## 4. Why no other route can establish or replace an owner
 
 Verified three ways:
 
-1. **They do not set the header.** All three construct their headers as object
-   literals containing only `content-type`, and none forwards the incoming
-   request's headers. Confirmed by grep across `src/` and pinned by a test that
-   reads each route's source and asserts the header name is absent.
+1. **They do not set the header.** Poll and proposal construct their headers as
+   object literals containing only `content-type`; status sends no init at all.
+   None forwards the incoming request's headers. Confirmed by grep across
+   `src/` and pinned by tests that read each route's source — including one
+   asserting that **exactly one** route in the set references the header, and
+   that it is `/api/desk`.
 2. **Without the header, `resolveDeskOwner` cannot return `establish`.** The
    `sessionOwner === null` path returns `unowned` before reaching the establish
    branch, and the exhaustive test asserts that no input combination with
@@ -151,12 +179,14 @@ Verified three ways:
 3. **An existing owner is never a write target at all.** No branch writes when
    `storedOwner !== null`, also asserted exhaustively.
 
-### What happens to an engine request on an unowned desk
+### What happens to a request on an unowned desk
 
-It is **served**, not refused — an engine check-in against a desk the operator
-has not opened is not an error, and §3.D forbids breaking check-ins. But it
-runs with `operatorId: null`, so Master 04D's admission gate refuses every
-eligibility-dependent entry. This satisfies the brief's requirement that such
+It is **served**, not refused — an engine check-in, or a status read, against a
+desk the operator has not opened is not an error, and §3.D forbids breaking
+check-ins. But it runs with `operatorId: null`, so Master 04D's admission gate
+refuses every eligibility-dependent entry. A status read therefore leaves an
+unowned desk exactly as it found it: still unowned, still unable to open an
+automated entry. This satisfies the brief's requirement that such
 a request "must not cause eligibility-dependent automation to become
 permitted" without changing engine behaviour for desks that are set up.
 
@@ -192,7 +222,7 @@ Figures from `git diff --numstat`.
 | `src/lib/desk/identity.test.ts` | +316 (new) | the 21 cases below |
 | `docs/MASTER-04D-PHASE-A2-ENFORCEMENT-REPORT.md` | amended | corrected statistics; see §8 |
 
-No engine route was modified. No eligibility or evidence data model was
+No route other than `/api/desk` was modified; the status route's behaviour is unchanged. No eligibility or evidence data model was
 touched. No provider policy, risk limit or admission selection behaviour
 changed.
 
@@ -202,14 +232,14 @@ changed.
 
 | Check | Command | Result |
 |---|---|---|
-| New ownership suite | `npx vitest run src/lib/desk/identity.test.ts` | **21 passed**, 0 failed |
-| Full Vitest suite | `npx vitest run` | **835 passed**, 26 files, 0 failed, 0 skipped |
+| New ownership suite | `npx vitest run src/lib/desk/identity.test.ts` | **23 passed**, 0 failed |
+| Full Vitest suite | `npx vitest run` | **837 passed**, 26 files, 0 failed, 0 skipped |
 | Full Python suite | `pytest -q` (engine) | **526 passed** |
 | TypeScript typecheck | `npx tsc --noEmit` | **exit 0**, no output |
 | Production build | `npm run build` | **`Build complete.`**, exit 0 |
 
-The suite was 814 before this phase and is 835 after. The 21 added are the new
-file. No existing test was removed, skipped, or had an assertion weakened.
+The suite was 814 before this phase and is 837 after. The 23 added are the new
+file (21 at 04D.1, plus 2 added by the 04D.1.1 route-classification correction). No existing test was removed, skipped, or had an assertion weakened.
 
 ### Mutation check
 
@@ -233,6 +263,8 @@ pre-04D.1 behaviour — and the suite re-run:
 | 7 | unowned desk cannot open an eligibility-dependent entry | "cannot open an eligibility-dependent entry" + the proposal variant |
 | 8 | established owner supports normal proposal admission | "admits an engine proposal normally" |
 | 9 | engine check-ins keep working | "keeps serving the engine on a desk that is already set up" + "still records an engine check-in" |
+| — | a status read leaves an unowned desk unowned | "stays unowned after a status read" (added by 04D.1.1) |
+| — | exactly one route establishes ownership | "establishes ownership from exactly one route" (added by 04D.1.1) |
 | 10 | evidence attribution remains session-based | "still refuses to store evidence for an unattributed command" |
 
 ---
@@ -245,10 +277,12 @@ pre-04D.1 behaviour — and the suite re-run:
   tested is the decision function the handler calls, plus the route wiring
   verified by reading the route sources.
 - **The route-wiring tests are source assertions, not executions.** They read
-  the four route files and assert that the desk route sets the header and the
-  three engine routes do not. That is a genuine regression guard — adding the
-  header to an engine route fails the suite — but it is not proof that the
-  deployed Worker behaves this way.
+  the four route files and assert that the desk route sets the header, that
+  poll and proposal are engine-token routes which do not, and that the
+  session-authenticated status route is a read that does not either — plus
+  that exactly one route in the set references the header at all. That is a
+  genuine regression guard: adding the header to any other route fails the
+  suite. It is not proof that the deployed Worker behaves this way.
 - **No browser verification and no deployed verification.** Every result in §6
   is local.
 

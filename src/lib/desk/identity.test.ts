@@ -216,6 +216,19 @@ describe("a desk with no established owner", () => {
     expect(stepped.data.positions).toHaveLength(0);
   });
 
+  it("stays unowned after a status read", () => {
+    // `/api/engine/status` has a session but sends no owner context, so it
+    // resolves the same way an engine check-in does: no owner, nothing
+    // written, and no automation unlocked by having been looked at.
+    const d = resolveDeskOwner({
+      storedOwner: null,
+      deskParam: OPERATOR,
+      sessionOwner: null,
+    });
+    expect(d.kind).toBe("unowned");
+    expect(ownerOf(d)).toBeNull();
+  });
+
   it("refuses an engine proposal it would otherwise have accepted", () => {
     const operator = ownerOf(engineRequest("acc-owner-never-signed-in"));
     const r = admitProposal({
@@ -301,11 +314,44 @@ describe("route wiring", () => {
   it.each([
     "src/app/api/engine/poll/route.ts",
     "src/app/api/engine/proposal/route.ts",
-    "src/app/api/engine/status/route.ts",
-  ])("does not send the trusted owner header from %s", (path) => {
+  ])("authenticates %s by engine token, which cannot establish ownership", (path) => {
     const src = read(path);
+    // An engine token, not a session: there is no operator behind these.
+    expect(src).toContain("engineTokenFrom");
+    expect(src).not.toContain("getSession");
+    // And so they cannot carry the one context that establishes an owner.
     expect(src).not.toContain("SESSION_OWNER_HEADER");
     expect(src).not.toContain(SESSION_OWNER_HEADER);
+  });
+
+  it("leaves the status route session-authenticated, read-only, and unable to establish ownership", () => {
+    // This route is NOT engine-token authenticated — it is guarded by the
+    // operator's own session and takes its desk from `session.user.id`, so it
+    // could assert an owner correctly. It deliberately does not: ownership is
+    // established by one designated route, `/api/desk`, and nowhere else.
+    const src = read("src/app/api/engine/status/route.ts");
+    expect(src).toContain("getSession");
+    expect(src).toContain("session.user.id");
+    // Read-only: no POST handler.
+    expect(src).not.toContain("export async function POST");
+    // The deliberate omission this test exists to pin.
+    expect(src).not.toContain("SESSION_OWNER_HEADER");
+    expect(src).not.toContain(SESSION_OWNER_HEADER);
+  });
+
+  it("establishes ownership from exactly one route", () => {
+    const routes = [
+      "src/app/api/desk/route.ts",
+      "src/app/api/engine/poll/route.ts",
+      "src/app/api/engine/proposal/route.ts",
+      "src/app/api/engine/status/route.ts",
+    ];
+    // Either form counts: the imported constant, or the literal header name.
+    const setters = routes.filter((p) => {
+      const src = read(p);
+      return src.includes("SESSION_OWNER_HEADER") || src.includes(SESSION_OWNER_HEADER);
+    });
+    expect(setters).toEqual(["src/app/api/desk/route.ts"]);
   });
 
   it("never copies an incoming request's headers onto a desk call", () => {

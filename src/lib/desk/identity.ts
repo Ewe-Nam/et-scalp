@@ -4,13 +4,25 @@
  * Master 04D made the stored desk owner the operator identity for eligibility
  * decisions. It did not constrain who could *write* that owner: the Durable
  * Object recorded whatever `?desk=` said on first contact, and four Worker
- * routes reach it that way — one authenticated by a session and three
- * authenticated by an engine token. An engine polling a desk nobody had
- * opened yet would have established that desk's owner.
+ * routes reach it that way. An engine polling a desk nobody had opened yet
+ * would have established that desk's owner.
  *
- * An engine grant says an engine may talk to a desk. It does not say an
- * operator is present. Only a route that resolved a live session can assert
- * an owner, and this module is where that distinction is written down.
+ * The four, by what actually authenticates them:
+ *
+ *  - `/api/desk` — the operator's live session. **The one route authorised to
+ *    establish ownership.**
+ *  - `/api/engine/poll` — engine token.
+ *  - `/api/engine/proposal` — engine token.
+ *  - `/api/engine/status` — the operator's live session, read-only. It takes
+ *    its desk from `session.user.id`, so it *could* assert an owner
+ *    correctly, and deliberately does not: owner establishment belongs to one
+ *    designated route, not to every route that happens to hold a session. A
+ *    status read on an unowned desk leaves it unowned.
+ *
+ * Two separate rules, then. An engine token says an engine may talk to a
+ * desk, never that an operator is present. A session says an operator is
+ * present, but only `/api/desk` is designated to act on that. This module is
+ * where both are written down.
  *
  * Kept pure and separate from `bot.ts` on purpose: the project has no Workers
  * test pool, so a decision embedded in the Durable Object's request handler
@@ -21,9 +33,11 @@
  * The internal header carrying the session-resolved operator.
  *
  * Set by `src/app/api/desk/route.ts` on a request it constructs itself, and
- * by nothing else. It is never copied from an incoming browser request: the
- * desk route builds a fresh `RequestInit` rather than forwarding the one it
- * received, so a client sending this header cannot have it reach the desk.
+ * by nothing else — not by `/api/engine/status`, which holds a session of its
+ * own and is deliberately left unable to establish ownership. It is never
+ * copied from an incoming browser request: the desk route builds a fresh
+ * `RequestInit` rather than forwarding the one it received, so a client
+ * sending this header cannot have it reach the desk.
  *
  * A Durable Object stub is not addressable from outside the Worker, so the
  * header has no public surface to be spoofed on.
@@ -46,10 +60,10 @@ export type OwnerDecision =
   /**
    * No owner, and nobody present who may establish one.
    *
-   * The request proceeds — an engine check-in on a desk the operator has not
-   * opened yet is not an error — but it proceeds with **no operator**, so
-   * every eligibility-dependent decision downstream fails closed. This is the
-   * case that used to silently mint an owner.
+   * The request proceeds — an engine check-in, or a status read, on a desk
+   * the operator has not opened yet is not an error — but it proceeds with
+   * **no operator**, so every eligibility-dependent decision downstream fails
+   * closed. This is the case that used to silently mint an owner.
    */
   | { kind: "unowned" }
   /** Fail closed. */
@@ -62,7 +76,9 @@ export interface OwnerInput {
   deskParam: string | null;
   /**
    * The operator the authenticated desk route resolved from the session, or
-   * null when the request did not come through it — every engine route.
+   * null when the request did not come through that route — the two
+   * engine-token routes, and the session-authenticated status route, which
+   * does not send it.
    */
   sessionOwner: string | null;
 }
@@ -74,11 +90,11 @@ export interface OwnerInput {
  *
  *  1. A request that names no desk is refused. It cannot be reasoned about.
  *  2. With an owner already stored, the desk named must be that owner, and a
- *     session claiming to be someone else is refused. An engine request — no
- *     session — simply uses the stored owner, which is how check-ins keep
- *     working for desks that are already set up.
- *  3. With no owner stored, only a session may establish one, and only for
- *     itself. Everything else proceeds unowned.
+ *     session claiming to be someone else is refused. A request carrying no
+ *     owner context simply uses the stored owner, which is how engine
+ *     check-ins and status reads keep working for desks already set up.
+ *  3. With no owner stored, only the designated owner context may establish
+ *     one, and only for itself. Everything else proceeds unowned.
  *
  * The stored owner is never replaced. There is no branch that writes over an
  * existing one, by any route.
@@ -100,8 +116,10 @@ export function resolveDeskOwner(input: OwnerInput): OwnerDecision {
     return { kind: "existing", owner: storedOwner };
   }
 
-  // No owner yet. An engine grant authorises reaching this desk; it does not
-  // make an operator present, so it cannot create one.
+  // No owner yet, and no owner context on this request. An engine token
+  // authorises reaching this desk without making an operator present; the
+  // status route has an operator but is not the route designated to say so.
+  // Neither creates an owner.
   if (sessionOwner === null) return { kind: "unowned" };
 
   // A session may only establish itself as the owner of its own desk.

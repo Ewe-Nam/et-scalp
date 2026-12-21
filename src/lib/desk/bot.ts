@@ -293,14 +293,21 @@ export class DeskBot extends DurableObject<Env> {
      *
      * The owner is recorded on first contact so an alarm — which arrives with
      * no request behind it — still knows whose journal it is writing. Master
-     * 04D.1 narrowed *which* first contact counts: only the session-
-     * authenticated desk route may assert an owner, and only its own. Three
-     * engine routes reach this same object, and before this they could record
-     * an owner for a desk no operator had ever opened.
+     * 04D.1 narrowed *which* first contact counts: `/api/desk` is the one
+     * route designated to assert an owner, and only its own. Three other
+     * routes reach this same object — `/api/engine/poll` and
+     * `/api/engine/proposal` on an engine token, and `/api/engine/status` on
+     * the operator's own session, read-only — and before this any of them
+     * could record an owner for a desk no operator had ever opened.
      *
-     * An engine request to an unowned desk is still served. It simply runs
-     * with no operator, so every eligibility-dependent decision below fails
-     * closed — which is the correct answer for a desk that is not set up.
+     * The status route is the interesting one: it has a real session and
+     * could assert an owner correctly, but it is a read and owner
+     * establishment belongs to a single designated route rather than to every
+     * route holding a session. It does not send the header, so it cannot.
+     *
+     * A request without that header is still served on an unowned desk. It
+     * simply runs with no operator, so every eligibility-dependent decision
+     * below fails closed — the correct answer for a desk that is not set up.
      */
     const deskId = new URL(request.url).searchParams.get("desk");
     const decision = resolveDeskOwner({
