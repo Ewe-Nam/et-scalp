@@ -469,13 +469,23 @@ export function applyCommand(
         stored.automationEligibility = attributed.eligibility;
       }
 
+      const accounts = prior
+        ? data.accounts.map((a) => (a.id === stored.id ? stored : a))
+        : [...data.accounts, stored];
+
+      /**
+       * Re-evaluate the assignments against the account as it now stands.
+       *
+       * Duplicate-configuration blocks depend on which provider an account
+       * belongs to, and this command can change that. Without this, two
+       * identical assignments on accounts at *different* providers — correctly
+       * unflagged — would stay unflagged after one account moved to the other
+       * provider, and both would remain in the derived view. The block would
+       * not appear until the next assignment write, which may never come.
+       * That is the fail-open direction, so it is recomputed here.
+       */
       return {
-        data: {
-          ...data,
-          accounts: prior
-            ? data.accounts.map((a) => (a.id === stored.id ? stored : a))
-            : [...data.accounts, stored],
-        },
+        data: withAssignments({ ...data, accounts }, data.assignments ?? [], ctx.now),
         events: attributed.events,
       };
     }
@@ -484,16 +494,36 @@ export function applyCommand(
       const overrides = { ...data.overrides };
       delete overrides[scopeKey("account", command.id)];
       const accounts = data.accounts.filter((a) => a.id !== command.id);
-      return none({
-        ...data,
-        accounts,
-        overrides,
-        positions: data.positions.filter((p) => p.accountId !== command.id),
-        alerts: data.alerts.filter((a) => a.accountId !== command.id),
-        // The bot cannot be left pointing at an account that no longer exists.
-        selectedAccountId:
-          data.selectedAccountId === command.id ? (accounts[0]?.id ?? "") : data.selectedAccountId,
-      });
+      // An assignment to an account that no longer exists is not a
+      // configuration, it is a stale pointer. Dropped with the account, the
+      // same way its overrides, positions and alerts are.
+      const kept = (data.assignments ?? []).filter((a) => a.accountId !== command.id);
+      return none(
+        withAssignments(
+          {
+            ...data,
+            accounts,
+            overrides,
+            positions: data.positions.filter((p) => p.accountId !== command.id),
+            alerts: data.alerts.filter((a) => a.accountId !== command.id),
+            // The account is gone, so it is gone from the compatibility list
+            // too. Left there, `derivedAccountIds` would read it back as a
+            // legacy assignment and the strategy would still name it.
+            strategies: data.strategies.map((x) =>
+              x.accountIds.includes(command.id)
+                ? { ...x, accountIds: x.accountIds.filter((id) => id !== command.id) }
+                : x,
+            ),
+            // The bot cannot be left pointing at an account that no longer exists.
+            selectedAccountId:
+              data.selectedAccountId === command.id
+                ? (accounts[0]?.id ?? "")
+                : data.selectedAccountId,
+          },
+          kept,
+          ctx.now,
+        ),
+      );
     }
 
     case "toggleAccount":

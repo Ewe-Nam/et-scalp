@@ -599,6 +599,89 @@ describe("same-provider duplicate configurations", () => {
   });
 });
 
+/* ============================ duplicate blocks survive account changes */
+
+describe("duplicate detection does not go stale", () => {
+  const fn = (id: string): BrokerAccount => ({
+    ...BASE_ACCOUNT,
+    id,
+    accountId: id,
+    providerId: "fundednext",
+  });
+  const xm = (id: string): BrokerAccount => ({
+    ...BASE_ACCOUNT,
+    id,
+    accountId: id,
+    providerId: "xm",
+  });
+
+  /** Two identical assignments, on accounts at two different providers. */
+  async function twoProviders(): Promise<DeskData> {
+    let data = desk({
+      accounts: [fn("acc-1"), xm("acc-2")],
+      providers: SEED_PROVIDERS,
+      strategies: [{ ...STRATEGY, accountIds: [] }],
+    });
+    const ctx = await ctxFor(CONFIG);
+    data = applyCommand(
+      data,
+      { type: "upsertAssignment", assignment: assignment({ id: "asg-1", accountId: "acc-1" }) },
+      ctx,
+    ).data;
+    data = applyCommand(
+      data,
+      { type: "upsertAssignment", assignment: assignment({ id: "asg-2", accountId: "acc-2" }) },
+      ctx,
+    ).data;
+    // Different providers, so no duplicate yet. That part is already correct.
+    expect(data.assignments!.every((a) => a.compliance.blocks.length === 0)).toBe(true);
+    return data;
+  }
+
+  it("re-evaluates when an account moves to another provider", async () => {
+    // Moving acc-2 to FundedNext makes the pair a same-provider duplicate.
+    // If the blocks are only recomputed on assignment commands, this slips
+    // through and both accounts stay in the derived view.
+    const data = applyCommand(
+      await twoProviders(),
+      { type: "upsertAccount", account: fn("acc-2") },
+      { operatorId: TEST_OPERATOR, now: NOW },
+    ).data;
+
+    expect(
+      data.assignments!.every((a) => a.compliance.blocks.includes("duplicate-config")),
+    ).toBe(true);
+    expect(data.strategies[0].accountIds).toEqual([]);
+  });
+
+  it("clears the block when an account moves away again", async () => {
+    let data = applyCommand(
+      await twoProviders(),
+      { type: "upsertAccount", account: fn("acc-2") },
+      { operatorId: TEST_OPERATOR, now: NOW },
+    ).data;
+    data = applyCommand(
+      data,
+      { type: "upsertAccount", account: xm("acc-2") },
+      { operatorId: TEST_OPERATOR, now: NOW },
+    ).data;
+    expect(
+      data.assignments!.some((a) => a.compliance.blocks.includes("duplicate-config")),
+    ).toBe(false);
+  });
+
+  it("drops assignments for an account that no longer exists", async () => {
+    const data = applyCommand(
+      await twoProviders(),
+      { type: "removeAccount", id: "acc-2" },
+      { operatorId: TEST_OPERATOR, now: NOW },
+    ).data;
+    // A dangling assignment is not a configuration, it is a stale pointer.
+    expect(data.assignments!.map((a) => a.accountId)).toEqual(["acc-1"]);
+    expect(data.strategies[0].accountIds).toEqual(["acc-1"]);
+  });
+});
+
 /* ============================================= the A3/A2 boundary holds */
 
 describe("A3 does not widen what A2 refuses", () => {

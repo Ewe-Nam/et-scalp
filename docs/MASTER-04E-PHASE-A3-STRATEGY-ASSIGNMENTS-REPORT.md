@@ -226,6 +226,19 @@ assignments by `(providerId, configFingerprint)` and returns groups of size > 1.
   `providerPermits()` long before this matters, and flagging them twice would
   say the wrong thing about why.
 
+**Blocks are re-evaluated when the inputs change, not only on assignment
+writes.** An automated security review of the first commit flagged a fail-open
+state drift here, and it was correct. `upsertAccount` can change an account's
+`providerId`, so two identical assignments on accounts at *different* providers
+— correctly unflagged — became a same-provider duplicate the moment one account
+moved, with no block raised and both accounts still in the derived view. The
+block would not have appeared until the next assignment write, which may never
+come. `upsertAccount` and `removeAccount` now recompute through the same
+`withAssignments` path. `removeAccount` additionally drops assignments for the
+deleted account and strips it from the compatibility list, since a dangling
+assignment is a stale pointer rather than a configuration. Three tests cover
+this; two of them failed before the fix.
+
 `applyDuplicateBlocks` stamps `duplicate-config` onto each member and clears it
 when configurations diverge. It touches **only** that block; a block raised for
 another reason is left exactly as it was, because this function has nothing to
@@ -303,27 +316,30 @@ The nine §4 properties were re-checked:
 9. Existing risk and admission checks in force — 837 pre-existing tests still
    pass unmodified.
 
+The duplicate-block drift found by the post-commit security review (§9) was a
+real fail-open and is fixed in the follow-up commit.
+
 ## 13. Tests
 
 **No existing assertion was weakened, deleted or rewritten.** The 837 tests that
 existed at the starting commit all still pass, unchanged.
 
-New file `src/lib/strategy/assignment.test.ts` — **37 tests** across five
-groups: fingerprints (8), the assignment model (9), `accountIds` compatibility
-(7), same-provider duplicates (8), and the A3/A2 boundary (3), plus 2 shared
-checks.
+New file `src/lib/strategy/assignment.test.ts` — **40 tests**: fingerprints (8),
+the assignment model (9), `accountIds` compatibility (7), same-provider
+duplicates (8), block re-evaluation on account change (3), the A3/A2 boundary
+(3), plus 2 shared checks.
 
 ### Exact commands and results
 
 | Command | Result | Exit |
 |---|---|---|
-| `npx vitest run src/lib/strategy/assignment.test.ts` | **37 passed**, 0 failed, 0 skipped | 0 |
-| `npx vitest run` | **874 passed**, 27 files, 0 failed, 0 skipped | 0 |
+| `npx vitest run src/lib/strategy/assignment.test.ts` | **40 passed**, 0 failed, 0 skipped | 0 |
+| `npx vitest run` | **877 passed**, 27 files, 0 failed, 0 skipped | 0 |
 | `engine/.venv/Scripts/python.exe -m pytest -q` | **526 passed** | 0 |
 | `npx tsc --noEmit` | no output | 0 |
 | `npm run build` | `Build complete.` | 0 |
 
-Before A3: 837 tests in 26 files. After: 874 in 27. Delta +37, matching the new
+Before A3: 837 tests in 26 files. After: 877 in 27. Delta +40, matching the new
 file exactly — no existing test was removed.
 
 ### Mutation check
@@ -334,7 +350,9 @@ Tests are only worth what they catch, so two deliberate faults were introduced:
 2. `assignmentUsable` ignored compliance blocks.
 
 Result: **3 of 37 failed**. Both were reverted from backups and the suite
-returned to **37 passed**.
+returned to passing. A third mutation — removing the `upsertAccount`
+recomputation added for the security finding — failed 1 of 40 and was likewise
+reverted.
 
 The `removeAssignment` bug in §7 was found this way too — by a test, before the
 code was trusted.
