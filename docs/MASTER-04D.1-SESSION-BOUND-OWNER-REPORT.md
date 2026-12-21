@@ -14,6 +14,7 @@ to a broker, or stores a credential.
 | Branch | `feature/python-engine-foundation` |
 | Starting HEAD | `6ac5bb25d5935c7e5e80b3e2c6f09f8fdad9c229` |
 | Protected baseline | `main` at `9c10f72`, untouched |
+| Final commit | `5b2f1c4570825e268b2eacd9400a7a1fcaf7d354` |
 | Working tree at start | clean |
 
 HEAD matched the hash in the brief exactly. No reconciliation was needed.
