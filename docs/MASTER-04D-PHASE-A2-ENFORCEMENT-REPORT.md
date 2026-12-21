@@ -14,7 +14,7 @@ connects to a broker, or stores a credential.
 | Starting commit | `cf37ab2663b41adf58b5b45e27e0c8f8ef6a319b` |
 | Branch | `feature/python-engine-foundation` |
 | Protected baseline | `main` at `9c10f72`, untouched |
-| Final commit | recorded in §15 below after commit |
+| Final commit | `e7d154391ae12393d8a28eebfafc816f87e8c9e4` |
 
 ### Reconciliation against the last reviewed 04C.3 state
 
