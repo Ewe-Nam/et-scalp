@@ -267,4 +267,14 @@ It needs an architectural decision — a dedicated insert-only evidence table, o
 per-record commands — before anyone should describe this system's evidence as tamper-evident
 rather than tamper-recorded.
 
+**Decision, 2026-12-21: held for architectural review.** The operator was offered the choice
+between holding and closing it now, and chose to hold. So the limitation in §5 stands
+deliberately, not by oversight, and is not to be closed without approval — whichever of the two
+routes is eventually taken is an architectural call, not an implementation detail to be settled
+inside a later brief's scope.
+
+Until then, the honest description of this system's evidence is **tamper-recorded**: a change is
+always written to the journal, and never silently prevented. Nothing downstream should describe
+it as tamper-evident, append-only, or immutable.
+
 Stopping here, as §10 directs.
