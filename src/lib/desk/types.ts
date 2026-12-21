@@ -1,4 +1,8 @@
 import type {
+  AssignmentComplianceState,
+  StrategyAssignment,
+} from "../strategy/assignment";
+import type {
   BotState,
   BrokerAccount,
   ClosedTrade,
@@ -115,6 +119,16 @@ export interface DeskData {
    * those desks already have.
    */
   engine?: DeskEngineState;
+  /**
+   * Strategy-to-account assignments, each with its own configuration.
+   *
+   * Optional for the same reason `engine` is: desks stored before Master 04E
+   * do not carry it, and a desk that silently stopped trading after a deploy
+   * would be the worst possible migration. A strategy with no assignment
+   * records keeps using its own `accountIds` verbatim — see
+   * `src/lib/strategy/assignments-view.ts`, where that choice lives.
+   */
+  assignments?: StrategyAssignment[];
 }
 
 /** What a reader gets back: the owned state plus the recent journal. */
@@ -159,6 +173,24 @@ export type DeskCommand =
   | { type: "resetRules" }
   | { type: "setPlatformPolicy"; providerId: string; platform: Platform; automation: PlatformAutomation }
   | { type: "upsertStrategy"; strategy: StrategyProfile }
+  /**
+   * Create or edit one strategy-to-account assignment. (Master 04E, A3.)
+   *
+   * Carries the configuration, never the fingerprint: that is computed by the
+   * server from the config in this command and supplied through
+   * `CommandContext`. A fingerprint sent by a client is discarded, because a
+   * fingerprint the sender chose proves nothing about the configuration it
+   * claims to describe.
+   */
+  | {
+      type: "upsertAssignment";
+      assignment: Omit<StrategyAssignment, "configFingerprint" | "compliance"> & {
+        configFingerprint?: string;
+        compliance?: AssignmentComplianceState;
+      };
+    }
+  | { type: "removeAssignment"; id: string }
+  | { type: "setAssignmentEnabled"; id: string; enabled: boolean }
   | { type: "renameStrategy"; id: string; name: string }
   | { type: "removeStrategy"; id: string }
   | { type: "setDefaults"; patch: Partial<RiskRuleSet> }
@@ -237,4 +269,16 @@ export interface CommandContext {
   operatorId: string | null;
   /** Server clock when the command was accepted, epoch milliseconds. */
   now: number;
+  /**
+   * The fingerprint of this command's assignment configuration, computed by
+   * the server. (Master 04E, A3.)
+   *
+   * Supplied the same way and for the same reason as `operatorId`: hashing is
+   * asynchronous — `crypto.subtle.digest` is the cryptographic hash the
+   * runtime offers — and the reducer is synchronous, so the value is computed
+   * at the Durable Object boundary and handed in. Absent means the server did
+   * not compute one, and an assignment write is then refused rather than
+   * stored with a fingerprint nobody can vouch for.
+   */
+  assignmentFingerprint?: string | null;
 }

@@ -18,6 +18,13 @@ import {
 } from "../mock/seed";
 import { SYMBOLS } from "../mock/symbols";
 import { SEED_PROVIDERS } from "../compliance/providers";
+import {
+  canonicalizeConfig,
+  cloneConfig,
+  type AssignmentBlock,
+  type StrategyAssignment,
+} from "../strategy/assignment";
+import { applyDuplicateBlocks, withDerivedAccountIds } from "../strategy/assignments-view";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
 import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
@@ -414,6 +421,29 @@ function attributeEvidence(
  * never left the browser. What is here is everything that changes what the bot
  * would do if nobody were watching.
  */
+/**
+ * Store a new assignment list, then bring everything derived from it up to
+ * date in the same step.
+ *
+ * Two derived things, and both have to move together or the desk is briefly
+ * inconsistent: the same-provider duplicate blocks, and the compatibility
+ * `accountIds` on every strategy. Duplicates are recomputed first, because a
+ * newly-blocked assignment must drop out of the derived view immediately
+ * rather than one command later.
+ */
+function withAssignments(
+  data: DeskData,
+  assignments: StrategyAssignment[],
+  now: number,
+): DeskData {
+  const flagged = applyDuplicateBlocks(assignments, data.accounts, data.providers, now);
+  return {
+    ...data,
+    assignments: flagged,
+    strategies: withDerivedAccountIds(data.strategies, flagged),
+  };
+}
+
 export function applyCommand(
   data: DeskData,
   command: DeskCommand,
@@ -565,6 +595,90 @@ export function applyCommand(
             : x,
         ),
       });
+
+    /* -------------------------------------- strategy assignments (A3) */
+
+    /**
+     * Create or edit one assignment.
+     *
+     * Three things are the server's, not the caller's: the fingerprint, the
+     * compliance blocks, and the derived `accountIds`. Everything a caller
+     * sends about those is dropped. The config itself is deep-copied on the
+     * way in, so no two assignments — and no assignment and its parent
+     * strategy — can ever share a mutable array or object.
+     */
+    case "upsertAssignment": {
+      const incoming = command.assignment;
+      const assignments = data.assignments ?? [];
+      const prior = assignments.find((a) => a.id === incoming.id);
+
+      // Fail closed. A fingerprint the server did not compute is not a
+      // fingerprint, and storing the config without one would leave an
+      // assignment nothing can later verify.
+      const fingerprint = ctx.assignmentFingerprint;
+      if (typeof fingerprint !== "string" || fingerprint === "") {
+        return none(data);
+      }
+
+      // The references must exist. An assignment to a strategy or account
+      // that is not there is not a configuration, it is a dangling pointer.
+      const strategy = data.strategies.find((x) => x.id === incoming.strategyId);
+      const account = data.accounts.find((a) => a.id === incoming.accountId);
+      if (!strategy || !account) return none(data);
+
+      const check = canonicalizeConfig(incoming.config);
+      const blocks: AssignmentBlock[] = check.ok ? [] : ["config-malformed"];
+
+      const stored: StrategyAssignment = {
+        id: incoming.id,
+        strategyId: incoming.strategyId,
+        accountId: incoming.accountId,
+        config: cloneConfig(incoming.config),
+        configFingerprint: fingerprint,
+        enabled: incoming.enabled,
+        compliance: { blocks, evaluatedAt: new Date(ctx.now).toISOString() },
+        createdAt: prior?.createdAt ?? new Date(ctx.now).toISOString(),
+        updatedAt: new Date(ctx.now).toISOString(),
+      };
+
+      const next = prior
+        ? assignments.map((a) => (a.id === stored.id ? stored : a))
+        : [...assignments, stored];
+
+      return none(withAssignments(data, next, ctx.now));
+    }
+
+    case "removeAssignment": {
+      const all = data.assignments ?? [];
+      const gone = all.find((a) => a.id === command.id);
+      const next = all.filter((a) => a.id !== command.id);
+      if (!gone) return none(data);
+
+      /**
+       * Strip the account from the strategy's compatibility list too.
+       *
+       * Without this, removing the last assignment of a strategy drops it
+       * back into the legacy branch of `derivedAccountIds` — which reads the
+       * stored `accountIds` verbatim — and the account the operator just
+       * unassigned would reappear. The stored list is a derived cache once
+       * assignments exist, so the removal has to be written through it.
+       */
+      const strategies = data.strategies.map((x) =>
+        x.id === gone.strategyId
+          ? { ...x, accountIds: x.accountIds.filter((id) => id !== gone.accountId) }
+          : x,
+      );
+      return none(withAssignments({ ...data, strategies }, next, ctx.now));
+    }
+
+    case "setAssignmentEnabled": {
+      const next = (data.assignments ?? []).map((a) =>
+        a.id === command.id
+          ? { ...a, enabled: command.enabled, updatedAt: new Date(ctx.now).toISOString() }
+          : a,
+      );
+      return none(withAssignments(data, next, ctx.now));
+    }
 
     case "removeStrategy": {
       const overrides = { ...data.overrides };

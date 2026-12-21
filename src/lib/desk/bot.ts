@@ -22,6 +22,7 @@ import {
 import { deskBoundary } from "./boundary";
 import { mutateDesk, type DeskStore, type Gate } from "./critical";
 import { resolveDeskOwner, SESSION_OWNER_HEADER } from "./identity";
+import { fingerprintConfig } from "../strategy/assignment";
 import type { CommandContext, DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -482,6 +483,25 @@ export class DeskBot extends DurableObject<Env> {
         now: Date.now(),
       };
 
+      /**
+       * Fingerprint every assignment write before the reducer runs.
+       *
+       * Hashing is asynchronous and `applyCommand` is not, so this is the
+       * last point where an `await` is possible. Keyed by position rather
+       * than by assignment id, so two writes to the same id in one batch each
+       * get their own answer instead of sharing the later one.
+       *
+       * Anything the caller sent in `configFingerprint` is ignored. The
+       * server hashes the config it is about to store, which is the only
+       * fingerprint worth having.
+       */
+      const fingerprints = new Map<number, string>();
+      for (const [i, command] of commands.entries()) {
+        if (command.type !== "upsertAssignment") continue;
+        const fp = await fingerprintConfig(command.assignment.config);
+        if (fp !== null) fingerprints.set(i, fp);
+      }
+
       // Including `recordEngineSeen`, the authenticated poll's check-in. It
       // is read, applied and persisted without the desk being touched in
       // between, so a concurrent tick or proposal can neither lose it nor be
@@ -490,8 +510,14 @@ export class DeskBot extends DurableObject<Env> {
       const stepped = await mutateDesk(this.gate, this.store, (loaded) => {
         let data = loaded;
         const events: JournalEvent[] = [];
-        for (const command of commands) {
-          const result = applyCommand(data, command, ctx);
+        for (const [i, command] of commands.entries()) {
+          const result = applyCommand(
+            data,
+            command,
+            command.type === "upsertAssignment"
+              ? { ...ctx, assignmentFingerprint: fingerprints.get(i) ?? null }
+              : ctx,
+          );
           data = result.data;
           events.push(...result.events);
         }

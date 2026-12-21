@@ -1,6 +1,11 @@
 "use client";
 
 import { create } from "zustand";
+import {
+  cloneConfig,
+  configFromStrategy,
+  type StrategyAssignmentConfig,
+} from "@/lib/strategy/assignment";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type {
   BotState,
@@ -118,6 +123,11 @@ export interface DeskState extends DeskSnapshot {
   setPlatformPolicy: (providerId: string, platform: Platform, automation: PlatformAutomation) => void;
 
   upsertStrategy: (strategy: StrategyProfile) => void;
+  /* strategy assignments (Master 04E, A3) */
+  assignAccount: (strategyId: string, accountId: string) => void;
+  unassignAccount: (assignmentId: string) => void;
+  setAssignmentConfig: (assignmentId: string, patch: Partial<StrategyAssignmentConfig>) => void;
+  setAssignmentEnabled: (assignmentId: string, enabled: boolean) => void;
   duplicateStrategy: (id: string) => void;
   renameStrategy: (id: string, name: string) => void;
   removeStrategy: (id: string) => void;
@@ -211,6 +221,9 @@ function deskDataOf(s: DeskState): DeskData {
     feed: s.feed,
     dataEpoch: s.dataEpoch,
     loggedBreaches: s.loggedBreaches,
+    // Needed by the optimistic replay so same-provider duplicate detection
+    // sees the assignments that already exist, not an empty list.
+    assignments: s.assignments,
   };
 }
 
@@ -336,6 +349,50 @@ export const useDesk = create<DeskState>()(
           );
         },
         renameStrategy: (id, name) => dispatch({ type: "renameStrategy", id, name }),
+
+        /**
+         * Assignment writes land when the server answers, not on the click.
+         *
+         * The optimistic replay cannot fingerprint a configuration — hashing
+         * is async and the reducer is not — so it declines the write rather
+         * than storing one it cannot stamp. The snapshot that comes back
+         * carries the server's fingerprint. Same shape as evidence writes in
+         * Master 04C.3, and for the same reason.
+         */
+        assignAccount: (strategyId, accountId) => {
+          const strategy = get().strategies.find((x) => x.id === strategyId);
+          if (!strategy) return;
+          const at = new Date().toISOString();
+          dispatch({
+            type: "upsertAssignment",
+            assignment: {
+              id: newId("asg"),
+              strategyId,
+              accountId,
+              config: configFromStrategy(strategy),
+              enabled: true,
+              createdAt: at,
+              updatedAt: at,
+            },
+          });
+        },
+        unassignAccount: (assignmentId) => dispatch({ type: "removeAssignment", id: assignmentId }),
+        setAssignmentConfig: (assignmentId, patch) => {
+          const current = (get().assignments ?? []).find((a) => a.id === assignmentId);
+          if (!current) return;
+          dispatch({
+            type: "upsertAssignment",
+            assignment: {
+              ...current,
+              // Deep-copied before the patch lands, so editing this
+              // assignment can never reach another one's arrays.
+              config: { ...cloneConfig(current.config), ...patch },
+              updatedAt: new Date().toISOString(),
+            },
+          });
+        },
+        setAssignmentEnabled: (assignmentId, enabled) =>
+          dispatch({ type: "setAssignmentEnabled", id: assignmentId, enabled }),
         removeStrategy: (id) => {
           const next = get().strategies.filter((x) => x.id !== id);
           if (get().scopeTargetStrategy === id) set({ scopeTargetStrategy: next[0]?.id ?? "" });

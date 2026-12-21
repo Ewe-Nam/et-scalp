@@ -26,6 +26,11 @@ import {
   Toggle,
 } from "@/components/ui/Field";
 import { InlineNote } from "@/components/ui/Misc";
+import type {
+  StrategyAssignment,
+  StrategyAssignmentConfig,
+} from "@/lib/strategy/assignment";
+import { duplicateFingerprints } from "@/lib/strategy/assignments-view";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "@/components/shell/Icons";
 
@@ -119,6 +124,12 @@ export function StrategyWorkspace() {
   const accounts = useDesk((s) => s.accounts);
   const feed = useDesk((s) => s.feed);
   const logEvent = useDesk((s) => s.logEvent);
+  const providers = useDesk((s) => s.providers);
+  const assignments = useDesk((s) => s.assignments);
+  const assignAccount = useDesk((s) => s.assignAccount);
+  const unassignAccount = useDesk((s) => s.unassignAccount);
+  const setAssignmentConfig = useDesk((s) => s.setAssignmentConfig);
+  const setAssignmentEnabled = useDesk((s) => s.setAssignmentEnabled);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -126,6 +137,15 @@ export function StrategyWorkspace() {
   const [newSymbol, setNewSymbol] = useState("GBPUSD");
 
   const strategy = strategies.find((s) => s.id === activeId);
+
+  // This strategy's assignments, and which of them a same-provider duplicate
+  // fingerprint has been raised against. Both derived here rather than in the
+  // panel, so the checkbox list and the panels agree.
+  const all = assignments ?? [];
+  const mine = all.filter((a) => a.strategyId === strategy?.id);
+  const duplicateIds = new Set(
+    duplicateFingerprints(all, accounts, providers).flatMap((g) => g.assignmentIds),
+  );
 
   if (!strategy) {
     // A profile binds to accounts by id, and the entry gate only considers an
@@ -336,26 +356,40 @@ export function StrategyWorkspace() {
             <div>
               <SectionLabel className="mb-2">Accounts</SectionLabel>
               <div className="flex flex-wrap gap-1.5">
-                {accounts.map((a) => (
-                  <CheckboxPill
-                    key={a.id}
-                    label={`${a.label}${a.enabled ? "" : " (disabled)"}`}
-                    checked={strategy.accountIds.includes(a.id)}
-                    onCheckedChange={(on) =>
-                      patch({
-                        accountIds: on
-                          ? [...new Set([...strategy.accountIds, a.id])]
-                          : strategy.accountIds.filter((x) => x !== a.id),
-                      })
-                    }
-                  />
-                ))}
+                {accounts.map((a) => {
+                  const assignment = mine.find((x) => x.accountId === a.id);
+                  const legacy = !assignment && strategy.accountIds.includes(a.id);
+                  return (
+                    <CheckboxPill
+                      key={a.id}
+                      label={`${a.label}${a.enabled ? "" : " (disabled)"}${legacy ? " · legacy" : ""}`}
+                      checked={Boolean(assignment) || legacy}
+                      onCheckedChange={(on) => {
+                        if (!on) {
+                          if (assignment) unassignAccount(assignment.id);
+                          else patch({ accountIds: strategy.accountIds.filter((x) => x !== a.id) });
+                          return;
+                        }
+                        assignAccount(strategy.id, a.id);
+                      }}
+                    />
+                  );
+                })}
               </div>
-              {strategy.accountIds.length === 0 ? (
+              {strategy.accountIds.length === 0 && mine.length === 0 ? (
                 <p className="mt-2 text-[11px] text-short">
                   Select at least one account for this profile.
                 </p>
               ) : null}
+
+              <AssignmentPanels
+                strategy={strategy}
+                assignments={mine}
+                accounts={accounts}
+                duplicates={duplicateIds}
+                onConfig={setAssignmentConfig}
+                onEnabled={setAssignmentEnabled}
+              />
             </div>
 
             <div>
@@ -655,3 +689,125 @@ function blankProfile(accountId?: string): StrategyProfile {
   };
 }
 
+
+/* ------------------------------------------------ assignment panels (A3) */
+
+/**
+ * One configuration panel per assigned account.
+ *
+ * Each panel edits **that assignment's own configuration**, never the parent
+ * strategy's and never another assignment's: `setAssignmentConfig` deep-copies
+ * before applying the patch, so there is no path by which editing one of these
+ * reaches another.
+ *
+ * The fingerprint shown is the server's. An edit here does not recompute it in
+ * the browser — hashing is asynchronous and the optimistic replay is not — so
+ * it refreshes when the desk answers. That is why a panel shows "pending" for
+ * an assignment the server has not stamped yet rather than showing a value the
+ * browser guessed.
+ *
+ * A fingerprint is evidence that two configurations differ. It is not evidence
+ * that a provider permits automation, and the copy here says so.
+ */
+function AssignmentPanels({
+  strategy,
+  assignments,
+  accounts,
+  duplicates,
+  onConfig,
+  onEnabled,
+}: {
+  strategy: StrategyProfile;
+  assignments: StrategyAssignment[];
+  accounts: { id: string; label: string }[];
+  duplicates: Set<string>;
+  onConfig: (id: string, patch: Partial<StrategyAssignmentConfig>) => void;
+  onEnabled: (id: string, enabled: boolean) => void;
+}) {
+  const legacy = strategy.accountIds.filter(
+    (id) => !assignments.some((a) => a.accountId === id),
+  );
+
+  if (assignments.length === 0 && legacy.length === 0) return null;
+
+  return (
+    <div className="mt-3 space-y-2">
+      {legacy.length > 0 ? (
+        <InlineNote>
+          {legacy.length} account{legacy.length === 1 ? "" : "s"} on this profile{" "}
+          {legacy.length === 1 ? "was" : "were"} assigned before per-assignment
+          configuration existed. {legacy.length === 1 ? "It has" : "They have"} no
+          configuration of its own and no fingerprint. Re-tick the account to give it one.
+        </InlineNote>
+      ) : null}
+
+      {assignments.map((a) => {
+        const account = accounts.find((x) => x.id === a.accountId);
+        const duplicate = duplicates.has(a.id);
+        const blocks = a.compliance.blocks;
+        return (
+          <div key={a.id} className="rounded-md border border-hair p-2.5">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <SectionLabel>{account?.label ?? a.accountId}</SectionLabel>
+                {duplicate ? <Badge tone="warn">Duplicate configuration</Badge> : null}
+                {blocks.includes("config-malformed") ? (
+                  <Badge tone="short">Configuration invalid</Badge>
+                ) : null}
+              </div>
+              <Toggle
+                label="Enabled"
+                checked={a.enabled}
+                onCheckedChange={(on) => onEnabled(a.id, on)}
+              />
+            </div>
+
+            {duplicate ? (
+              <InlineNote>
+                This configuration is identical to another assignment on an account of
+                the same provider. That provider&apos;s terms, as recorded, require
+                distinct configurations per account, so this assignment will not be used
+                until the configurations differ. Changing a parameter below updates the
+                fingerprint.
+              </InlineNote>
+            ) : null}
+
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <NumberField
+                label="Spread limit (points)"
+                value={a.config.spreadLimitPoints}
+                onValueChange={(v: number) => onConfig(a.id, { spreadLimitPoints: v })}
+              />
+              <NumberField
+                label="Cooldown (seconds)"
+                value={a.config.cooldownSeconds}
+                onValueChange={(v: number) => onConfig(a.id, { cooldownSeconds: v })}
+              />
+              <NumberField
+                label="Entry sensitivity (1–10)"
+                value={a.config.entrySensitivity}
+                onValueChange={(v: number) => onConfig(a.id, { entrySensitivity: v })}
+              />
+              <SelectField
+                label="Direction"
+                value={a.config.direction}
+                onValueChange={(v: string) => onConfig(a.id, { direction: v as Direction })}
+                options={[
+                  { value: "both", label: "Both" },
+                  { value: "long", label: "Long only" },
+                  { value: "short", label: "Short only" },
+                ]}
+              />
+            </div>
+
+            <p className="mt-2 font-mono text-[10px] text-short break-all">
+              {a.configFingerprint
+                ? `fingerprint ${a.configFingerprint}`
+                : "fingerprint pending — the desk stamps it when the change is saved"}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
