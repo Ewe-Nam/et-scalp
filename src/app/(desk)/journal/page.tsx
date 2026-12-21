@@ -45,6 +45,7 @@ const EVENT_LABEL: Record<JournalEventType, string> = {
   "engine.binding-changed": "Engine binding changed",
   "engine.degraded": "Engine entries unavailable",
   "engine.proposal-rejected": "Engine proposal refused",
+  "strategy.assignment-unverified": "Assignment configuration unverified",
 };
 
 const COMPLIANCE_TYPES: JournalEventType[] = [

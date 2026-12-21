@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setAllLoops, syncLoops } from "./loops";
 import { decideProposal, seedDeskData } from "./reduce";
 import {
   eligibilityFor,
@@ -244,21 +245,38 @@ describe("the resolved account's own limits are the ones applied", () => {
 
 /* ------------------------------------------------ the proposal cannot route */
 
+/**
+ * Phase A4: give the fixture's own accounts their loops.
+ *
+ * `seedDeskData()` now carries `accountLoops` for the *seed* accounts, and
+ * these fixtures replace the account list wholesale — so the loops are
+ * rebuilt here against the accounts the fixture actually declares, and put
+ * into whatever desk-wide state it asked for. This is the same pair of
+ * functions the `setBotState` command uses; the fixture is not reaching for
+ * a test-only back door into the loop map.
+ */
+function withLoops(base: DeskData, now: number): DeskData {
+  return setAllLoops(syncLoops({ ...base, accountLoops: {} }, now), base.botState, now);
+}
+
 function desk(over: Partial<DeskData> = {}): DeskData {
   const base = seedDeskData();
-  return {
-    ...base,
-    providers: PROVIDERS,
-    accounts: [ACC1, ACC2],
-    strategies: [strategy()],
-    defaults: RULES,
-    activeStrategyId: "str-1",
-    selectedAccountId: "acc-1",
-    botState: "Running",
-    simPrices: { XAUUSD: 3750 },
-    engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: Date.now() },
-    ...over,
-  };
+  return withLoops(
+    {
+      ...base,
+      providers: PROVIDERS,
+      accounts: [ACC1, ACC2],
+      strategies: [strategy()],
+      defaults: RULES,
+      activeStrategyId: "str-1",
+      selectedAccountId: "acc-1",
+      botState: "Running",
+      simPrices: { XAUUSD: 3750 },
+      engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: Date.now() },
+      ...over,
+    },
+    Date.now(),
+  );
 }
 
 function proposal(over: Partial<Proposal> = {}): Proposal {
@@ -333,13 +351,34 @@ describe("a proposal cannot choose the account it lands on", () => {
     expect(result.data.positions).toHaveLength(0);
   });
 
-  it("refuses when the selected account is not assigned, with no fallback", () => {
-    const data = desk({
-      strategies: [strategy({ accountIds: ["acc-2"] })],
-      selectedAccountId: "acc-1",
-    });
-    const { result, record } = send(data, proposal());
-    expect(record.outcome.kind).toBe("rejected");
-    expect(result.data.positions).toHaveLength(0);
+  it("lands on the assigned account whatever the operator has selected", () => {
+    /**
+     * The UI selection is not the destination. (Master 04F §3.)
+     *
+     * Before A4 this test asserted the opposite half of the same rule: the
+     * proposal landed on `selectedAccountId` or nowhere, so a strategy
+     * assigned to `acc-2` with `acc-1` selected refused. A4 makes the
+     * selection view state and the assignment the authority, so the correct
+     * assertion is now that the selection has *no* effect — the same desk
+     * routes to `acc-2` whichever account is selected, and never to the
+     * selected-but-unassigned one.
+     */
+    const assigned = { strategies: [strategy({ accountIds: ["acc-2"] })] };
+
+    const viaOne = send(desk({ ...assigned, selectedAccountId: "acc-1" }), proposal());
+    const viaTwo = send(desk({ ...assigned, selectedAccountId: "acc-2" }), proposal());
+
+    for (const r of [viaOne, viaTwo]) {
+      expect((r.record.accounts ?? []).map((a) => a.accountId)).toEqual(["acc-2"]);
+      expect(r.result.data.positions.every((p) => p.accountId === "acc-2")).toBe(true);
+    }
+    // And the selection genuinely made no difference to the verdict.
+    expect(viaOne.record.outcome.kind).toBe(viaTwo.record.outcome.kind);
+  });
+
+  it("never opens on an account that is assigned to nothing", () => {
+    const data = desk({ strategies: [strategy({ accountIds: ["acc-2"] })] });
+    const { result } = send(data, proposal());
+    expect(result.data.positions.filter((p) => p.accountId === "acc-1")).toHaveLength(0);
   });
 });

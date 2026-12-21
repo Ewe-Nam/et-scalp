@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setAllLoops, syncLoops } from "./loops";
 import { advance as advanceWith, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
@@ -137,17 +138,34 @@ const POSITION: SimulatedPosition = {
 };
 
 /** A desk with one account, one strategy and whatever else a case needs. */
+/**
+ * Phase A4: give the fixture's own accounts their loops.
+ *
+ * `seedDeskData()` now carries `accountLoops` for the *seed* accounts, and
+ * these fixtures replace the account list wholesale — so the loops are
+ * rebuilt here against the accounts the fixture actually declares, and put
+ * into whatever desk-wide state it asked for. This is the same pair of
+ * functions the `setBotState` command uses; the fixture is not reaching for
+ * a test-only back door into the loop map.
+ */
+function withLoops(base: DeskData, now: number): DeskData {
+  return setAllLoops(syncLoops({ ...base, accountLoops: {} }, now), base.botState, now);
+}
+
 function desk(over: Partial<DeskData> = {}): DeskData {
-  return {
-    ...seedDeskData(),
-    providers: PROVIDERS,
-    accounts: [ACCOUNT],
-    strategies: [STRATEGY],
-    defaults: RULES,
-    activeStrategyId: STRATEGY.id,
-    selectedAccountId: ACCOUNT.id,
-    ...over,
-  };
+  return withLoops(
+    {
+      ...seedDeskData(),
+      providers: PROVIDERS,
+      accounts: [ACCOUNT],
+      strategies: [STRATEGY],
+      defaults: RULES,
+      activeStrategyId: STRATEGY.id,
+      selectedAccountId: ACCOUNT.id,
+      ...over,
+    },
+    NOW,
+  );
 }
 
 /** The desk with its prices coming from a feed rather than modelled. */
@@ -202,9 +220,37 @@ describe("the loop with nobody watching", () => {
     expect(next.positions[0]?.strategyId).toBe(STRATEGY.id);
   });
 
-  it("opens nothing when the desk has no strategy selected", () => {
-    const data = live(desk({ botState: "Running", activeStrategyId: "" }), { XAUUSD: 3750 });
+  it("opens nothing when the account is assigned to no strategy", () => {
+    /**
+     * The real "nothing to trade" condition, after Phase A4.
+     *
+     * This used to clear `activeStrategyId`, which worked because the UI's
+     * strategy selection was also the loop's routing authority. A4 §3 ends
+     * that, so emptying the selection no longer stops anything — the
+     * account still has its assignment. What does stop it is having no
+     * route at all, which is what is set up here.
+     */
+    const data = live(
+      desk({ botState: "Running", strategies: [{ ...STRATEGY, accountIds: [] }] }),
+      { XAUUSD: 3750 },
+    );
     expect(advance(data, NOW, ALWAYS).data.positions).toHaveLength(0);
+  });
+
+  it("does not let the page's strategy selection redirect the loop", () => {
+    /**
+     * A4 §11: *"UI selection changes do not redirect background
+     * execution."* Clearing the selection a browser happens to be showing
+     * must leave the server trading exactly what it was trading.
+     */
+    const base = live(desk({ botState: "Running" }), { XAUUSD: 3750 });
+    const selected = advance(base, NOW, ALWAYS).data;
+    const cleared = advance({ ...base, activeStrategyId: "", selectedAccountId: "" }, NOW, ALWAYS).data;
+
+    expect(cleared.positions.length).toBe(selected.positions.length);
+    expect(cleared.positions.map((p) => p.accountId)).toEqual(
+      selected.positions.map((p) => p.accountId),
+    );
   });
 
   it("opens nothing while paused", () => {

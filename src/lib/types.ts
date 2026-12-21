@@ -770,7 +770,17 @@ export type JournalEventType =
   /** A bound desk could not open entries, and why. One per episode. */
   | "engine.degraded"
   /** A proposal arrived and was refused by the desk, with a reason. */
-  | "engine.proposal-rejected";
+  | "engine.proposal-rejected"
+  /**
+   * A stored strategy assignment failed load-time fingerprint verification.
+   * (Master 04F §6, Phase A4.)
+   *
+   * Its own type rather than a compliance breach, because it is not one: a
+   * breach is a rule the operator's trading broke, and this is the desk
+   * saying it cannot vouch for what it has stored. The remedies are
+   * different and so is who has to act.
+   */
+  | "strategy.assignment-unverified";
 
 export type Severity = "info" | "success" | "warning" | "error";
 

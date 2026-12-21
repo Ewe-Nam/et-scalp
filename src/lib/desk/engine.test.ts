@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setAllLoops, syncLoops } from "./loops";
 import {
   advance as advanceWith,
   applyCommand as applyCommandWith,
@@ -152,19 +153,36 @@ const POSITION: SimulatedPosition = {
   markedToMarket: false,
 };
 
+/**
+ * Phase A4: give the fixture's own accounts their loops.
+ *
+ * `seedDeskData()` now carries `accountLoops` for the *seed* accounts, and
+ * these fixtures replace the account list wholesale — so the loops are
+ * rebuilt here against the accounts the fixture actually declares, and put
+ * into whatever desk-wide state it asked for. This is the same pair of
+ * functions the `setBotState` command uses; the fixture is not reaching for
+ * a test-only back door into the loop map.
+ */
+function withLoops(base: DeskData, now: number): DeskData {
+  return setAllLoops(syncLoops({ ...base, accountLoops: {} }, now), base.botState, now);
+}
+
 function desk(over: Partial<DeskData> = {}): DeskData {
-  return {
-    ...seedDeskData(),
-    providers: PROVIDERS,
-    accounts: [ACCOUNT],
-    strategies: [STRATEGY],
-    defaults: RULES,
-    activeStrategyId: STRATEGY.id,
-    selectedAccountId: ACCOUNT.id,
-    botState: "Running",
-    simPrices: { XAUUSD: 3750 },
-    ...over,
-  };
+  return withLoops(
+    {
+      ...seedDeskData(),
+      providers: PROVIDERS,
+      accounts: [ACCOUNT],
+      strategies: [STRATEGY],
+      defaults: RULES,
+      activeStrategyId: STRATEGY.id,
+      selectedAccountId: ACCOUNT.id,
+      botState: "Running",
+      simPrices: { XAUUSD: 3750 },
+      ...over,
+    },
+    NOW,
+  );
 }
 
 /** A bound desk: the state under test for everything but the regressions. */
@@ -324,17 +342,57 @@ describe("a proposal the desk refuses", () => {
     expect(refused(data, proposal()).reason).toBe("no-eligible-account");
   });
 
-  it("does not quietly trade a different account", () => {
-    // The generator falls back to any eligible account. The proposal path must
-    // not: an entry on an account the operator was not looking at, under
-    // limits that are not the ones on screen, is the silent choice this whole
-    // design refuses to make.
+  it("does not quietly trade an account the operator never assigned", () => {
+    /**
+     * The no-fallback rule, restated for Phase A4.
+     *
+     * Before A4 a proposal landed on `selectedAccountId` or nowhere, and
+     * this test proved the "or nowhere" half by making the selected account
+     * ineligible while a second eligible account sat beside it. A4 §4
+     * replaces the selection with the stored assignment set, so the test
+     * has to prove the same property against the thing that decides now:
+     * an account the operator did not assign is never traded, however
+     * eligible it is and however badly the assigned ones are doing.
+     *
+     * `acc-2` here is enabled, connected, eligible and running. It is also
+     * assigned to nothing, so it must stay flat.
+     */
+    const other: BrokerAccount = { ...ACCOUNT, id: "acc-2", label: "Other" };
+    const data = bound({
+      accounts: [{ ...ACCOUNT, automationEnabled: false }, other],
+      strategies: [{ ...STRATEGY, accountIds: ["acc-1"] }],
+    });
+    // `automationEnabled: false` is refused by the gate's own eligibility
+    // predicate, before the A2 evidence check, so the reason is the same one
+    // this test asserted before A4 — and it is now reached because `acc-2`
+    // is not a destination at all, rather than because it was not selected.
+    expect(refused(data, proposal()).reason).toBe("no-eligible-account");
+  });
+
+  it("refuses an assigned account on its own merits, without reaching for another", () => {
+    /**
+     * Two assigned accounts, one of them ineligible.
+     *
+     * A4 §4 gives each assigned account its own independent decision, so
+     * the eligible one trades and the ineligible one is refused — and the
+     * refusal appears against *that account*, not swallowed by the other's
+     * acceptance. What must not happen, and is asserted here, is the
+     * ineligible account's own position appearing because a sibling was
+     * allowed to trade.
+     */
     const other: BrokerAccount = { ...ACCOUNT, id: "acc-2", label: "Other" };
     const data = bound({
       accounts: [{ ...ACCOUNT, automationEnabled: false }, other],
       strategies: [{ ...STRATEGY, accountIds: ["acc-1", "acc-2"] }],
     });
-    expect(refused(data, proposal()).reason).toBe("no-eligible-account");
+
+    const { result, record } = send(data, proposal(), "desk-1");
+    const perAccount = record.accounts ?? [];
+
+    expect(perAccount.find((a) => a.accountId === "acc-1")?.outcome.kind).toBe("rejected");
+    expect(perAccount.find((a) => a.accountId === "acc-2")?.outcome.kind).toBe("accepted");
+    // Nothing opened on the account that was refused.
+    expect(result.data.positions.filter((x) => x.accountId === "acc-1")).toHaveLength(0);
   });
 
   it("refuses when the account is not connected", () => {

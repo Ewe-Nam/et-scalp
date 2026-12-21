@@ -25,11 +25,24 @@ import {
   type StrategyAssignment,
 } from "../strategy/assignment";
 import { applyDuplicateBlocks, withDerivedAccountIds } from "../strategy/assignments-view";
+import { effectiveStrategy, primaryRoute } from "./account-routing";
+import {
+  accountLoops,
+  freshLoop,
+  haltLoop,
+  loopRunning,
+  rollupBotState,
+  setAllLoops,
+  syncAssignmentIds,
+  syncLoops,
+  withLoop,
+} from "./loops";
+import { SCHEMA_VERSION } from "./migrate";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
 import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
-import { INITIAL_ENGINE_STATE, type ProposalRecord } from "../engine/types";
+import { INITIAL_ENGINE_STATE, type ProposalOutcome, type ProposalRecord } from "../engine/types";
 import {
   DEGRADED_TEXT,
   admitProposal,
@@ -73,6 +86,22 @@ export const FEED_STALE_MS = 20_000;
 
 /** The journal keeps this many events. Older ones fall off the end. */
 export const JOURNAL_LIMIT = 400;
+
+/**
+ * How many accounts may generate entries in one tick. (Master 04F §4.)
+ *
+ * A4 forbids unbounded work per alarm, and nothing caps how many accounts an
+ * operator adds. Accounts beyond this many are taken on the next tick, in
+ * round-robin, so every account gets its own processing opportunity and a
+ * large desk costs the same per tick as a small one.
+ *
+ * Eight at 2.5 seconds gives a forty-account desk a turn every 12.5 seconds,
+ * which is well inside the cooldowns and frequency limits entries are gated
+ * by anyway. Position management is not windowed — see the entries branch in
+ * `advance`, which explains why a delayed stop would not be acceptable while
+ * a delayed entry is.
+ */
+export const ENTRY_ACCOUNTS_PER_TICK = 8;
 
 let idCounter = 0;
 
@@ -130,6 +159,18 @@ export function seedDeskData(): DeskData {
     dataEpoch: SEED_NOW_MS,
     loggedBreaches: [],
     engine: INITIAL_ENGINE_STATE,
+    /**
+     * A fresh desk is born at the current schema. (Phase A4.)
+     *
+     * Stamped rather than left absent so a new desk is never mistaken for a
+     * v1 blob and run through a migration it does not need. `migrate` is a
+     * no-op when `from === to`, so nothing would break — but a desk that
+     * says what shape it is in is the point of the field.
+     */
+    schemaVersion: SCHEMA_VERSION,
+    accountLoops: Object.fromEntries(
+      SEED_ACCOUNTS.map((a) => [a.id, freshLoop(a, SEED_NOW_MS)]),
+    ),
   };
 }
 
@@ -437,11 +478,23 @@ function withAssignments(
   now: number,
 ): DeskData {
   const flagged = applyDuplicateBlocks(assignments, data.accounts, data.providers, now);
-  return {
+  const viewed: DeskData = {
     ...data,
     assignments: flagged,
     strategies: withDerivedAccountIds(data.strategies, flagged),
   };
+  /**
+   * The loop map follows the accounts and the assignments. (Phase A4.)
+   *
+   * Funnelled through here rather than repeated per command because every
+   * path that can change either of those already comes through this
+   * function: the two account commands, because duplicate blocks depend on
+   * which provider an account belongs to, and the three assignment commands
+   * for the obvious reason. A new account gains a paused loop, a removed one
+   * loses its loop entirely — which is what stops a re-added account from
+   * inheriting the state of the account that used to hold its id.
+   */
+  return syncAssignmentIds(syncLoops(viewed, now), flagged);
 }
 
 export function applyCommand(
@@ -861,8 +914,25 @@ export function applyCommand(
             )
           : null;
 
+      /**
+       * Start or stop the accounts, not just the header. (Phase A4.)
+       *
+       * `botState` is a rollup now, so writing it directly would be writing
+       * a derived value — it would read back as whatever the accounts say on
+       * the next tick, and the button would appear not to work. The command
+       * therefore moves the accounts, and the rollup follows.
+       *
+       * Scope: every account, which is what this control has always meant —
+       * it is the desk's Run/Pause, not an account's. Starting also lifts
+       * halts, because an operator pressing Run after dealing with a loss
+       * limit means to resume, and leaving the halt in place would make the
+       * button silently do nothing. An account-scoped control belongs with
+       * the per-account UI, which is Phase A7.
+       */
+      const moved = setAllLoops(data, state, ctx.now);
+
       return {
-        data: { ...data, botState: state },
+        data: moved,
         events: [
           makeEvent(
             typeMap[state] ?? "bot.pause",
@@ -1016,6 +1086,21 @@ export function applyCommand(
       const now = Date.now();
       return none({ ...seedDeskData(), dataEpoch: now, lastHeartbeat: now });
     }
+
+    /**
+     * Not a state transition, and deliberately inert here.
+     *
+     * Restoring a backup replaces the whole stored blob, which is a storage
+     * operation rather than something a reducer can express: the reducer is
+     * handed the current state and returns the next one, and the next one in
+     * a rollback is a *different* blob that this function has never seen.
+     * The Durable Object handles it, after checking the operator and
+     * verifying the backup. Reaching here means a caller sent it down the
+     * ordinary command path, where it does nothing rather than something
+     * surprising.
+     */
+    case "rollbackSchema":
+      return none(data);
   }
 }
 
@@ -1194,24 +1279,31 @@ export function advance(
   let positions = result.positions;
   const closed = result.closed;
   const simEvents: SimEvent[] = [...result.events];
-  let botState = data.botState;
 
   /* --- 3. entries ------------------------------------------------ */
   //
-  // The one branch that decides where this desk's entries come from.
-  //
-  // An unbound desk is the product as it was before Master 03, down to the
-  // same call with the same arguments: the generator, its gates, its halts.
-  // Nothing above or below this branch changed for it.
+  // The branch that decides where this desk's entries come from, now run
+  // once per account rather than once per desk. (Master 04F §4, Phase A4.)
   //
   // A bound desk does not reach the generator at all. That is the point of
   // binding, and it has to be a branch rather than a filter: a bound desk that
   // called `generateSignals` and discarded the result would still consume its
   // cooldowns and frequency counters, so an engine proposal arriving a moment
   // later would be refused by limits a coin flip had just spent.
+  //
+  // An unbound desk runs each *running* account's own loop, against that
+  // account's own route and that route's own configuration. Three things
+  // changed from the single-account version, and each is a requirement:
+  //
+  //   - the account comes from the loop map, never from `selectedAccountId`;
+  //   - a day-stopping limit halts **that account's loop**, not the desk;
+  //   - an account whose step throws is put into `Error` and the remaining
+  //     accounts are still processed.
   let engine = engineState(data);
+  let next = data;
+  const anyRunning = accountLoops(data).some(({ loop }) => loopRunning(loop));
 
-  if (botState === "Running" && engine.bound) {
+  if (anyRunning && engine.bound) {
     // Proposals are decided when they arrive, not on a tick. All a tick can
     // do here is say why nothing is opening — and say it once.
     const reason = degradedReason(engine, now);
@@ -1231,50 +1323,155 @@ export function advance(
         symbol: null,
       });
     }
-  } else if (botState === "Running") {
-    const signal = generateSignals({
-      accounts: data.accounts,
-      strategies: data.strategies,
-      positions,
-      closedTrades: [...closed, ...data.closedTrades],
-      defaults: data.defaults,
-      overrides: data.overrides,
-      prices,
-      spreads,
-      // What the bot trades, which is the desk's own state rather than a
-      // browser's. With nobody watching there is no "on screen" to read.
-      activeStrategyId: data.activeStrategyId,
-      selectedAccountId: data.selectedAccountId,
-      now,
-      providers: data.providers,
-      operatorId,
-      // Threaded through rather than left to default, so a test can decide
-      // whether an entry appears and pin which gate refused it.
-      random,
-    });
+  } else if (!engine.bound) {
+    /**
+     * Which accounts get a turn this tick.
+     *
+     * A4 §4 forbids unbounded work per alarm, and a desk is not limited in
+     * how many accounts an operator may add. So entries are generated for at
+     * most `ENTRY_ACCOUNTS_PER_TICK` accounts per tick, taken in round-robin
+     * from a cursor that advances every tick. Every account therefore gets
+     * its own processing opportunity on a bounded schedule, and a desk with
+     * forty accounts costs the same per tick as a desk with eight.
+     *
+     * Position management is deliberately **not** windowed — `runEngine`
+     * above ran over the whole book. Delaying an entry by a tick or two is
+     * harmless; delaying a stop is not, and an account whose turn had not
+     * come round would be holding an unmanaged position.
+     */
+    const runnable = accountLoops(next).filter(({ loop }) => loopRunning(loop));
+    const cursor = Number.isInteger(next.loopCursor) ? (next.loopCursor as number) : 0;
+    const window =
+      runnable.length <= ENTRY_ACCOUNTS_PER_TICK
+        ? runnable
+        : Array.from({ length: ENTRY_ACCOUNTS_PER_TICK }, (_, i) =>
+            runnable[(cursor + i) % runnable.length],
+          );
 
-    if (signal.halt) {
-      // A day-stopping limit pauses the bot outright rather than silently
-      // declining each entry. An operator who configured a loss limit should
-      // see it act, not infer it from a quiet desk.
-      botState = "Paused";
-      simEvents.push({
-        type: "risk.circuit-breaker",
-        severity: "warning",
-        message: signal.halt.message,
-        details: { reason: signal.halt.reason, simulated: true, realExecution: false },
-        accountId: signal.halt.accountId,
-        symbol: null,
-      });
-    } else if (signal.opened.length > 0) {
-      positions = [...signal.opened, ...positions];
-      simEvents.push(...signal.events);
+    if (runnable.length > ENTRY_ACCOUNTS_PER_TICK) {
+      next = { ...next, loopCursor: (cursor + ENTRY_ACCOUNTS_PER_TICK) % runnable.length };
+    }
+
+    for (const { account } of window) {
+      /**
+       * One account's whole step, isolated.
+       *
+       * The `try` is the isolation requirement of A4 §11 made real: *"one
+       * account's failure does not prevent another account from being
+       * processed."* Without it a single malformed route would throw out of
+       * the loop and every account after it in the window would silently
+       * lose its turn — and, because the throw would escape `advance`, the
+       * whole tick's position management with it.
+       */
+      try {
+        const route = primaryRoute(next, account.id);
+        if (!route) continue;
+
+        const signal = generateSignals({
+          accounts: next.accounts,
+          // This account's route only. `effectiveStrategy` narrows
+          // `accountIds` to one entry, so the admission gate has no other
+          // account it could possibly fall back to.
+          strategies: [effectiveStrategy(route)],
+          positions,
+          closedTrades: [...closed, ...next.closedTrades],
+          defaults: next.defaults,
+          overrides: next.overrides,
+          prices,
+          spreads,
+          activeStrategyId: route.strategy.id,
+          selectedAccountId: account.id,
+          now,
+          providers: next.providers,
+          operatorId,
+          // Threaded through rather than left to default, so a test can decide
+          // whether an entry appears and pin which gate refused it.
+          random,
+        });
+
+        if (signal.halt) {
+          /**
+           * A day-stopping limit halts **this account** and nothing else.
+           *
+           * Before A4 this line read `botState = "Paused"`, which stopped
+           * every account on the desk because one of them hit its daily loss
+           * cap. The halt has always carried its own `accountId`; it was
+           * simply applied desk-wide. A4 §5 requires the opposite, and
+           * `haltLoop` writes into exactly one key of the loop map.
+           *
+           * The account keeps its open positions and keeps managing them —
+           * a halt blocks new entries, it does not abandon a book.
+           */
+          const before = next;
+          next = haltLoop(
+            next,
+            account.id,
+            signal.halt.reason,
+            signal.halt.message,
+            now,
+          );
+          if (next !== before) {
+            simEvents.push({
+              type: "risk.circuit-breaker",
+              severity: "warning",
+              message: signal.halt.message,
+              details: {
+                reason: signal.halt.reason,
+                accountId: signal.halt.accountId,
+                scope: "account",
+                simulated: true,
+                realExecution: false,
+              },
+              accountId: signal.halt.accountId,
+              symbol: null,
+            });
+          }
+        } else if (signal.opened.length > 0) {
+          positions = [...signal.opened, ...positions];
+          simEvents.push(...signal.events);
+        }
+      } catch (error) {
+        next = withLoop(next, account.id, { botState: "Error" });
+        simEvents.push({
+          type: "connection.error",
+          severity: "error",
+          message:
+            `${account.label} could not be stepped this tick and has been put into error. ` +
+            "Other accounts are unaffected and its existing positions are still managed.",
+          details: {
+            accountId: account.id,
+            detail: error instanceof Error ? error.message : String(error),
+            simulated: true,
+            realExecution: false,
+          },
+          accountId: account.id,
+          symbol: null,
+        });
+      }
     }
   }
 
   const engineChanged = engine !== engineState(data);
+  const loopsChanged = next !== data;
 
-  if (!result.changed && simEvents.length === 0 && botState === data.botState && !engineChanged) {
+  /**
+   * The desk-wide state, recomputed from the accounts rather than carried.
+   *
+   * `botState` is a rollup now (Master 04B §5.4), so it is derived here from
+   * whatever the account loops ended the tick saying, with the aggregation
+   * rules stated in `loops.ts`. Nothing in this function assigns it directly
+   * any more — the line that used to, `botState = "Paused"` on a halt, was
+   * the desk-wide pause that A4 §5 exists to remove.
+   */
+  const botState = rollupBotState(next);
+
+  if (
+    !result.changed &&
+    simEvents.length === 0 &&
+    botState === data.botState &&
+    !engineChanged &&
+    !loopsChanged
+  ) {
     return none({ ...data, lastHeartbeat: now, simPrices });
   }
 
@@ -1282,9 +1479,22 @@ export function advance(
   const realizedFor = (accountId: string) =>
     closed.filter((t) => t.accountId === accountId).reduce((sum, t) => sum + t.pnl, 0);
 
+  /**
+   * Each running account's own heartbeat, stamped with the tick it got.
+   *
+   * Per-account rather than desk-wide because A4 §5 lists heartbeat among
+   * the state that must be isolated: an operator looking at an account that
+   * has not been stepped for a minute needs to see that, not the desk's
+   * aggregate liveness standing in for it.
+   */
+  let stamped = next;
+  for (const { account, loop } of accountLoops(next)) {
+    if (loop.botState === "Running") stamped = withLoop(stamped, account.id, { lastHeartbeat: now });
+  }
+
   return {
     data: {
-      ...data,
+      ...stamped,
       positions,
       closedTrades: closed.length ? [...closed, ...data.closedTrades] : data.closedTrades,
       accounts: markAccounts(data.accounts, positions, now, realizedFor),
@@ -1400,8 +1610,46 @@ export function decideProposal(
       };
     }
 
-    const { positionIds, entryPrice, entrySource } = record.outcome;
-    const accountId = result.positions[0]?.accountId ?? null;
+    const { entrySource } = record.outcome;
+
+    /**
+     * One journal line per account that accepted. (Phase A4.)
+     *
+     * A single proposal can now open on several accounts, and a journal
+     * event carries exactly one `accountId`. Collapsing them into one line
+     * would attribute every position to whichever account happened to be
+     * first, which A4 §9 forbids — *"journal events retain the correct
+     * accountId"* — and would make the history of the other accounts
+     * silently incomplete.
+     *
+     * A single-account desk produces exactly one line, as before.
+     */
+    const events = (record.accounts ?? [])
+      .filter((a) => a.outcome.kind === "accepted")
+      .map((a) => {
+        const outcome = a.outcome as Extract<ProposalOutcome, { kind: "accepted" }>;
+        const mine = result.positions.filter((p) => p.accountId === a.accountId);
+        return makeEvent(
+          "order.filled",
+          "info",
+          `Simulated ${record.direction === "long" ? "buy" : "sell"} setup on ${record.symbol} from an engine proposal: ${mine.length} order(s) at ${outcome.entryPrice}.`,
+          {
+            proposalId: record.proposalId,
+            symbol: record.symbol,
+            entry: outcome.entryPrice,
+            entrySource,
+            stopLoss: mine[0]?.stopLoss ?? null,
+            engineStrategy: record.strategyId,
+            regime: record.regime,
+            setupScore: record.setupScore,
+            positions: outcome.positionIds.length,
+            simulated: true,
+            realExecution: false,
+          },
+          a.accountId,
+          record.symbol,
+        );
+      });
 
     return {
       record,
@@ -1411,28 +1659,7 @@ export function decideProposal(
           engine,
           positions: [...result.positions, ...data.positions],
         },
-        events: [
-          makeEvent(
-            "order.filled",
-            "info",
-            `Simulated ${record.direction === "long" ? "buy" : "sell"} setup on ${record.symbol} from an engine proposal: ${result.positions.length} order(s) at ${entryPrice}.`,
-            {
-              proposalId: record.proposalId,
-              symbol: record.symbol,
-              entry: entryPrice,
-              entrySource,
-              stopLoss: result.positions[0]?.stopLoss ?? null,
-              engineStrategy: record.strategyId,
-              regime: record.regime,
-              setupScore: record.setupScore,
-              positions: positionIds.length,
-              simulated: true,
-              realExecution: false,
-            },
-            accountId,
-            record.symbol,
-          ),
-        ],
+        events,
       },
     };
 }

@@ -23,6 +23,10 @@ import { deskBoundary } from "./boundary";
 import { mutateDesk, type DeskStore, type Gate } from "./critical";
 import { resolveDeskOwner, SESSION_OWNER_HEADER } from "./identity";
 import { fingerprintConfig } from "../strategy/assignment";
+import { applyFingerprintBlocks, describeCheck, verifyStoredAssignments } from "../strategy/verify";
+import type { BackupStore, MigrationFailure } from "./backup";
+import { countTick, ensureSchema, rollbackTo, systemNow } from "./schema";
+import { rollupBotState } from "./loops";
 import type { CommandContext, DeskCommand, DeskData, DeskSnapshot } from "./types";
 
 /**
@@ -111,6 +115,179 @@ export class DeskBot extends DurableObject<Env> {
       Date.now,
     );
     if (result.failed !== undefined) console.warn("[desk] ledger sweep skipped", result.failed);
+  }
+
+  /* --------------------------------------- schema, migration, verification */
+
+  /**
+   * Set once this instance has confirmed the stored schema is current and
+   * has verified every stored assignment fingerprint. (Phase A4.)
+   *
+   * Per instance, not per tick. The two pieces of work behind it — a version
+   * read and a hash per assignment — are cold-start costs, and A4 §6
+   * forbids rehashing every assignment on every tick. A hibernated object
+   * waking up does them again, which is correct: it has just re-read the
+   * blob from disk and has no more reason to trust it than it did the first
+   * time.
+   */
+  private ready = false;
+
+  /** The recorded refusal, when this desk's migration would not go through. */
+  private migrationFailure: MigrationFailure | null = null;
+
+  /** Whether any backup is on disk, so a quiet tick costs no `list`. */
+  private backupsPresent = false;
+
+  /** The storage interface `backup.ts` is written against. */
+  private get backupStore(): BackupStore {
+    return this.ctx.storage as unknown as BackupStore;
+  }
+
+  /**
+   * Bring this instance's stored state up to the current schema, once.
+   *
+   * Called at the top of `fetch` and `alarm` — the two entry points — and
+   * deliberately **not** from `load()`. `load()` is called from inside
+   * `mutateDesk` and from inside the proposal path's own
+   * `blockConcurrencyWhile`, and the migration has to take that gate itself;
+   * entering it from within another one is the nesting this class has always
+   * avoided (see the note on `gate` above).
+   */
+  private async ensureReady(): Promise<void> {
+    if (this.ready) return;
+    await this.migrateIfNeeded();
+    await this.verifyOnLoad();
+    this.ready = true;
+  }
+
+  /**
+   * Bring the stored schema up to date, through the shared sequence.
+   *
+   * The sequence itself — backup, verify, migrate, validate, commit, and
+   * what happens when any of those refuses — lives in `schema.ts`, where it
+   * can be driven by an in-memory store and tested. This method is the
+   * production wiring: the real storage, the real gate, the real clock, and
+   * the in-memory flags that keep an already-current desk from paying for
+   * the check again.
+   */
+  private async migrateIfNeeded(): Promise<void> {
+    const outcome = await ensureSchema(this.gate, this.backupStore, systemNow);
+
+    switch (outcome.kind) {
+      case "current":
+        return;
+      case "migrated":
+        this.cached = outcome.data;
+        this.backupsPresent = true;
+        console.warn(
+          `[desk] migrated schema ${outcome.from} to ${outcome.to}, backup ${outcome.backup}`,
+        );
+        return;
+      case "refused":
+      case "already-refused":
+        this.migrationFailure = outcome.failure;
+        // A refusal always leaves its backup behind, so there is one to
+        // sweep for — and a desk in this state keeps running on the old
+        // schema, which has no `accountLoops` and therefore takes no new
+        // entries at all. Existing positions are still managed every tick.
+        this.backupsPresent = true;
+        if (outcome.kind === "refused") {
+          console.warn("[desk] schema migration refused", outcome.failure.reason);
+        }
+        return;
+    }
+  }
+
+  /**
+   * Re-check every stored assignment fingerprint, once per instance.
+   *
+   * Closes the gap the A3 report recorded as deferred: a fingerprint already
+   * in storage was believed until the next write to that assignment. The
+   * hashing happens outside the gate because it is pure computation over
+   * values already in hand, and the verdicts are applied inside one, through
+   * the ordinary mutation path.
+   *
+   * A verdict carries the fingerprint it judged, so an assignment rewritten
+   * while the hashes were being computed is left alone rather than being
+   * blocked by a verdict about a configuration it no longer has. See
+   * `src/lib/strategy/verify.ts`.
+   */
+  private async verifyOnLoad(): Promise<void> {
+    const data = await this.load();
+    const assignments = data.assignments ?? [];
+    if (assignments.length === 0) return;
+
+    const checks = await verifyStoredAssignments(assignments);
+    if (checks.every((c) => c.verdict === "valid")) return;
+
+    const stepped = await mutateDesk(this.gate, this.store, (loaded) => {
+      const current = loaded.assignments ?? [];
+      const next = applyFingerprintBlocks(current, checks, Date.now());
+      const changed = next.some((a, i) => a !== current[i]);
+      return { data: changed ? { ...loaded, assignments: next } : loaded, events: [] };
+    });
+
+    // One operator-facing line per failed assignment, so the reason is in
+    // the journal rather than only in a compliance block nobody reads.
+    const events: JournalEvent[] = [];
+    for (const check of checks) {
+      const detail = describeCheck(check);
+      if (detail === null) continue;
+      events.push({
+        id: `fp-${check.assignmentId}-${Date.now().toString(36)}`,
+        timestamp: new Date().toISOString(),
+        accountId:
+          stepped.data.assignments?.find((a) => a.id === check.assignmentId)?.accountId ?? null,
+        symbol: null,
+        type: "strategy.assignment-unverified",
+        severity: "warning",
+        message: detail,
+        details: {
+          assignmentId: check.assignmentId,
+          verdict: check.verdict,
+          simulated: true,
+          realExecution: false,
+        },
+      });
+    }
+    await this.appendJournal(events);
+  }
+
+  /**
+   * Count one successful tick toward backup retention, and sweep.
+   *
+   * Called from `tick()` after the tick has completed, and nowhere else:
+   * A4 §8 counts successful completed ticks, not attempts and not the fact
+   * that the new schema was written. Skipped entirely when no backup is on
+   * disk, which is every desk that has already been migrated and swept, so
+   * an ordinary tick costs no extra storage operation.
+   */
+  private async countTickForRetention(): Promise<void> {
+    if (!this.backupsPresent) return;
+    const outcome = await countTick(this.backupStore);
+    if (outcome === null || outcome.remaining.length === 0) this.backupsPresent = false;
+  }
+
+  /**
+   * Put a verified backup back, on an authenticated operator's say-so.
+   *
+   * The checks, the verification and the restore live in `schema.ts`. What
+   * belongs here is what only this object knows: that its cached copy and
+   * its "schema already confirmed" flag are both now stale, because the
+   * desk has just been moved back to an earlier shape and this instance has
+   * to do its schema work again from scratch.
+   */
+  private async rollback(
+    key: string,
+    operatorId: string | null,
+  ): Promise<{ ok: boolean; detail: string }> {
+    const outcome = await rollbackTo(this.gate, this.backupStore, key, operatorId, systemNow);
+    if (!outcome.ok) return outcome;
+
+    this.cached = outcome.data;
+    this.ready = false;
+    this.migrationFailure = null;
+    return { ok: true, detail: outcome.detail };
   }
 
   private async owner(): Promise<string | null> {
@@ -216,6 +393,9 @@ export class DeskBot extends DurableObject<Env> {
     // State first, journal after: the same ordering, and the same reason, as
     // the proposal path below.
     await this.appendJournal(stepped.events);
+    // Only now, with the tick actually completed, does it count toward
+    // backup retention. (Phase A4 — see `countTickForRetention`.)
+    await this.countTickForRetention();
     return stepped.data;
   }
 
@@ -228,7 +408,23 @@ export class DeskBot extends DurableObject<Env> {
    * paused desk with a flat book is woken again by the next poll or command.
    */
   private busy(data: DeskData): boolean {
-    return data.botState === "Running" || data.positions.length > 0;
+    /**
+     * Running by either reckoning, or holding a book. (Phase A4.)
+     *
+     * `botState` is a rollup now, and `advance` recomputes it each tick — so
+     * on a migrated desk the first two terms agree. They can disagree in two
+     * situations and the alarm must survive both: a desk whose accounts have
+     * just been started by a command that has not ticked yet, and a desk
+     * still on the old schema because its migration was refused, whose
+     * stored `botState` is the only thing that says it was running. Keeping
+     * both terms means A4 cannot stop an alarm that would have kept firing
+     * before it.
+     */
+    return (
+      data.botState === "Running" ||
+      rollupBotState(data) === "Running" ||
+      data.positions.length > 0
+    );
   }
 
   private async schedule(data: DeskData): Promise<void> {
@@ -241,6 +437,10 @@ export class DeskBot extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    // The schema is brought current before anything reads the state. An
+    // alarm is one of the two ways into this object, and the only one that
+    // arrives with no request behind it.
+    await this.ensureReady();
     const data = await this.tick();
     if (this.busy(data)) {
       await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
@@ -289,6 +489,11 @@ export class DeskBot extends DurableObject<Env> {
   }
 
   private async handle(request: Request): Promise<Response> {
+    // Same reason as in `alarm`, and before the owner is read: every path
+    // below this line loads the desk, and none of them should be the first
+    // to see an unmigrated blob.
+    await this.ensureReady();
+
     /**
      * Establish, or decline to establish, who this desk belongs to.
      *
@@ -482,6 +687,55 @@ export class DeskBot extends DurableObject<Env> {
           : null,
         now: Date.now(),
       };
+
+      /**
+       * Rollback, handled here rather than in the reducer. (Phase A4.)
+       *
+       * Taken out of the command batch before anything else runs, because
+       * restoring a backup replaces the entire stored blob — the reducer is
+       * handed the current state and returns the next one, and the next one
+       * here is a blob it has never seen. It is also the one command whose
+       * authorisation has to be checked at this level: `ctx.operatorId` is
+       * non-null only on `/api/desk`, which sets it from `session.user.id`.
+       * The engine's authenticated poll reaches this same handler and sets
+       * nothing, so an engine token cannot roll a desk back.
+       *
+       * Answered with its own response rather than a snapshot, so an
+       * operator learns whether the backup verified. Mixing it into a batch
+       * with other commands is refused: the rest of the batch would be
+       * applied to a state that no longer exists.
+       */
+      const rollbacks = commands.filter((c) => c.type === "rollbackSchema");
+      if (rollbacks.length > 0) {
+        if (commands.length !== rollbacks.length || rollbacks.length !== 1) {
+          return new Response("rollbackSchema must be sent on its own", { status: 400 });
+        }
+        const only = rollbacks[0] as Extract<DeskCommand, { type: "rollbackSchema" }>;
+        const outcome = await this.rollback(only.backupKey, ctx.operatorId);
+        if (!outcome.ok) return new Response(outcome.detail, { status: 403 });
+
+        await this.appendJournal([
+          {
+            id: `rb-${Date.now().toString(36)}`,
+            timestamp: new Date().toISOString(),
+            accountId: null,
+            symbol: null,
+            type: "config.changed",
+            severity: "warning",
+            message: `Desk state rolled back by the operator: ${outcome.detail}.`,
+            details: {
+              backupKey: only.backupKey,
+              operator: ctx.operatorId ?? "",
+              simulated: true,
+              realExecution: false,
+            },
+          },
+        ]);
+
+        const data = await this.load();
+        await this.schedule(data);
+        return this.json(await this.snapshot(data));
+      }
 
       /**
        * Fingerprint every assignment write before the reducer runs.

@@ -5,6 +5,7 @@ import type {
 import type {
   BotState,
   BrokerAccount,
+  ConnectionStatus,
   ClosedTrade,
   ComplianceProfile,
   ComplianceRule,
@@ -45,6 +46,64 @@ export interface FeedState {
   quotes: Record<string, Quote>;
   /** Why the last read failed, if it did. */
   failure: QuoteFailureKind | null;
+}
+
+/**
+ * Why an account's loop stopped taking new entries.
+ *
+ * The same vocabulary the admission gate already speaks (`HaltReason` in
+ * `src/lib/sim/admit.ts`), plus the halts that are not risk limits. Declared
+ * here rather than imported to keep `desk/types.ts` free of a dependency on
+ * the simulator, which imports from here.
+ */
+export type LoopHaltReason =
+  | "daily-loss"
+  | "max-drawdown"
+  | "consecutive-losses"
+  /** The account's provider or transport is unavailable. */
+  | "provider-unavailable"
+  /** Stored state could not be verified; new entries refuse until resolved. */
+  | "state-unverified";
+
+/**
+ * One account's own execution loop. (Master 04B §5.4, Phase A4.)
+ *
+ * Before A4 the desk had a single `botState` and a single `selectedAccountId`,
+ * and the loop read both. That made the UI's current selection the execution
+ * routing authority, and it made one account's daily-loss limit pause every
+ * other account on the desk. Both are fixed by giving each account its own
+ * record of what it is doing.
+ *
+ * Read through the accessors in `src/lib/desk/loops.ts`, never by indexing
+ * `accountLoops` directly: a loop whose key is not a real account, or whose
+ * `accountId` disagrees with its key, must not be treated as an account.
+ */
+export interface AccountLoopState {
+  /** Always equal to this record's key in `accountLoops`. Checked on read. */
+  accountId: string;
+  /** What this account is doing. Not the desk-wide rollup. */
+  botState: BotState;
+  /**
+   * Assignments active for this account.
+   *
+   * Populated only from real `StrategyAssignment` records. A legacy account —
+   * one reached through `StrategyProfile.accountIds` with no assignment — has
+   * an empty list here and is resolved through the legacy compatibility path
+   * instead. Master 04E §3.4 forbids manufacturing assignment ids for those.
+   */
+  assignmentIds: string[];
+  connection: ConnectionStatus;
+  lastHeartbeat: number;
+  /** Why this account stopped, if it did. Does not affect other accounts. */
+  halt: { reason: LoopHaltReason; message: string; since: number } | null;
+  /**
+   * Wall-clock anchor this account's daily counters are measured from.
+   *
+   * Carried, not yet consulted. Master 04B §11 (Phase A6) defines the UTC
+   * reset semantics; A4 only has to preserve a value through migration
+   * without inventing day-boundary behaviour that has not been specified.
+   */
+  dailyAnchor: number;
 }
 
 /**
@@ -129,6 +188,39 @@ export interface DeskData {
    * `src/lib/strategy/assignments-view.ts`, where that choice lives.
    */
   assignments?: StrategyAssignment[];
+  /**
+   * Which shape this blob is in. (Master 04B §6.3.1, Phase A4.)
+   *
+   * Absent means 1 — the shape every desk stored before A4 is in. The field
+   * is read, never inferred: a desk is treated as migrated because it says
+   * version 2, not because some field A4 happens to add is present. Inferring
+   * from field presence is how a half-written migration gets mistaken for a
+   * finished one.
+   */
+  schemaVersion?: number;
+  /**
+   * Each account's own execution loop, keyed by `accountId`. (Phase A4.)
+   *
+   * Optional in the type for the same reason `engine` and `assignments` are:
+   * a desk stored before A4 does not carry it, and `DeskData` describes both
+   * the blob that comes off disk and the one that goes back. After migration
+   * every account has a loop; before it, none do.
+   *
+   * Never index this directly. `src/lib/desk/loops.ts` holds the accessors,
+   * and they refuse a loop whose key is not a real account and a loop whose
+   * `accountId` disagrees with its key — neither of which may become an
+   * executable account by accident.
+   */
+  accountLoops?: Record<string, AccountLoopState>;
+  /**
+   * Where the bounded per-tick entry window starts next. (Phase A4.)
+   *
+   * Only meaningful on a desk with more running accounts than one tick
+   * generates entries for; absent and zero mean the same thing. Stored
+   * rather than derived so the round-robin survives a hibernation, which is
+   * what stops the first few accounts in the list from getting every turn.
+   */
+  loopCursor?: number;
 }
 
 /** What a reader gets back: the owned state plus the recent journal. */
@@ -235,6 +327,20 @@ export type DeskCommand =
   | { type: "ingestProposal"; proposal: Proposal; receivedAt: number; deskId: string | null }
   /** An authenticated agent poll reached the Worker for this desk. */
   | { type: "recordEngineSeen"; at: number }
+  /**
+   * Restore a verified pre-migration backup. (Master 04B §6.3.6, Phase A4.)
+   *
+   * Operator-only and deliberately narrow: it names the backup to restore and
+   * the schema version to return to, and it is the only path that can put a
+   * previously stored blob back. There is no general "write this to storage"
+   * command, because that is what a rollback would become if it accepted the
+   * state rather than the key of a backup the desk itself wrote.
+   *
+   * The Durable Object checks the operator and verifies the backup before
+   * acting; the reducer never sees this command, because restoring a whole
+   * blob is a storage operation rather than a state transition.
+   */
+  | { type: "rollbackSchema"; backupKey: string }
   | { type: "resetDesk" };
 
 /**

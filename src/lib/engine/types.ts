@@ -481,6 +481,41 @@ export interface ProposalRecord {
   expiresAt: number;
   /** When the desk took delivery, by the desk's clock, not the engine's. */
   receivedAt: number;
+  /**
+   * The desk's answer, as one verdict.
+   *
+   * Unchanged in shape and meaning, and still the only thing returned on the
+   * wire. When a proposal resolves to several accounts (Phase A4) this is the
+   * rollup of `accounts` below: accepted if any account accepted, carrying
+   * every position it opened; otherwise the first account's refusal, in the
+   * desk's own account order. A desk with one running account — which is
+   * every desk before an operator starts a second one — produces exactly the
+   * record it produced before A4.
+   */
+  outcome: ProposalOutcome;
+  /**
+   * What each destination account decided, where more than routing was
+   * involved. (Master 04F §4, Phase A4.)
+   *
+   * Optional, and absent for every refusal taken before accounts are
+   * resolved at all — an unbound desk, a wrong desk, an expired proposal, a
+   * disconnected engine. Those are facts about the desk and have no
+   * per-account story to tell.
+   *
+   * Added rather than replacing `outcome` deliberately. Master 04B §3.4
+   * requires the ledger entry to hold the set of per-account outcomes once
+   * one proposal id can map to several decisions, and A4 §9 requires any
+   * change here to be isolated and explained. Keeping `outcome` as a
+   * truthful rollup means the engine protocol, the Python agent's reading of
+   * `outcome.kind` / `reason` / `control` / `positionIds`, and the stored
+   * records of every proposal decided before A4 all stay valid.
+   */
+  accounts?: ProposalAccountOutcome[];
+}
+
+/** One destination account's own decision on a proposal. */
+export interface ProposalAccountOutcome {
+  accountId: string;
   outcome: ProposalOutcome;
 }
 

@@ -14,6 +14,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { setAllLoops, syncLoops } from "./loops";
 import {
   ownerOf,
   resolveDeskOwner,
@@ -173,19 +174,36 @@ const STRATEGY: StrategyProfile = {
 
 const { account: ELIGIBLE, providers: PROVIDERS } = eligibleAccount(BASE);
 
+/**
+ * Phase A4: give the fixture's own accounts their loops.
+ *
+ * `seedDeskData()` now carries `accountLoops` for the *seed* accounts, and
+ * these fixtures replace the account list wholesale — so the loops are
+ * rebuilt here against the accounts the fixture actually declares, and put
+ * into whatever desk-wide state it asked for. This is the same pair of
+ * functions the `setBotState` command uses; the fixture is not reaching for
+ * a test-only back door into the loop map.
+ */
+function withLoops(base: DeskData, now: number): DeskData {
+  return setAllLoops(syncLoops({ ...base, accountLoops: {} }, now), base.botState, now);
+}
+
 function desk(): DeskData {
   const base = seedDeskData();
-  return {
-    ...base,
-    providers: PROVIDERS,
-    accounts: [ELIGIBLE],
-    strategies: [STRATEGY],
-    activeStrategyId: STRATEGY.id,
-    selectedAccountId: "acc-1",
-    botState: "Running",
-    simPrices: { XAUUSD: 3750 },
-    engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: NOW },
-  };
+  return withLoops(
+    {
+      ...base,
+      providers: PROVIDERS,
+      accounts: [ELIGIBLE],
+      strategies: [STRATEGY],
+      activeStrategyId: STRATEGY.id,
+      selectedAccountId: "acc-1",
+      botState: "Running",
+      simPrices: { XAUUSD: 3750 },
+      engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: NOW },
+    },
+    NOW,
+  );
 }
 
 const proposal = (deskId: string): Proposal => ({

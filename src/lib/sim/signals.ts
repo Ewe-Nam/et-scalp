@@ -64,7 +64,7 @@ export interface SignalResult {
   opened: SimulatedPosition[];
   events: SimEvent[];
   /** Set when a limit blocked entries, so the caller can pause and say why. */
-  halt: { accountId: string; reason: HaltReason; message: string } | null;
+  halt: { accountId: string; reason: Exclude<HaltReason, null>; message: string } | null;
 }
 
 /**

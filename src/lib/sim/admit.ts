@@ -183,7 +183,13 @@ export type AdmissionBlock =
 
 export type AccountGate =
   | { kind: "ok"; account: BrokerAccount; strategy: StrategyProfile; rules: RiskRuleSet; metrics: ReturnType<typeof computeMetrics> }
-  | { kind: "halt"; accountId: string; reason: HaltReason; message: string }
+  /**
+   * A halt always names which limit stopped the day. `HaltReason` includes
+   * `null` for "nothing halted", which this variant can never mean — it only
+   * exists because something did. Excluding it here lets callers act on the
+   * reason without inventing a default for a case that cannot arise.
+   */
+  | { kind: "halt"; accountId: string; reason: Exclude<HaltReason, null>; message: string }
   | {
       kind: "blocked";
       reason: AdmissionBlock;

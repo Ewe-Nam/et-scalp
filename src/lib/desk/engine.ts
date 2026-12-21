@@ -7,12 +7,22 @@ import {
   type EngineConnectivity,
   type EntrySource,
   type Proposal,
+  type ProposalAccountOutcome,
+  type ProposalOutcome,
   type ProposalRecord,
 } from "../engine/types";
 import { symbolMeta } from "../mock/symbols";
-import { accountGate, buildPositions, symbolGate, targetsFor } from "../sim/admit";
+import {
+  accountGate,
+  buildPositions,
+  symbolGate,
+  targetsFor,
+  type AdmissionContext,
+} from "../sim/admit";
 import type { PriceMap } from "../sim/engine";
 import type { PositionOrigin, SimulatedPosition, TakeProfitTarget } from "../types";
+import { effectiveStrategy, primaryRoute, type AccountRoute } from "./account-routing";
+import { accountLoops, loopRunning } from "./loops";
 import type { DeskData } from "./types";
 
 /**
@@ -350,60 +360,139 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
     return no("engine-not-connected", connectivity(state, now));
   }
 
-  const ctx = {
-    accounts: data.accounts,
-    strategies: data.strategies,
-    positions: data.positions,
-    closedTrades: data.closedTrades,
-    defaults: data.defaults,
-    overrides: data.overrides,
-    prices,
-    spreads,
-    activeStrategyId: data.activeStrategyId,
-    selectedAccountId: data.selectedAccountId,
-    now,
-    providers: data.providers,
-    /**
-     * The desk's own owner, not anything the proposal said.
-     *
-     * `deskId` arrives from the Durable Object, which read it from its own
-     * storage — written once from the authenticated session that created the
-     * desk. The proposal's `deskId` field was already checked against this
-     * one above and is not used here; an engine that renamed itself the
-     * operator would still be refused, because this value never came from
-     * the engine at all.
-     */
-    operatorId: deskId,
-  };
+  /**
+   * Where this proposal may land. (Master 04F §4, Phase A4.)
+   *
+   * Resolved entirely from stored desk state: the accounts whose own loop is
+   * running, each with a usable route out of the assignment model. The
+   * proposal contributes nothing to this. It carries `strategyId`, which is
+   * the *engine's* label for its own strategy — `"test-harness"`,
+   * `"engine-strat"` — and has never been a desk strategy id, so it could
+   * not be a routing key even if the brief permitted one; and it carries no
+   * `accountId` at all, which Master 04B §5.5 forbids adding.
+   *
+   * Before A4 this resolved to `selectedAccountId`, the account the operator
+   * happened to have open on screen. The set is now the operator's stored
+   * configuration instead, which is both what A4 §3 requires and the
+   * stronger property: a desk nobody is looking at routes the same way.
+   */
+  const targets: AccountRoute[] = [];
+  for (const { account, loop } of accountLoops(data)) {
+    if (!loopRunning(loop)) continue;
+    const route = primaryRoute(data, account.id);
+    if (route) targets.push(route);
+  }
 
-  // No fallback account. A proposal must land on the account the operator
-  // selected or on none at all.
+  if (targets.length === 0) return no("no-eligible-account");
+
+  /**
+   * One independent decision per account, each through the whole gate.
+   *
+   * Not one decision fanned out: Master 04B §3.3 is explicit that resolving
+   * to several accounts means *"several independent decisions, each through
+   * the full gate with its own limits"*, and the correlated-risk warning
+   * `admit.ts` has always carried stands. Each account resolves its own
+   * rules, its own metrics, its own cooldowns and its own eligibility.
+   *
+   * Positions accumulate as the loop runs, so a desk-wide exposure cap sees
+   * what the accounts before it in the order just opened. The order is the
+   * desk's own stored account order, so this is deterministic.
+   */
+  const perAccount: ProposalAccountOutcome[] = [];
+  const opened: SimulatedPosition[] = [];
+
+  for (const route of targets) {
+    const ctx = {
+      accounts: data.accounts,
+      // This route's own strategy, with this route's own configuration and
+      // `accountIds` narrowed to this one account. The gate's eligibility
+      // predicate therefore has no other account it could reach.
+      strategies: [effectiveStrategy(route)],
+      positions: [...opened, ...data.positions],
+      closedTrades: data.closedTrades,
+      defaults: data.defaults,
+      overrides: data.overrides,
+      prices,
+      spreads,
+      activeStrategyId: route.strategy.id,
+      selectedAccountId: route.accountId,
+      now,
+      providers: data.providers,
+      /**
+       * The desk's own owner, not anything the proposal said.
+       *
+       * `deskId` arrives from the Durable Object, which read it from its own
+       * storage — written once from the authenticated session that created
+       * the desk. The proposal's `deskId` field was already checked against
+       * this one above and is not used here; an engine that renamed itself
+       * the operator would still be refused, because this value never came
+       * from the engine at all.
+       */
+      operatorId: deskId,
+    };
+
+    const decided = admitOnRoute(ctx, data, route, proposal, prices, now);
+    perAccount.push({ accountId: route.accountId, outcome: decided.outcome });
+    if (decided.outcome.kind === "accepted") opened.push(...decided.positions);
+  }
+
+  return rollup(proposal, receivedAt, perAccount, opened);
+}
+
+/** One account's whole decision: the gate, the price, the risk, the sizing. */
+function admitOnRoute(
+  ctx: AdmissionContext,
+  data: DeskData,
+  route: AccountRoute,
+  proposal: Proposal,
+  prices: PriceMap,
+  now: number,
+): { outcome: ProposalOutcome; positions: SimulatedPosition[] } {
+  const refuse = (
+    reason: DeskRejection,
+    control?: string,
+  ): { outcome: ProposalOutcome; positions: SimulatedPosition[] } => ({
+    positions: [],
+    outcome: {
+      kind: "rejected",
+      reason,
+      detail: REJECTION_TEXT[reason],
+      ...(control ? { control } : {}),
+    },
+  });
+
+  // No fallback account. `effectiveStrategy` has already narrowed this
+  // route's `accountIds` to one entry, so the flag and the data now say the
+  // same thing in two independent ways.
   const gate = accountGate(ctx, { allowAnyEligibleAccount: false });
-  if (gate.kind === "halt") return no("limit-halt");
+  if (gate.kind === "halt") return refuse("limit-halt");
   if (gate.kind === "blocked") {
-    if (gate.reason === "no-strategy") return no("no-strategy");
-    if (gate.reason === "no-eligible-account") return no("no-eligible-account");
-    if (gate.reason === "account-not-connected") return no("account-not-connected");
+    if (gate.reason === "no-strategy") return refuse("no-strategy");
+    if (gate.reason === "no-eligible-account") return refuse("no-eligible-account");
+    if (gate.reason === "account-not-connected") return refuse("account-not-connected");
     // Named rather than folded into `risk-blocked`: these are not limits an
     // operator can raise, and saying "risk" would send them to the wrong
     // screen entirely.
     if (gate.reason === "automation-not-permitted") {
-      return no("automation-not-permitted", gate.refusal ?? gate.reason);
+      return refuse("automation-not-permitted", gate.refusal ?? gate.reason);
     }
-    if (gate.reason === "unsafe-risk-config") return no("unsafe-risk-config", gate.reason);
-    return no("risk-blocked", gate.reason);
+    if (gate.reason === "unsafe-risk-config") return refuse("unsafe-risk-config", gate.reason);
+    return refuse("risk-blocked", gate.reason);
   }
 
-  if (!gate.strategy.symbols.includes(proposal.symbol)) return no("symbol-not-in-strategy");
+  // The symbols of *this assignment's* configuration, not the parent
+  // strategy's. Two accounts running the same strategy with different symbol
+  // lists each answer for themselves.
+  if (!gate.strategy.symbols.includes(proposal.symbol)) return refuse("symbol-not-in-strategy");
 
   const resolved = resolveEntryPrice(data, proposal, prices, now);
-  if ("rejection" in resolved) return no(resolved.rejection);
+  if ("rejection" in resolved) return refuse(resolved.rejection);
 
   const sym = symbolGate(ctx, gate, proposal.symbol);
   if (sym.kind === "blocked") {
-    if (sym.reason === "symbol-not-priced") return no("no-quote", sym.reason);
-    if (sym.reason === "unsafe-risk-config") return no("unsafe-risk-config", sym.reason);
-    return no("risk-blocked", sym.reason);
+    if (sym.reason === "symbol-not-priced") return refuse("no-quote", sym.reason);
+    if (sym.reason === "unsafe-risk-config") return refuse("unsafe-risk-config", sym.reason);
+    return refuse("risk-blocked", sym.reason);
   }
 
   const long = proposal.direction === "long";
@@ -412,12 +501,12 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
   // Re-checked against the price the desk resolved, not the one the proposal
   // carried. For a market order those are different numbers, and the schema
   // check at the edge could only ever test the proposal against itself.
-  if (long && proposal.stopLoss >= entry) return no("stop-on-wrong-side");
-  if (!long && proposal.stopLoss <= entry) return no("stop-on-wrong-side");
+  if (long && proposal.stopLoss >= entry) return refuse("stop-on-wrong-side");
+  if (!long && proposal.stopLoss <= entry) return refuse("stop-on-wrong-side");
 
   const meta = symbolMeta(proposal.symbol);
   const targets = targetsFromProposal(proposal, entry, meta.pipSize, sym.symbolRules);
-  if ("rejection" in targets) return no(targets.rejection);
+  if ("rejection" in targets) return refuse(targets.rejection);
 
   const origin: PositionOrigin = {
     kind: "engine-proposal",
@@ -445,8 +534,50 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
     origin,
     // Two proposals admitted in the same millisecond would otherwise collide
     // on id. The proposal id is unique by contract, so a slice of it is too.
-    idSuffix: proposal.proposalId.slice(0, 8),
+    // The account id joins it because one proposal can now open on several
+    // accounts in the same millisecond, which would collide on the slice
+    // alone.
+    idSuffix: `${proposal.proposalId.slice(0, 8)}-${route.accountId}`,
   });
+
+  return {
+    positions,
+    outcome: {
+      kind: "accepted",
+      positionIds: positions.map((p) => p.id),
+      entryPrice: entry,
+      entrySource: resolved.source,
+    },
+  };
+}
+
+/**
+ * Fold the per-account decisions into the one record the engine receives.
+ *
+ * Accepted if any account accepted, carrying every position opened and the
+ * entry price of the first acceptance. Otherwise the **first** refusal in
+ * the desk's own account order — deterministic, and the one an operator
+ * reading a single-account desk would expect, because on such a desk it is
+ * the only one.
+ */
+function rollup(
+  proposal: Proposal,
+  receivedAt: number,
+  perAccount: ProposalAccountOutcome[],
+  positions: SimulatedPosition[],
+): AdmissionResult {
+  const accepted = perAccount.filter((a) => a.outcome.kind === "accepted");
+  const head = accepted[0]?.outcome ?? perAccount[0].outcome;
+
+  const outcome: ProposalOutcome =
+    head.kind === "accepted"
+      ? {
+          kind: "accepted",
+          positionIds: positions.map((p) => p.id),
+          entryPrice: head.entryPrice,
+          entrySource: head.entrySource,
+        }
+      : head;
 
   return {
     positions,
@@ -461,12 +592,8 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
       createdAt: proposal.createdAt,
       expiresAt: proposal.expiresAt,
       receivedAt,
-      outcome: {
-        kind: "accepted",
-        positionIds: positions.map((p) => p.id),
-        entryPrice: entry,
-        entrySource: resolved.source,
-      },
+      outcome,
+      accounts: perAccount,
     },
   };
 }

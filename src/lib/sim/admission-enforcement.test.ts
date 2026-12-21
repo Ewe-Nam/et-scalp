@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { setAllLoops, syncLoops } from "../desk/loops";
 import { accountGate } from "./admit";
 import { generateSignals } from "./signals";
 import { admitProposal } from "../desk/engine";
@@ -415,21 +416,38 @@ describe("risk override safety", () => {
 
 /* ======================================================= entry-path parity */
 
+/**
+ * Phase A4: give the fixture's own accounts their loops.
+ *
+ * `seedDeskData()` now carries `accountLoops` for the *seed* accounts, and
+ * these fixtures replace the account list wholesale — so the loops are
+ * rebuilt here against the accounts the fixture actually declares, and put
+ * into whatever desk-wide state it asked for. This is the same pair of
+ * functions the `setBotState` command uses; the fixture is not reaching for
+ * a test-only back door into the loop map.
+ */
+function withLoops(base: DeskData, now: number): DeskData {
+  return setAllLoops(syncLoops({ ...base, accountLoops: {} }, now), base.botState, now);
+}
+
 function desk(over: Partial<DeskData> = {}): DeskData {
   const base = seedDeskData();
-  return {
-    ...base,
-    providers: PROVIDERS,
-    accounts: [ELIGIBLE],
-    strategies: [STRATEGY],
-    defaults: RULES,
-    activeStrategyId: STRATEGY.id,
-    selectedAccountId: "acc-1",
-    botState: "Running",
-    simPrices: { XAUUSD: 3750 },
-    engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: NOW },
-    ...over,
-  };
+  return withLoops(
+    {
+      ...base,
+      providers: PROVIDERS,
+      accounts: [ELIGIBLE],
+      strategies: [STRATEGY],
+      defaults: RULES,
+      activeStrategyId: STRATEGY.id,
+      selectedAccountId: "acc-1",
+      botState: "Running",
+      simPrices: { XAUUSD: 3750 },
+      engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: NOW },
+      ...over,
+    },
+    NOW,
+  );
 }
 
 function proposal(over: Partial<Proposal> = {}): Proposal {
@@ -537,15 +555,34 @@ describe("both entry paths enforce the same decision", () => {
   });
 
   it("the engine cannot choose a different account by changing proposal fields", () => {
+    /**
+     * The property is unchanged by Phase A4; the proof is stronger.
+     *
+     * Before A4 this leaned on `selectedAccountId` being the ineligible
+     * account, so a proposal naming the eligible one was refused. That
+     * worked, but it proved the selection won rather than that the proposal
+     * lost. A4 removes the selection from routing entirely, so the direct
+     * assertion is now available and is the one made here: adding an
+     * `accountId` to the proposal changes **nothing at all** about the
+     * decision — same verdict, same destination set, same per-account
+     * outcomes. A field the desk does not read cannot be a lever.
+     */
     const other = eligibleAccount({ ...BASE, id: "acc-2", label: "Other" }).account;
-    const data = desk({
-      accounts: [INELIGIBLE, other],
-      strategies: [{ ...STRATEGY, accountIds: ["acc-1", "acc-2"] }],
-    });
-    // The proposal names the eligible account. The desk's own selection is
-    // the ineligible one, and that is the one that decides.
-    const r = send(data, proposal({ accountId: "acc-2" } as Partial<Proposal>));
-    expect(r.record.outcome.kind).toBe("rejected");
+    const build = () =>
+      desk({
+        accounts: [INELIGIBLE, other],
+        strategies: [{ ...STRATEGY, accountIds: ["acc-1", "acc-2"] }],
+      });
+
+    const plain = send(build(), proposal());
+    const named = send(build(), proposal({ accountId: "acc-2" } as Partial<Proposal>));
+
+    expect(named.record.outcome).toEqual(plain.record.outcome);
+    expect(named.record.accounts).toEqual(plain.record.accounts);
+
+    // And the ineligible account is still refused, on its own line.
+    const mine = (named.record.accounts ?? []).find((a) => a.accountId === "acc-1");
+    expect(mine?.outcome.kind).toBe("rejected");
   });
 });
 
