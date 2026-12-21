@@ -350,7 +350,7 @@ fingerprinting path in `bot.ts` is **not** covered by an integration test — se
 Implementation and this report were committed together on
 `feature/python-engine-foundation` and pushed. `main` was not modified.
 
-- Final commit: `COMMIT_PLACEHOLDER`
+- Final commit: `afff2a358360020953551f4e159287e96ad3341e`
 - Working tree after commit: clean
 
 ## 15. Limitations, unresolved questions, deferred work
