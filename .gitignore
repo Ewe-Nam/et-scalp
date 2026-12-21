@@ -4,7 +4,12 @@ out
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
-.env*.local
+# Every env file, anywhere, not just the exact names we thought of.
+# This was `.env*.local` plus an exact `engine/.env`, which left a
+# `.env.bak-*` backup of a real env file untracked but perfectly
+# committable, agent token and all. Templates are named back in below.
+.env*
+!.env.example
 /dist/
 .vinext/
 .cloudflare/
@@ -19,11 +24,12 @@ drizzle/seed-*.sql
 skills-lock.json
 .claude/skills/
 
-# The Python engine. Its virtualenv, its secrets and its caches.
+# The Python engine. Its virtualenv and its caches.
 # engine/.env holds ENGINE_AGENT_TOKEN and must never be committed;
 # engine/.env.example carries placeholders only and belongs in the repo.
+# Both are handled by the `.env*` rule above, which also covers the
+# backups and variants the old exact-match rule here did not.
 engine/.venv/
-engine/.env
 engine/**/__pycache__/
 engine/.pytest_cache/
 engine/.ruff_cache/
