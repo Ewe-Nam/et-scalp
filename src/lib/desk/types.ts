@@ -26,6 +26,7 @@ import type {
 } from "../types";
 import type { FeedStatus, Quote, QuoteFailureKind } from "../quotes/types";
 import type { DeskEngineState, Proposal } from "../engine/types";
+import type { NewsPolicy, NewsStatus } from "../news/calendar";
 import type { RecordedDecision } from "../strategy/decision";
 
 /**
@@ -231,6 +232,16 @@ export interface DeskData {
    * what stops the first few accounts in the list from getting every turn.
    */
   loopCursor?: number;
+  /**
+   * Which scheduled events close entries, and for how long. (Master 04G.2.)
+   *
+   * The operator's, desk-wide. Absent means the proposed starting values in
+   * `src/lib/news/calendar.ts`. Whether an account heeds it at all is that
+   * account's own `newsBlackout`.
+   */
+  newsPolicy?: NewsPolicy;
+  /** The calendar as of the last tick, or null when no running account uses it. */
+  news?: NewsStatus | null;
 }
 
 /** What a reader gets back: the owned state plus the recent journal. */
@@ -296,6 +307,8 @@ export type DeskCommand =
   | { type: "renameStrategy"; id: string; name: string }
   | { type: "removeStrategy"; id: string }
   | { type: "setDefaults"; patch: Partial<RiskRuleSet> }
+  /** Replace the news policy. The desk checks it and names the version. */
+  | { type: "setNewsPolicy"; policy: Omit<NewsPolicy, "version"> }
   | { type: "setOverride"; kind: RiskScopeKind; key: string | undefined; patch: Partial<RiskRuleSet> }
   | { type: "clearOverrideField"; kind: RiskScopeKind; key: string | undefined; field: keyof RiskRuleSet }
   | { type: "clearScope"; kind: RiskScopeKind; key?: string }

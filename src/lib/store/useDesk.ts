@@ -29,6 +29,7 @@ import type {
   StrategyProfile,
   Timeframe,
 } from "../types";
+import type { NewsPolicy } from "../news/calendar";
 import type { DeskCommand, DeskData, DeskSnapshot, FeedState } from "../desk/types";
 import { JOURNAL_LIMIT, applyCommand, newId, seedDeskData } from "../desk/reduce";
 
@@ -133,6 +134,7 @@ export interface DeskState extends DeskSnapshot {
   removeStrategy: (id: string) => void;
 
   setDefaults: (patch: Partial<RiskRuleSet>) => void;
+  setNewsPolicy: (policy: Omit<NewsPolicy, "version">) => void;
   setOverride: (kind: RiskScopeKind, key: string | undefined, patch: Partial<RiskRuleSet>) => void;
   clearOverrideField: (kind: RiskScopeKind, key: string | undefined, field: keyof RiskRuleSet) => void;
   clearScope: (kind: RiskScopeKind, key?: string) => void;
@@ -224,6 +226,8 @@ function deskDataOf(s: DeskState): DeskData {
     // Needed by the optimistic replay so same-provider duplicate detection
     // sees the assignments that already exist, not an empty list.
     assignments: s.assignments,
+    newsPolicy: s.newsPolicy,
+    news: s.news,
   };
 }
 
@@ -401,6 +405,7 @@ export const useDesk = create<DeskState>()(
 
         /* --- risk ------------------------------------------------- */
         setDefaults: (patch) => dispatch({ type: "setDefaults", patch }),
+        setNewsPolicy: (policy) => dispatch({ type: "setNewsPolicy", policy }),
         setOverride: (kind, key, patch) => dispatch({ type: "setOverride", kind, key, patch }),
         clearOverrideField: (kind, key, field) =>
           dispatch({ type: "clearOverrideField", kind, key, field }),

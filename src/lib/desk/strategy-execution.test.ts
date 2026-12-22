@@ -117,7 +117,7 @@ describe("determinism", () => {
   it("has no source of randomness in the decision path", () => {
     for (const file of [
       "../sim/signals.ts", "../sim/admit.ts", "../strategy/rules.ts",
-      "../strategy/sessions.ts", "../strategy/market-data.ts", "../strategy/parameters.ts",
+      "../news/calendar.ts", "../strategy/sessions.ts", "../strategy/market-data.ts", "../strategy/parameters.ts",
     ]) {
       const code = readFileSync(new URL(file, import.meta.url), "utf8")
         .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -162,7 +162,7 @@ describe("each account trades its own configuration", () => {
       [{ direction: "short" }, "XAUUSD", "direction-not-allowed"],
       [{ sessions: ["Tokyo"] }, "*", "outside-session"],
       [{ customWindow: { enabled: true, start: "13:00", end: "14:00" } }, "*", "outside-custom-window"],
-      [{ newsBlackout: true }, "*", "news-data-unavailable"],
+      [{ newsBlackout: true }, "*", "news-feed-unavailable"],
       [{ spreadLimitPoints: 19 }, "XAUUSD", "spread-too-wide"],
       [{ kind: "breakout" }, "XAUUSD", "no-setup"],
       [{ timeframe: "1m" }, "XAUUSD", "candles-unavailable"],
@@ -365,7 +365,7 @@ describe("engine proposals are held to the account's own configuration", () => {
       "acc-2": ["strategy-config-blocked", "direction-not-allowed"],
       "acc-3": ["strategy-config-blocked", "outside-session"],
       "acc-4": ["strategy-config-blocked", "outside-custom-window"],
-      "acc-5": ["strategy-config-blocked", "news-data-unavailable"],
+      "acc-5": ["strategy-config-blocked", "news-feed-unavailable"],
     });
   });
 });

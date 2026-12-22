@@ -33,8 +33,9 @@ const PERIODS = chronological([
 ]);
 
 /**
- * What the strategy editor gives a new gold strategy, with news blackout
- * switched off because no news source exists. (`StrategyWorkspace.tsx`)
+ * What the strategy editor gave a new gold strategy at 04G.1, with news
+ * blackout off because there is no historical calendar to replay. Since
+ * 04G.2 the default session is Tokyo; the `tokyo` variants run that.
  */
 const CONFIG: StrategyAssignmentConfig = {
   kind: "momentum-pullback",
@@ -69,10 +70,12 @@ function read(timeframe: Timeframe): Dataset {
 }
 
 const inSession = (t: number) => sessionOpen("London", t) || sessionOpen("New York", t);
+const inTokyo = (t: number) => sessionOpen("Tokyo", t);
 
-type Variant = "costed" | "before-costs" | "no-cap" | "no-cap-before-costs" | "no-cap-favourable-first" | "no-cap-one-minute-late" | "no-cap-one-pip-slippage" | "as-shipped";
+type Variant = "costed" | "before-costs" | "no-cap" | "no-cap-before-costs" | "no-cap-favourable-first" | "no-cap-one-minute-late" | "no-cap-one-pip-slippage" | "as-shipped"
+  | "tokyo" | "tokyo-no-cap" | "tokyo-no-cap-before-costs" | "tokyo-as-shipped";
 
-const MODELS: Record<Variant, { model?: Partial<ExecutionModel>; cap?: false; equity?: "running"; at: number[] }> = {
+const MODELS: Record<Variant, { model?: Partial<ExecutionModel>; cap?: false; equity?: "running"; tokyo?: true; at: number[] }> = {
   costed: { at: SENSITIVITIES },
   "before-costs": { model: { prices: "paper-desk" }, at: SENSITIVITIES },
   // The shipped 55-point cap refuses most gold entries from late 2023 on, so
@@ -83,6 +86,10 @@ const MODELS: Record<Variant, { model?: Partial<ExecutionModel>; cap?: false; eq
   "no-cap-one-minute-late": { cap: false, model: { delayBars: 1 }, at: [5] },
   "no-cap-one-pip-slippage": { cap: false, model: { slippagePips: 1 }, at: [5] },
   "as-shipped": { equity: "running", at: SENSITIVITIES },
+  tokyo: { tokyo: true, at: SENSITIVITIES },
+  "tokyo-no-cap": { tokyo: true, cap: false, at: SENSITIVITIES },
+  "tokyo-no-cap-before-costs": { tokyo: true, cap: false, model: { prices: "paper-desk" }, at: SENSITIVITIES },
+  "tokyo-as-shipped": { tokyo: true, equity: "running", at: SENSITIVITIES },
 };
 
 interface Row {
@@ -105,7 +112,7 @@ async function run(kind: StrategyKind, variant: Variant) {
   const rows: Row[] = [];
   const spec = MODELS[variant];
   for (const sensitivity of spec.at) {
-    const config = { ...CONFIG, kind, entrySensitivity: sensitivity, ...(spec.cap === false ? { spreadLimitPoints: 0 } : {}) };
+    const config: StrategyAssignmentConfig = { ...CONFIG, kind, ...(spec.tokyo ? { sessions: ["Tokyo"] } : {}), entrySensitivity: sensitivity, ...(spec.cap === false ? { spreadLimitPoints: 0 } : {}) };
     const print = await fingerprintConfig(config);
     if (typeof print !== "string") throw new Error("The configuration has no fingerprint.");
     const overrides: ReplayInput["overrides"] =
@@ -145,7 +152,7 @@ async function run(kind: StrategyKind, variant: Variant) {
 
 /* ---------------------------------------------------------------- quality */
 
-function quality() {
+function quality(inHours = inSession) {
   const fine = read("1m");
   for (const tf of ["5m", "15m"] as const) {
     const d = read(tf);
@@ -170,7 +177,7 @@ function quality() {
   let inside = 0, jumps = 0;
   for (let i = 0; i < fine.length; i += 1) {
     const t = fine.time[i];
-    if (t < PERIODS[0].from || !inSession(t)) continue;
+    if (t < PERIODS[0].from || !inHours(t)) continue;
     inside += 1;
     if (i > 0 && t - fine.time[i - 1] === 60_000 && Math.abs(fine.mid[0][i] / fine.mid[3][i - 1] - 1) > 0.005) jumps += 1;
     const d = new Date(t);
@@ -189,9 +196,12 @@ function quality() {
 
 /* ----------------------------------------------------------------- report */
 
-function report() {
+function report(scope: "london-new-york" | "tokyo") {
+  const tokyo = scope === "tokyo";
+  const variants = (Object.keys(MODELS) as Variant[]).filter((v) => (MODELS[v].tokyo ?? false) === tokyo);
+  const inHours = tokyo ? inTokyo : inSession;
   const files = KINDS.flatMap((k) =>
-    Object.keys(MODELS).map((v) => JSON.parse(fs.readFileSync(`data/backtest/${k}.${v}.json`, "utf8"))),
+    variants.map((v) => JSON.parse(fs.readFileSync(`data/backtest/${k}.${v}.json`, "utf8"))),
   );
   const rows = files.flatMap((f) => f.rows as Row[]);
   const signal = read("5m");
@@ -203,7 +213,7 @@ function report() {
   for (const p of PERIODS) {
     const seen = new Set<number>();
     for (let i = indexAt(signal, p.from); i < indexAt(signal, p.to); i += 1) {
-      if (!inSession(signal.time[i])) continue;
+      if (!inHours(signal.time[i])) continue;
       seen.add(Math.floor(signal.time[i] / 86_400_000));
       if (p.name === "development" && i % 3 === 0) {
         const g = regimeOf(candles(signal, i + 1 - REGIME_BARS, i + 1))!;
@@ -226,7 +236,7 @@ function report() {
   const table = (title: string, first: string, body: string[]) =>
     console.log(`\n### ${title}\n\n| ${first} | ${HEAD}\n|${"---|".repeat(first.split("|").length + HEAD.split("|").length - 1)}\n${body.join("\n")}`);
 
-  for (const v of ["costed", "before-costs", "no-cap", "no-cap-before-costs"] as Variant[]) {
+  for (const v of variants.filter((x) => MODELS[x].at.length > 1 && !MODELS[x].equity)) {
     table(v, "Strategy | Sens. | Period", KINDS.flatMap((k) => SENSITIVITIES.flatMap((s) =>
       [...PERIODS.map((p) => p.name), "all"].map((p) =>
         `| ${k} | ${s} | ${p} | ${line(stats(pick(v, k, s, p === "all" ? null : p), days[p]))}`))));
@@ -234,7 +244,7 @@ function report() {
       [...PERIODS.map((p) => p.name), "all"].map((p) =>
         `| ${s} | ${p} | ${line(stats(pick(v, null, s, p === "all" ? null : p), days[p]))}`)));
   }
-  table("stress at sensitivity 5, all periods", "Strategy | Variant", KINDS.flatMap((k) =>
+  if (!tokyo) table("stress at sensitivity 5, all periods", "Strategy | Variant", KINDS.flatMap((k) =>
     (["no-cap", "no-cap-favourable-first", "no-cap-one-minute-late", "no-cap-one-pip-slippage"] as Variant[]).map((v) =>
       `| ${k} | ${v} | ${line(stats(pick(v, k, 5, null), days.all))}`)));
 
@@ -244,7 +254,7 @@ function report() {
     ["direction", (t) => (t.efficiency < cut.efficiency ? "ranging" : "directional")],
     ["year", (t) => String(new Date(t.openedAt).getUTCFullYear())],
   ];
-  for (const v of ["costed", "no-cap"] as Variant[]) for (const [name, of] of groups) {
+  for (const v of (tokyo ? ["tokyo", "tokyo-no-cap"] : ["costed", "no-cap"]) as Variant[]) for (const [name, of] of groups) {
     const body: string[] = [];
     for (const k of KINDS) {
       const all = pick(v, k, 5, null);
@@ -256,26 +266,27 @@ function report() {
   }
 
   console.log("\n### as-shipped desk: until the first halt\n\n| Strategy | Sens. | Period | Trades | Net USD | Halted | Limit |\n|---|---|---|---|---|---|---|");
-  for (const r of rows.filter((x) => x.variant === "as-shipped")) {
+  for (const r of rows.filter((x) => MODELS[x.variant].equity)) {
     console.log(`| ${r.kind} | ${r.sensitivity} | ${r.period} | ${r.trades.length} | ${r.trades.reduce((s, t) => s + t.pnl, 0).toFixed(0)} | ${r.halt ? new Date(r.halt.at).toISOString().slice(0, 16) : "never"} | ${r.halt?.reason ?? ""} |`);
   }
-  console.log("\nrefusals, costed, sensitivity 5");
-  for (const r of rows.filter((x) => x.variant === "costed" && x.sensitivity === 5)) console.log(r.kind, r.period, JSON.stringify(r.refused), "open at end", r.openAtEnd);
-  console.log("\nexits, costed, sensitivity 5");
+  const main: Variant = tokyo ? "tokyo" : "costed";
+  console.log(`\nrefusals, ${main}, sensitivity 5`);
+  for (const r of rows.filter((x) => x.variant === main && x.sensitivity === 5)) console.log(r.kind, r.period, JSON.stringify(r.refused), "open at end", r.openAtEnd);
+  console.log("\nexits, sensitivity 5");
   for (const k of KINDS) {
     const c: Record<string, number> = {};
-    for (const t of pick("costed", k, 5, null)) c[t.exits[t.exits.length - 1]] = (c[t.exits[t.exits.length - 1]] ?? 0) + 1;
-    console.log(k, c, "mean spread pips", n(stats(pick("costed", k, 5, null), 1).averageSpreadPips));
+    for (const t of pick(main, k, 5, null)) c[t.exits[t.exits.length - 1]] = (c[t.exits[t.exits.length - 1]] ?? 0) + 1;
+    console.log(k, c, "mean spread pips", n(stats(pick(main, k, 5, null), 1).averageSpreadPips));
   }
   console.log("\nfingerprints");
-  for (const r of rows.filter((x) => x.period === "holdout" && (x.variant === "costed" || x.variant === "no-cap"))) console.log(r.variant, r.kind, r.sensitivity, r.fingerprint);
+  for (const r of rows.filter((x) => x.period === "holdout" && (x.variant === main || x.variant === (tokyo ? "tokyo-no-cap" : "no-cap")))) console.log(r.variant, r.kind, r.sensitivity, r.fingerprint);
   console.log("\nresult hash", createHash("sha256").update(JSON.stringify(rows)).digest("hex"));
 }
 
 const [command, kind, variant] = process.argv.slice(2);
-if (command === "quality") quality();
+if (command === "quality") quality(kind === "tokyo" ? inTokyo : inSession);
 else if (command === "run" && KINDS.includes(kind as StrategyKind) && Object.hasOwn(MODELS, variant ?? "")) {
   await run(kind as StrategyKind, variant as Variant);
 }
-else if (command === "report") report();
+else if (command === "report") report(kind === "tokyo" ? "tokyo" : "london-new-york");
 else throw new Error("usage: quality | run <strategy> <variant> | report");

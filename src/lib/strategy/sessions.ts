@@ -34,9 +34,7 @@ export type PermissionRefusal =
   | "no-trading-hours"
   | "outside-session"
   | "outside-custom-window"
-  | "direction-not-allowed"
-  /** Blackout is on and nothing can say whether an event is near. */
-  | "news-data-unavailable";
+  | "direction-not-allowed";
 
 /** "HH:mm" to minutes past midnight, or null. */
 function minutes(hhmm: unknown): number | null {
@@ -86,23 +84,6 @@ export function windowOpen(window: TimeWindow, now: number): boolean {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
-/**
- * Where scheduled news events would come from.
- *
- * There is no such source in this build, and `null` says so. A real one must
- * supply, per event: a scheduled time in UTC, the currencies affected, an
- * impact rating, and when the calendar was fetched, plus an operator decision
- * on how long to stay out either side. Until then blackout refuses, because
- * "no event known" and "no way to know" are different answers.
- */
-export const NEWS_SOURCE: null = null;
-
-/**
- * What guards an entry against scheduled news: nothing. Written on every
- * entry, so one taken with blackout switched off cannot be read as protected.
- */
-export const NEWS_PROTECTION = "none";
-
 export type PermissionConfig = Pick<
   StrategyProfile,
   "direction" | "sessions" | "customWindow" | "newsBlackout"
@@ -110,7 +91,13 @@ export type PermissionConfig = Pick<
 
 const DIRECTIONS: readonly Direction[] = ["long", "short", "both"];
 
-/** Does this configuration permit looking for any entry at this moment? */
+/**
+ * Does this configuration permit looking for any entry at this moment?
+ *
+ * Hours and direction only. Scheduled news is `newsGuard`'s question, because
+ * its answer needs a calendar and depends on the symbol. Entries only, too:
+ * an open position is managed and closed whatever the hour.
+ */
 export function permittedNow(c: PermissionConfig, now: number): PermissionRefusal | null {
   if (
     !DIRECTIONS.includes(c.direction) ||
@@ -127,7 +114,6 @@ export function permittedNow(c: PermissionConfig, now: number): PermissionRefusa
     return "outside-session";
   }
   if (c.customWindow.enabled && !windowOpen(c.customWindow, now)) return "outside-custom-window";
-  if (c.newsBlackout && NEWS_SOURCE === null) return "news-data-unavailable";
   return null;
 }
 

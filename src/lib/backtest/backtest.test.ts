@@ -255,7 +255,7 @@ describe("the account's configuration and limits still decide", () => {
     ["direction", { direction: "short" }, "direction-not-allowed"],
     ["session", { sessions: ["Tokyo"] }, "outside-session"],
     ["custom window", { customWindow: { enabled: true, start: "13:00", end: "14:00" } }, "outside-custom-window"],
-    ["news blackout", { newsBlackout: true }, "news-data-unavailable"],
+    ["news blackout", { newsBlackout: true }, "news-feed-unavailable"],
     ["spread limit", { spreadLimitPoints: 39 }, "spread-too-wide"],
   ];
   it.each(cases)("%s", (_name, strategy, reason) => {

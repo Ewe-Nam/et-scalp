@@ -20,3 +20,12 @@ TWELVEDATA_API_KEY=
 # place a real order. This build has no order path either way.
 OANDA_API_TOKEN=
 OANDA_ACCOUNT_ID=
+
+# Optional. Economic calendar for news blackout, from FXStreet's Calendar API.
+# A paid product: FXStreet's sales team issues the key pair, at
+#   https://www.fxstreet.com/info/contact-us
+# Both are required together, and both names must also be added to
+# `secrets.required` in cloudflare.config.ts or the local server ignores them.
+# Leave them unset and any account with news blackout on takes no new entries.
+# FXSTREET_PUBLIC_KEY=
+# FXSTREET_PRIVATE_KEY=

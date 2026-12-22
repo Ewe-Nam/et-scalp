@@ -4,10 +4,11 @@ What the built-in strategies do, what each configuration field means, and what
 data they need. **Paper trading only.** Nothing here reaches a broker, and
 nothing here is a claim that a rule is profitable. The thresholds were not
 fitted to any data. What they did on historical gold prices is in the
-[04G.1 report](MASTER-04G.1-PAPER-PARAMETERS-AND-HISTORICAL-VALIDATION-REPORT.md).
+[04G.1 and 04G.2 report](MASTER-04G.1-04G.2-COMBINED-REPORT.md).
 
 Code: `src/lib/strategy/` (`rules.ts`, `parameters.ts`, `sessions.ts`,
-`market-data.ts`, `decision.ts`), called from `src/lib/sim/signals.ts`.
+`market-data.ts`, `decision.ts`, `defaults.ts`), called from
+`src/lib/sim/signals.ts`. The economic calendar is in `src/lib/news/`.
 
 ## Status of the thresholds
 
@@ -49,7 +50,7 @@ If the bars satisfy the buy and the sell at once, no entry is taken.
 | `volatilityFilter` | 14-bar ATR over 50-bar ATR must lie between **0.5** and **2.0**. |
 | `spreadLimitPoints` | The tighter of this and the resolved risk rule. On a live feed a missing spread refuses. |
 | `cooldownSeconds` | Time since this account's last entry, on any symbol, open or closed. Read from the stored book, so it survives a restart. |
-| `newsBlackout` | While on, **no automated entry is taken**, because no news source exists. While off, **entries have no protection from news**; each one is recorded with `newsBlackout: false` and `newsProtection: none`. |
+| `newsBlackout` | While on, an entry needs a current economic calendar and no relevant event inside its window. **Without a calendar, no automated entry is taken.** While off, **entries have no protection from news**; each one is recorded with `newsBlackout: false` and `newsProtection: none`. See below. |
 | `entrySensitivity` | Moves the graded thresholds above. Raising it can only loosen the strategy's own entry conditions. |
 
 One entry per account, strategy and symbol for each completed bar.
@@ -71,6 +72,44 @@ Friday, local date.
 | London | 08:00–17:00 | Europe/London |
 | New York | 08:00–17:00 | America/New_York |
 
+A new strategy profile starts with **Tokyo**. That is 00:00–09:00 UTC all year,
+because Japan has no daylight saving. The default applies when a profile is
+created; stored profiles and assignments keep the sessions they have.
+
+Sessions control new entries only. A position already open is managed, and
+closed, at any hour.
+
+### Scheduled news
+
+The desk reads the calendar itself, before it decides, and asks the same
+question for built-in entries and engine proposals. Open positions are not
+affected by the answer.
+
+| Reason | Meaning |
+|---|---|
+| `news-event-blackout` | A relevant event is inside its window. |
+| `news-feed-unavailable` | No calendar: no credentials, refused, limited, timed out or unreachable. |
+| `news-feed-stale` | The last good calendar is more than 20 minutes old. |
+| `news-data-invalid` | The provider's answer, or the saved policy, is not usable. |
+| `news-coverage-missing` | The calendar does not reach across the window around now. |
+
+Which events matter is one policy for the whole desk, on the strategy page. The
+starting policy, `proposed-news-1`, is a **proposal that nobody has validated**:
+
+| Setting | Proposed |
+|---|---|
+| Impact | High. An event with no rating counts as well. |
+| Window | From 30 minutes before to 30 minutes after. Start included, end excluded. |
+| Gold | USD, JPY and CNY. An event that names no currency counts. |
+| Any other symbol | Every currency |
+| No confirmed time | The event's whole UTC day, plus the window on each side |
+
+The provider is FXStreet's calendar API, read only by the server. **No
+credentials are set, so blackout currently refuses every entry.** To connect
+it, get a key pair from FXStreet, add `FXSTREET_PUBLIC_KEY` and
+`FXSTREET_PRIVATE_KEY` to `secrets.required` in `cloudflare.config.ts`, and set
+them in `.dev.vars` locally and as Worker secrets when deployed.
+
 ## Data requirements
 
 | Data | Source | Refused when |
@@ -78,7 +117,7 @@ Friday, local date.
 | Price | OANDA practice quotes | missing, over 20 s old, or marked not tradeable |
 | Spread | The same quote | missing on a live feed |
 | Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule needs (up to 115); newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
-| News events | **None** | always, while blackout is on |
+| News events | FXStreet calendar, not connected | blackout is on and the calendar is missing, stale, invalid or too short |
 
 - The forming bar is never read.
 - Older gaps are counted and recorded, not filled. OANDA omits bars with no
@@ -86,10 +125,6 @@ Friday, local date.
 - Candles are labelled `live` or `simulated`, and must match the feed pricing
   the desk. A desk on simulated prices has no candle history, so its built-in
   strategies take no entries.
-
-A news source would have to supply each event's scheduled UTC time, the
-currencies affected, an impact rating and the time the calendar was fetched,
-plus an operator decision on how long to stay out before and after.
 
 ## Where decisions are recorded
 

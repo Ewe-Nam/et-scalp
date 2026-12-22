@@ -121,7 +121,7 @@ export interface ReplayResult {
 /** Refusals that cannot change until another signal bar closes. */
 const SETTLED: ReadonlySet<EntryRefusal> = new Set<EntryRefusal>([
   "no-setup", "ambiguous-setup", "direction-not-allowed", "trend-filter", "volatility-filter",
-  "signal-already-used", "config-incomplete", "no-trading-hours", "news-data-unavailable",
+  "signal-already-used", "config-incomplete", "no-trading-hours", "news-feed-unavailable",
   "candles-unavailable", "candles-malformed", "candles-insufficient", "candles-stale", "candle-gap",
 ]);
 

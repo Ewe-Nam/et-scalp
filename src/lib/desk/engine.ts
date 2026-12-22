@@ -13,6 +13,7 @@ import {
 } from "../engine/types";
 import { symbolMeta } from "../mock/symbols";
 import { QUOTE_STALE_MS } from "../quotes/types";
+import { newsGuard, type NewsDetails, type NewsInput } from "../news/calendar";
 import { permittedNow, sideAllowed } from "../strategy/sessions";
 import {
   accountGate,
@@ -284,6 +285,8 @@ export interface AdmitInput {
   spreads: Readonly<Record<string, number>>;
   receivedAt: number;
   now: number;
+  /** The calendar the desk itself loaded. Nothing in the proposal reaches it. */
+  news?: NewsInput;
 }
 
 const rejected = (
@@ -435,12 +438,22 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
       operatorId: deskId,
     };
 
-    const decided = admitOnRoute(ctx, data, route, proposal, prices, now);
-    perAccount.push({ accountId: route.accountId, outcome: decided.outcome });
+    const decided = admitOnRoute(ctx, data, route, proposal, prices, now, input.news);
+    perAccount.push({
+      accountId: route.accountId,
+      outcome: decided.outcome,
+      ...(decided.news ? { news: decided.news } : {}),
+    });
     if (decided.outcome.kind === "accepted") opened.push(...decided.positions);
   }
 
   return rollup(proposal, receivedAt, perAccount, opened);
+}
+
+interface RouteDecision {
+  outcome: ProposalOutcome;
+  positions: SimulatedPosition[];
+  news?: NewsDetails;
 }
 
 /** One account's whole decision: the gate, the price, the risk, the sizing. */
@@ -451,12 +464,12 @@ function admitOnRoute(
   proposal: Proposal,
   prices: PriceMap,
   now: number,
-): { outcome: ProposalOutcome; positions: SimulatedPosition[] } {
-  const refuse = (
-    reason: DeskRejection,
-    control?: string,
-  ): { outcome: ProposalOutcome; positions: SimulatedPosition[] } => ({
+  newsInput: NewsInput | undefined,
+): RouteDecision {
+  let news: NewsDetails | undefined;
+  const refuse = (reason: DeskRejection, control?: string): RouteDecision => ({
     positions: [],
+    news,
     outcome: {
       kind: "rejected",
       reason,
@@ -491,7 +504,7 @@ function admitOnRoute(
 
   /**
    * The rest of what the operator set for this account that needs no market
-   * reading: direction, sessions, custom window and news blackout.
+   * reading: direction, sessions and custom window.
    * (Master 04G.) They are limits on the account, not opinions about a setup,
    * so an engine's proposal is held to them exactly as the built-in
    * strategies are. The trend and volatility filters are not applied here:
@@ -501,6 +514,17 @@ function admitOnRoute(
     permittedNow(gate.strategy, now) ??
     (sideAllowed(gate.strategy.direction, proposal.direction) ? null : "direction-not-allowed");
   if (notPermitted) return refuse("strategy-config-blocked", notPermitted);
+
+  // The same question the built-in strategies are asked, of the same calendar.
+  const guard = newsGuard(gate.strategy.newsBlackout, newsInput, proposal.symbol, now);
+  news = {
+    strategyId: gate.strategy.id,
+    assignmentId: route.assignment?.id ?? null,
+    configFingerprint: route.assignment?.configFingerprint ?? null,
+    newsBlackout: gate.strategy.newsBlackout,
+    ...guard.details,
+  };
+  if (guard.reason) return refuse("strategy-config-blocked", guard.reason);
 
   const resolved = resolveEntryPrice(data, proposal, prices, now);
   if ("rejection" in resolved) return refuse(resolved.rejection);
@@ -559,6 +583,7 @@ function admitOnRoute(
 
   return {
     positions,
+    news,
     outcome: {
       kind: "accepted",
       positionIds: positions.map((p) => p.id),

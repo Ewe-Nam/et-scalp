@@ -1,10 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import type { JournalEvent } from "../types";
 import { loadCandleBook } from "../quotes/candles";
+import { loadCalendar } from "../news/server";
 import { loadQuotes } from "../quotes/server";
+import type { CalendarResult } from "../news/calendar";
 import { ACTIVE_PARAMETERS } from "../strategy/parameters";
 import {
   advance,
+  markNews,
+  newsSymbols,
   wantedSeries,
   applyCommand,
   applyQuoteSnapshot,
@@ -418,7 +422,11 @@ export class DeskBot extends DurableObject<Env> {
     // the desk is held shut only for the decision it feeds, and a check-in
     // arriving while a quote is in flight is applied to the state this tick
     // then loads -- rather than being buried under a copy read before it.
-    const quotes = await loadQuotes();
+    //
+    // The economic calendar beside it, only for a desk that would read one.
+    // Every failure comes back as a value and the wait is bounded, so a broken
+    // provider costs entries and never the management of an open position.
+    const [quotes, calendar] = await Promise.all([loadQuotes(), this.calendar()]);
 
     // Candle history, out here for the same reason. The desk is read once to
     // see which series its running accounts could use; the decision below
@@ -426,7 +434,7 @@ export class DeskBot extends DurableObject<Env> {
     // Only beside live quotes: a desk on modelled prices has no history, and
     // is not lent a real one.
     const candles = quotes.ok
-      ? await loadCandleBook(wantedSeries(await this.load(), ACTIVE_PARAMETERS, Date.now()))
+      ? await loadCandleBook(wantedSeries(await this.load(), ACTIVE_PARAMETERS, Date.now(), calendar))
       : {};
 
     // Who this desk belongs to, read from storage rather than a request:
@@ -444,9 +452,10 @@ export class DeskBot extends DurableObject<Env> {
       const priced = quotes.ok
         ? applyQuoteSnapshot(data, quotes.snapshot, now)
         : markFeedFailure(data, quotes.kind, now);
-      return advance(priced, now, Math.random, owner, {
+      return advance(markNews(priced, calendar, now), now, Math.random, owner, {
         candles,
         parameters: ACTIVE_PARAMETERS,
+        calendar,
       });
     });
 
@@ -457,6 +466,15 @@ export class DeskBot extends DurableObject<Env> {
     // backup retention. (Phase A4 — see `countTickForRetention`.)
     await this.countTickForRetention(lineage);
     return stepped.data;
+  }
+
+  /**
+   * The calendar, if any running account has news blackout on.
+   *
+   * Always called outside the gate: it may make an outbound request.
+   */
+  private async calendar(): Promise<CalendarResult | null> {
+    return newsSymbols(await this.load()).length > 0 ? loadCalendar(Date.now()) : null;
   }
 
   /**
@@ -618,6 +636,9 @@ export class DeskBot extends DurableObject<Env> {
       const incoming = await fingerprint(proposal);
       const key = ledgerKey(proposal.proposalId);
       const owner = await this.owner();
+      // The desk's own calendar, read out here so the claim below never waits
+      // on another company's server.
+      const calendar = await this.calendar();
 
       /**
        * Claim, decide and persist as one indivisible step.
@@ -685,7 +706,7 @@ export class DeskBot extends DurableObject<Env> {
             receivedAt,
             // The desk's own id, not the proposal's claim about it.
             deskId: owner,
-          });
+          }, calendar);
 
           const entry: LedgerEntry = { fingerprint: incoming, record, decidedAt: Date.now() };
           // One write. The state and the claim cannot diverge, because there

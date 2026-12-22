@@ -12,11 +12,13 @@ import type { FeedStatus } from "../quotes/types";
 import type { StrategyKind, Timeframe } from "../types";
 import { TIMEFRAME_MS, type CandleRefusal } from "./market-data";
 import type { Conditions, RuleRefusal, Side } from "./rules";
-import { NEWS_PROTECTION, type PermissionRefusal } from "./sessions";
+import type { NewsDetails, NewsRefusal } from "../news/calendar";
+import type { PermissionRefusal } from "./sessions";
 
 export type EntryRefusal =
   | AdmissionBlock
   | PermissionRefusal
+  | NewsRefusal
   | RuleRefusal
   | CandleRefusal
   /** No operator has approved the strategies' thresholds. */
@@ -38,6 +40,8 @@ export interface EntryDecision {
   parameters: string | null;
   /** The account's blackout switch. Off means nothing guards against news. */
   newsBlackout: boolean;
+  /** What the calendar said, from `newsGuard`. Absent on older records. */
+  news?: NewsDetails;
   /** Null when the account was refused before a symbol was considered. */
   symbol: string | null;
   side: Side | null;
@@ -77,8 +81,15 @@ const TEXT: Record<EntryRefusal, string> = {
   "outside-session": "none of the selected sessions is open",
   "outside-custom-window": "the time is outside the custom window (UTC)",
   "direction-not-allowed": "the setup is in a direction the configuration does not allow",
-  "news-data-unavailable":
-    "news blackout is on and no news-event source is connected, so the desk cannot tell whether an event is near",
+  "news-feed-unavailable":
+    "news blackout is on and no economic calendar is available, so the desk cannot tell whether an event is near",
+  "news-feed-stale":
+    "news blackout is on and the economic calendar is too old to rely on",
+  "news-data-invalid":
+    "news blackout is on and the economic calendar or its settings could not be read",
+  "news-coverage-missing":
+    "news blackout is on and the economic calendar held does not cover this time",
+  "news-event-blackout": "a scheduled economic event is inside its blackout window",
   "no-setup": "the entry conditions are not met",
   "ambiguous-setup": "the bars match a buy and a sell setup at once",
   "trend-filter": "the setup is not aligned with the higher-timeframe trend",
@@ -130,7 +141,13 @@ export function journalKey(
   now: number,
 ): string | null {
   if (d.reason === null || QUIET.has(d.reason)) return null;
-  const key = OF_A_SETUP.has(d.reason) ? `${d.reason}@${d.barClosedAt}` : d.reason;
+  // An event is its own story, and so is the same event moved to a new time.
+  const key =
+    d.reason === "news-event-blackout"
+      ? `${d.reason}@${d.news?.newsOccurrenceId}@${d.news?.newsScheduledAt}`
+      : OF_A_SETUP.has(d.reason)
+        ? `${d.reason}@${d.barClosedAt}`
+        : d.reason;
   if (last?.key === key) return null;
   const interval = TIMEFRAME_MS[d.timeframe] ?? TIMEFRAME_MS["1m"];
   if (last && now - last.at < interval) return null;
@@ -150,7 +167,7 @@ export function decisionDetails(d: EntryDecision): Conditions {
     configFingerprint: d.configFingerprint,
     parameters: d.parameters,
     newsBlackout: d.newsBlackout,
-    newsProtection: NEWS_PROTECTION,
+    ...d.news,
     side: d.side,
     decision: d.reason ?? "entry",
     priceFeed: d.feed,

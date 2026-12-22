@@ -31,6 +31,9 @@ import type {
   StrategyAssignmentConfig,
 } from "@/lib/strategy/assignment";
 import { duplicateFingerprints } from "@/lib/strategy/assignments-view";
+import { blankProfile, spreadFloorFor } from "@/lib/strategy/defaults";
+import { SESSION_HOURS } from "@/lib/strategy/sessions";
+import { NewsPolicyCard } from "@/components/workspace/NewsPolicyCard";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "@/components/shell/Icons";
 
@@ -50,26 +53,6 @@ const KIND_BLURB: Record<StrategyKind, { summary: string; detail: string }> = {
 };
 
 const SESSIONS: SessionName[] = ["Sydney", "Tokyo", "London", "New York"];
-
-/**
- * The narrowest spread limit that still lets these symbols trade.
- *
- * The presets below are written in FX-shaped numbers - 14 points, 28 points -
- * which is right for EURUSD and nonsense for gold, and the preset does not
- * know which the profile trades. Applied flatly to a gold profile, Balanced
- * caps the spread at 28 against a market quoting 40-46, so every signal is
- * generated and then thrown away. The operator sees a strategy that produces
- * nothing and no reason given.
- *
- * So a preset sets its own number or this floor, whichever is wider. The
- * margin over the typical spread leaves room for ordinary widening without
- * waving through a genuinely bad market. For FX the floor lands below the
- * preset and nothing changes; for gold and the indices it takes over.
- */
-function spreadFloorFor(symbols: string[]): number {
-  const widest = symbols.reduce((w, s) => Math.max(w, symbolMeta(s).typicalSpreadPoints), 0);
-  return Math.round(widest * 1.25);
-}
 
 const PRESETS: Record<Exclude<ProfilePreset, "Custom">, Partial<StrategyProfile>> = {
   Conservative: {
@@ -174,7 +157,7 @@ export function StrategyWorkspace() {
                   type="button"
                   className="font-medium text-accent hover:underline"
                   onClick={() => {
-                    const created = blankProfile(accounts[0]?.id);
+                    const created = blankProfile(newId("str"), accounts[0]?.id);
                     upsertStrategy(created);
                     setActiveStrategy(created.id);
                   }}
@@ -279,7 +262,7 @@ export function StrategyWorkspace() {
               size="sm"
               icon={<PlusIcon className="h-3.5 w-3.5" />}
               onClick={() => {
-                const created = blankProfile(accounts[0]?.id);
+                const created = blankProfile(newId("str"), accounts[0]?.id);
                 upsertStrategy(created);
                 setActiveStrategy(created.id);
               }}
@@ -542,7 +525,7 @@ export function StrategyWorkspace() {
                 checked={strategy.newsBlackout}
                 onCheckedChange={(newsBlackout) => patch({ newsBlackout })}
                 label="News blackout"
-                description="Pause new entries around scheduled high-impact events. No event source is connected yet, so while this is on the desk takes no automated entries."
+                description="No new entries near scheduled economic events. If the calendar is missing or out of date, no new entries at all. Off means no protection from news."
               />
             </div>
           </CardBody>
@@ -551,13 +534,13 @@ export function StrategyWorkspace() {
 
       {/* Sessions */}
       <Card>
-        <CardHeader title="Trading sessions" subtitle="When this profile is allowed to look for entries." />
+        <CardHeader title="Trading sessions" subtitle="When this profile may look for new entries. Open positions are managed at any hour." />
         <CardBody className="space-y-3">
           <div className="flex flex-wrap gap-1.5">
             {SESSIONS.map((s) => (
               <CheckboxPill
                 key={s}
-                label={s}
+                label={`${s} ${SESSION_HOURS[s].open}–${SESSION_HOURS[s].close}`}
                 checked={strategy.sessions.includes(s)}
                 onCheckedChange={(on) =>
                   patch({
@@ -569,6 +552,8 @@ export function StrategyWorkspace() {
               />
             ))}
           </div>
+
+          <p className="text-[11px] text-subtle">Each session is in its own city&apos;s local time.</p>
 
           <Toggle
             checked={strategy.customWindow.enabled}
@@ -601,6 +586,8 @@ export function StrategyWorkspace() {
           ) : null}
         </CardBody>
       </Card>
+
+      <NewsPolicyCard key={strategy.id} symbols={strategy.symbols} blackout={strategy.newsBlackout} />
 
       <Modal
         open={renameOpen}
@@ -659,36 +646,6 @@ function TimeInput({
     </label>
   );
 }
-
-function blankProfile(accountId?: string): StrategyProfile {
-  return {
-    id: newId("str"),
-    name: "New profile",
-    preset: "Balanced",
-    kind: "momentum-pullback",
-    accountIds: accountId ? [accountId] : [],
-    symbols: ["XAUUSD"],
-    direction: "both",
-    timeframe: "5m",
-    sessions: ["London", "New York"],
-    customWindow: { enabled: false, start: "08:00", end: "17:00" },
-    trendFilter: true,
-    volatilityFilter: true,
-    // Set from the symbol this profile ships trading, not from a flat number.
-    // A new profile trades gold, and gold does not quote at the Balanced
-    // preset's 28: it runs 40-46 on a live feed. Left at 28 the profile would
-    // reject every entry it generated and read as a bot that never trades -
-    // exactly how the seeded gold strategy behaved until its spread tier was
-    // raised. A profile that cannot trade its own default symbol is not a
-    // starting point.
-    spreadLimitPoints: spreadFloorFor(["XAUUSD"]),
-    cooldownSeconds: 240,
-    newsBlackout: true,
-    entrySensitivity: 5,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
 
 /* ------------------------------------------------ assignment panels (A3) */
 
