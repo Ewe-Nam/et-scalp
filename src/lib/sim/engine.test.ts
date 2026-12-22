@@ -72,21 +72,31 @@ function position(over: Partial<SimulatedPosition> = {}): SimulatedPosition {
   };
 }
 
+/** One number is a market with no spread. Slippage is off, so levels are exact. */
 const run = (positions: SimulatedPosition[], prices: Record<string, number>, rules = QUIET_RULES) =>
-  runEngine({ positions, prices, rulesFor: () => rules, now: NOW });
+  runEngine({
+    positions,
+    book: Object.fromEntries(
+      Object.entries(prices).map(([s, p]) => [
+        s, { bid: p, ask: p, quotedAt: NOW, tradeable: true, basis: "quote" as const },
+      ]),
+    ),
+    rulesFor: () => rules,
+    now: NOW,
+    assume: { version: "test", slippagePoints: 0 },
+  });
 
 describe("stop loss", () => {
-  it("closes a long when price falls to the stop, and fills AT the stop", () => {
-    // Price gapped past the stop. A real venue would fill at the gap; this
-    // build does not model that, and the test states which it is.
+  it("closes a long when price falls past the stop, and fills where the market is", () => {
+    // Price gapped past the stop. Until Master 04H this filled at the stop.
     const result = run([position({ stopLoss: 1.095 })], { EURUSD: 1.094 });
 
     expect(result.positions).toHaveLength(0);
     expect(result.closed).toHaveLength(1);
-    expect(result.closed[0].exitPrice).toBe(1.095);
+    expect(result.closed[0].exitPrice).toBe(1.094);
     expect(result.closed[0].exitReason).toBe("Stop loss");
-    // 50 pips x $10 x 1 lot, lost.
-    expect(result.closed[0].pnl).toBe(-500);
+    // 60 pips x $10 x 1 lot, lost.
+    expect(result.closed[0].pnl).toBe(-600);
   });
 
   it("does NOT close a long when price rises past the stop level", () => {
@@ -103,8 +113,8 @@ describe("stop loss", () => {
     const result = run([short], { EURUSD: 1.106 });
 
     expect(result.closed).toHaveLength(1);
-    expect(result.closed[0].exitPrice).toBe(1.105);
-    expect(result.closed[0].pnl).toBe(-500);
+    expect(result.closed[0].exitPrice).toBe(1.106);
+    expect(result.closed[0].pnl).toBe(-600);
   });
 
   it("reports R against the stop the position carried", () => {

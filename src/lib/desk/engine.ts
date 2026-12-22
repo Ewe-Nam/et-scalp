@@ -12,7 +12,7 @@ import {
   type ProposalRecord,
 } from "../engine/types";
 import { symbolMeta } from "../mock/symbols";
-import { QUOTE_STALE_MS } from "../quotes/types";
+import { QUOTE_STALE_MS, type QuoteProblem } from "../quotes/types";
 import { newsGuard, type NewsDetails, type NewsInput } from "../news/calendar";
 import { permittedNow, sideAllowed } from "../strategy/sessions";
 import {
@@ -23,6 +23,16 @@ import {
   type AdmissionContext,
 } from "../sim/admit";
 import type { PriceMap } from "../sim/engine";
+import {
+  bookFor,
+  marketFill,
+  PAPER_EXECUTION,
+  pointSize,
+  quoteProblem,
+  sideOf,
+  type ExecutableQuote,
+  type Fill,
+} from "../sim/execution";
 import type { PositionOrigin, SimulatedPosition, TakeProfitTarget } from "../types";
 import { effectiveStrategy, primaryRoute, type AccountRoute } from "./account-routing";
 import { accountLoops, loopRunning } from "./loops";
@@ -163,6 +173,8 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
     "hours or news blackout refused it.",
   "no-quote": "The desk holds no usable price for that symbol.",
   "stale-quote": "The desk's price for that symbol is too old to open against.",
+  "price-not-reached":
+    "The market is not at the proposal's limit or stop price, and the desk holds no resting orders.",
   "untradeable-quote": "The venue reports that symbol as not tradeable right now.",
   "stop-on-wrong-side": "The stop is on the wrong side of the entry the desk resolved.",
   "invalid-take-profit": "A take-profit is on the wrong side of the entry the desk resolved.",
@@ -181,63 +193,73 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
 export { QUOTE_STALE_MS };
 
 export interface EntryPrice {
-  price: number;
+  fill: Fill;
+  quote: ExecutableQuote;
   source: EntrySource;
 }
 
-export type PriceResolution = EntryPrice | { rejection: DeskRejection };
+export type PriceResolution = EntryPrice | { rejection: DeskRejection; control?: string };
+
+const QUOTE_REJECTION: Partial<Record<QuoteProblem, DeskRejection>> = {
+  "quote-stale": "stale-quote",
+  "quote-untradeable": "untradeable-quote",
+};
 
 /**
  * The price an entry opens at, and an honest record of where it came from.
  *
- * A limit or stop proposal names its own price and is taken at its word — the
- * desk's job there is to check the stop and the risk rules around it, not to
- * second-guess the level.
+ * Every entry is priced off the desk's own quote, whatever the proposal says:
+ * the ask for a long and the bid for a short, with the assumed slippage. No
+ * current two-sided quote, no entry.
  *
- * A market proposal names no price, so the desk reads one off its own book:
- * the ask for a long, the bid for a short, which is the side that would
- * actually be paid. Mid would flatter every entry by half the spread.
+ * A limit or stop proposal's price is a condition on that quote, not a price
+ * to be filled at. The desk holds no resting orders for an engine, so one the
+ * market has not reached is refused rather than filled where nobody traded.
  *
- * When the desk has no broker feed it is modelling prices rather than reading
- * them, and there is no bid or ask to take a side of. It opens at the modelled
- * mid and records `sim-mid`, which is the point: the source travels with the
- * position, so a price the desk invented can never later be mistaken for one a
- * venue published. Refusing instead would mean a bound desk could never trade
- * on paper without a broker connection, which is the opposite of this phase.
+ * When the desk has no broker feed it models prices rather than reading them.
+ * It opens around the modelled mid and records `sim-mid`, so a price the desk
+ * invented can never be mistaken for one a venue published. A desk whose feed
+ * is *failing* is different: it has no price, and says so.
  */
 export function resolveEntryPrice(
   data: DeskData,
   proposal: Proposal,
-  prices: PriceMap,
   now: number,
 ): PriceResolution {
-  if (proposal.entryType !== "market") {
-    const named = proposal.entryPrice;
-    if (named === null || !Number.isFinite(named) || named <= 0) {
-      return { rejection: "no-quote" };
-    }
-    return { price: Number(named.toFixed(6)), source: "proposal" };
+  if (data.feed.status === "stale") return { rejection: "no-quote", control: "market-data-unavailable" };
+  const refused = data.feed.status === "live" ? data.feed.problems?.[proposal.symbol] : undefined;
+  if (refused) return { rejection: "no-quote", control: refused };
+
+  const quote = bookFor(data)[proposal.symbol];
+  const problem = quoteProblem(quote, now);
+  if (problem) return { rejection: QUOTE_REJECTION[problem] ?? "no-quote", control: problem };
+
+  const long = proposal.direction === "long";
+  const source: EntrySource =
+    quote.basis === "modelled" ? "sim-mid" : long ? "quote-ask" : "quote-bid";
+  if (proposal.entryType === "market") {
+    return { fill: marketFill(proposal.symbol, quote, long, true, PAPER_EXECUTION), quote, source };
   }
 
-  if (data.feed.status === "live") {
-    const quote = data.feed.quotes[proposal.symbol];
-    if (!quote) return { rejection: "no-quote" };
-    if (now - quote.quotedAt > QUOTE_STALE_MS) return { rejection: "stale-quote" };
-    if (!quote.tradeable) return { rejection: "untradeable-quote" };
+  const named = proposal.entryPrice;
+  if (named === null || !Number.isFinite(named) || named <= 0) return { rejection: "no-quote" };
+  const offered = quote[sideOf(long, true)];
+  // A long limit waits for the ask to fall to it; a long stop for it to rise.
+  const wantsBelow = (proposal.entryType === "limit") === long;
+  if (wantsBelow ? offered > named : offered < named) return { rejection: "price-not-reached" };
 
-    const side = proposal.direction === "long" ? quote.ask : quote.bid;
-    if (!Number.isFinite(side) || side <= 0) return { rejection: "no-quote" };
-    return {
-      price: Number(side.toFixed(6)),
-      source: proposal.direction === "long" ? "quote-ask" : "quote-bid",
-    };
+  const fill = marketFill(
+    proposal.symbol, quote, long, true, PAPER_EXECUTION,
+    proposal.entryType === "stop" ? named : null,
+  );
+  if (proposal.entryType === "limit") {
+    // A limit is never filled worse than its own price, slippage included.
+    fill.level = named;
+    fill.price = long ? Math.min(fill.price, named) : Math.max(fill.price, named);
+    // What was charged, which the cap may have cut.
+    fill.slippagePoints = Number((Math.abs(fill.price - offered) / pointSize(proposal.symbol)).toFixed(1));
   }
-
-  const modelled = prices[proposal.symbol];
-  if (modelled === undefined || !Number.isFinite(modelled) || modelled <= 0) {
-    return { rejection: "no-quote" };
-  }
-  return { price: Number(modelled.toFixed(6)), source: "sim-mid" };
+  return { fill, quote, source };
 }
 
 /**
@@ -438,7 +460,7 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
       operatorId: deskId,
     };
 
-    const decided = admitOnRoute(ctx, data, route, proposal, prices, now, input.news);
+    const decided = admitOnRoute(ctx, data, route, proposal, now, input.news);
     perAccount.push({
       accountId: route.accountId,
       outcome: decided.outcome,
@@ -462,7 +484,6 @@ function admitOnRoute(
   data: DeskData,
   route: AccountRoute,
   proposal: Proposal,
-  prices: PriceMap,
   now: number,
   newsInput: NewsInput | undefined,
 ): RouteDecision {
@@ -526,8 +547,8 @@ function admitOnRoute(
   };
   if (guard.reason) return refuse("strategy-config-blocked", guard.reason);
 
-  const resolved = resolveEntryPrice(data, proposal, prices, now);
-  if ("rejection" in resolved) return refuse(resolved.rejection);
+  const resolved = resolveEntryPrice(data, proposal, now);
+  if ("rejection" in resolved) return refuse(resolved.rejection, resolved.control);
 
   const sym = symbolGate(ctx, gate, proposal.symbol);
   if (sym.kind === "blocked") {
@@ -537,7 +558,7 @@ function admitOnRoute(
   }
 
   const long = proposal.direction === "long";
-  const entry = resolved.price;
+  const entry = resolved.fill.price;
 
   // Re-checked against the price the desk resolved, not the one the proposal
   // carried. For a market order those are different numbers, and the schema
@@ -565,7 +586,8 @@ function admitOnRoute(
     rules: gate.rules,
     symbol: proposal.symbol,
     long,
-    entry,
+    fill: resolved.fill,
+    quote: resolved.quote,
     stop: Number(proposal.stopLoss.toFixed(6)),
     takeProfits: targets,
     lots: sym.lots,

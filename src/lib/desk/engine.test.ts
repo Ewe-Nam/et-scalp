@@ -551,13 +551,14 @@ describe("resolving a market entry", () => {
 
   it("buys at the ask", () => {
     const { record } = send(withFeed(bound(), {}), proposal({ direction: "long" }));
-    expect(record.outcome).toMatchObject({ entryPrice: 3750.1, entrySource: "quote-ask" });
+    // 3750.10 and the assumed five points of slippage.
+    expect(record.outcome).toMatchObject({ entryPrice: 3750.15, entrySource: "quote-ask" });
   });
 
   it("sells at the bid", () => {
     const p = proposal({ direction: "short", stopLoss: 3800, takeProfits: [3700] });
     const { record } = send(withFeed(bound(), {}), p);
-    expect(record.outcome).toMatchObject({ entryPrice: 3749.9, entrySource: "quote-bid" });
+    expect(record.outcome).toMatchObject({ entryPrice: 3749.85, entrySource: "quote-bid" });
   });
 
   it("refuses a quote that is too old", () => {
@@ -572,10 +573,37 @@ describe("resolving a market entry", () => {
     expect(record.outcome).toMatchObject({ reason: "untradeable-quote" });
   });
 
-  it("takes a limit proposal at its own price", () => {
-    const p = proposal({ entryType: "limit", entryPrice: 3740, stopLoss: 3700 });
-    const { record } = send(withFeed(bound(), {}), p);
-    expect(record.outcome).toMatchObject({ entryPrice: 3740, entrySource: "proposal" });
+  // Until Master 04H a limit filled at its own price wherever the market was.
+  it("refuses a limit or stop the market is not at, and opens nothing", () => {
+    for (const p of [
+      proposal({ entryType: "limit", entryPrice: 3740, stopLoss: 3700 }),
+      proposal({ entryType: "stop", entryPrice: 3760, stopLoss: 3700 }),
+      proposal({ entryType: "limit", entryPrice: 3760, direction: "short", stopLoss: 3800, takeProfits: [3700] }),
+    ]) {
+      const { record, result } = send(withFeed(bound(), {}), p);
+      expect(record.outcome).toMatchObject({ reason: "price-not-reached" });
+      expect(result.data.positions).toHaveLength(0);
+    }
+  });
+
+  it("fills a limit the market has reached at the quote, never worse than the limit", () => {
+    const at = (entryPrice: number) =>
+      send(withFeed(bound(), {}), proposal({ entryType: "limit", entryPrice, stopLoss: 3700 })).record.outcome;
+    expect(at(3755)).toMatchObject({ entryPrice: 3750.15, entrySource: "quote-ask" });
+    expect(at(3750.12)).toMatchObject({ entryPrice: 3750.12 });
+    // The record shows the two points it was charged, not the five assumed.
+    const { result } = send(withFeed(bound(), {}), proposal({ entryType: "limit", entryPrice: 3750.12, stopLoss: 3700 }));
+    expect(result.data.positions[0].entryFill).toMatchObject({ level: 3750.12, ask: 3750.1, slippagePoints: 2 });
+  });
+
+  it("does not open on a modelled price while the feed is failing", () => {
+    const data = withFeed(bound(), {});
+    const down = { ...data, feed: { ...data.feed, status: "stale" as const, failure: "unavailable" as const } };
+    for (const p of [proposal(), proposal({ entryType: "limit", entryPrice: 3740, stopLoss: 3700 })]) {
+      const { record, result } = send(down as DeskData, p);
+      expect(record.outcome).toMatchObject({ reason: "no-quote", control: "market-data-unavailable" });
+      expect(result.data.positions).toHaveLength(0);
+    }
   });
 
   it("checks the stop against the resolved price, not the proposal's own", () => {

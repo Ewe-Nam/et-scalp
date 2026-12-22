@@ -395,9 +395,9 @@ def main() -> int:
         # is a different proposal wearing a used id -- correctly answered
         # idempotency-conflict, which is not what a retry is meant to test.
         #
-        # A limit entry carries its own price, so the desk resolves it from the
-        # proposal rather than from a quote. That keeps A and D independent of
-        # whether the market is open, which a market order cannot be.
+        # A market entry, so this needs an open market. Until Master 04H it was
+        # a limit at the mid, which the desk filled at the named price whatever
+        # the market was doing. The desk now fills nothing without a quote.
         # From Master 03.3 the desk refuses a proposal from an engine it has not
         # heard from inside the freshness window, so A begins with a check-in.
         # The poll is the only thing that records contact; a proposal cannot
@@ -406,8 +406,8 @@ def main() -> int:
              {"agentVersion": "verify", "state": "idle", "startedAt": 0, "deskId": desk_id})
 
         pid_a = f"verify-{run}-accept"
-        accept_body = proposal(desk_id, pid_a, entryType="limit",
-                               entryPrice=lv["entry"], stopLoss=lv["stop"],
+        accept_body = proposal(desk_id, pid_a, entryType="market",
+                               entryPrice=None, stopLoss=lv["stop"],
                                takeProfits=[lv["target"]])
 
         before = acc.count_positions(snap) or 0
@@ -476,7 +476,7 @@ def main() -> int:
         # on the way to a control proves nothing about that control.
         for label, over, expected in (
             ("D1 a take-profit on the wrong side is refused by the desk",
-             dict(entryType="limit", entryPrice=lv["entry"], stopLoss=lv["stop"],
+             dict(entryType="market", entryPrice=None, stopLoss=lv["stop"],
                   takeProfits=[lv["wrong_side_target"]]),
              "invalid-take-profit"),
             ("D2 a stop on the wrong side of the price the DESK resolved is refused",
@@ -752,8 +752,8 @@ def main() -> int:
 
     held = acc.count_positions(snap_back) or 0
     status, body = post(args.base, token, "/api/engine/proposal",
-                        {"proposal": proposal(desk_id, pid_r, entryType="limit",
-                                              entryPrice=lv["entry"],
+                        {"proposal": proposal(desk_id, pid_r, entryType="market",
+                                              entryPrice=None,
                                               stopLoss=lv["stop"],
                                               takeProfits=[lv["target"]])})
     snap_final = desk(args.base, cookie) or {}

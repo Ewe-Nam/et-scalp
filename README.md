@@ -635,7 +635,7 @@ and the desk says so rather than implying otherwise.
 
 | State | What it means | What the desk does |
 | --- | --- | --- |
-| **Market prices** | A feed answered within the last 30 seconds | Positions marked at the quoted mid |
+| **Market prices** | A feed answered within the last 30 seconds | Positions marked at the side they would close on |
 | **Prices stale** | A feed is configured but stopped answering | Prices **freeze** at their last known value |
 | **Simulated prices** | No feed configured | Prices follow a modelled drift, labelled throughout |
 
@@ -702,9 +702,9 @@ would absorb real market movement into the entry price and quietly erase the pos
 - **A watchdog runs alongside the poll.** If a request hangs rather than fails, no response arrives
   to mark the feed stale — without it a dropped connection leaves the desk showing its last prices
   under a "live" badge indefinitely.
-- **Positions are marked at the mid**, not at the side they would close on, so an untouched
-  position does not show a loss the instant it opens purely because of the spread. The spread is
-  kept on the quote for a later build that simulates fills.
+- **Positions are marked at the side they would close on** (Master 04H), so an untouched position
+  shows the spread as a loss the moment it opens. How fills are priced is in
+  [`docs/STRATEGY-RULES.md`](docs/STRATEGY-RULES.md#how-paper-orders-are-filled).
 - **The feed state is never persisted.** A quote restored from an earlier session would come back
   wearing a "live" badge while being hours old.
 - **Vendor error messages are logged, never returned.** They can name the account or the token.

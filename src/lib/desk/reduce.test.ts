@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { setAllLoops, syncLoops } from "./loops";
 import { advance as advanceWith, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
@@ -272,7 +272,7 @@ describe("the loop with nobody watching", () => {
     expect(advance(data, NOW, ALWAYS).data.positions).toHaveLength(0);
   });
 
-  it("does nothing at all on a stale feed", () => {
+  it("changes nothing on a stale feed, and says why it is not entering", () => {
     const data = {
       ...desk({ botState: "Running", positions: [POSITION] }),
       feed: { ...seedDeskData().feed, status: "stale" as const },
@@ -280,7 +280,10 @@ describe("the loop with nobody watching", () => {
     const { data: next, events } = advance(data, NOW, ALWAYS);
     expect(next.positions).toEqual([POSITION]);
     expect(next.closedTrades).toHaveLength(0);
-    expect(events).toHaveLength(0);
+    // Until Master 04H this was silent.
+    expect(events.map((e) => [e.type, e.details?.decision, e.accountId])).toEqual([
+      ["signal.rejected", "market-data-unavailable", "acc-1"],
+    ]);
   });
 
   it("walks its own prices when no feed is configured", () => {
@@ -353,11 +356,14 @@ describe("the locked paper-trading rule", () => {
 
 describe("closing by hand", () => {
   it("books the trade at the current price and journals it once", () => {
-    const data = desk({ positions: [POSITION] });
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+    const data = live(desk({ positions: [POSITION] }), { XAUUSD: POSITION.currentPrice });
     const { data: next, events } = applyCommand(data, { type: "closePosition", id: "pos-1" });
+    vi.useRealTimers();
     expect(next.positions).toHaveLength(0);
     expect(next.closedTrades).toHaveLength(1);
-    expect(next.closedTrades[0]?.exitPrice).toBe(POSITION.currentPrice);
+    // The bid, less the assumed slippage: five points of 0.01.
+    expect(next.closedTrades[0]?.exitPrice).toBe(POSITION.currentPrice - 0.05);
     expect(next.closedTrades[0]?.exitReason).toBe("Manual close");
     expect(events).toHaveLength(1);
   });

@@ -116,6 +116,8 @@ export default function HistoryPage() {
         opened_at: t.openedAt,
         closed_at: t.closedAt,
         pnl: t.pnl,
+        spread_cost_in_pnl: t.costs?.spread ?? "",
+        assumed_slippage_in_pnl: t.costs?.slippage ?? "",
         r_multiple: t.rMultiple,
         exit_reason: t.exitReason,
         compliance_provider: account?.providerId ?? "",

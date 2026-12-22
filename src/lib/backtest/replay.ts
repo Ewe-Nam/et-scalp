@@ -4,8 +4,9 @@
  * There is no second copy of a strategy here. Entries come from
  * `generateSignals` — the rules, filters, sessions, admission gates, sizing
  * and once-per-bar guard the desk runs — and positions are managed by
- * `runEngine`. This file supplies the clock, the bars that had closed by that
- * clock, and the prices an order would have met.
+ * `runEngine`, both priced by `src/lib/sim/execution.ts` exactly as on the
+ * desk. This file supplies the clock, the bars that had closed by that clock,
+ * and the bid and ask an order would have met.
  *
  * Time moves one execution bar at a time. At each bar's **open** the strategy
  * sees only signal bars that had already closed, and an entry fills at that
@@ -23,6 +24,15 @@
 import { unrealizedPnl } from "../metrics";
 import { symbolMeta } from "../mock/symbols";
 import { runEngine } from "../sim/engine";
+import {
+  marketFill,
+  mid as midOf,
+  PAPER_EXECUTION,
+  pointSize,
+  spreadPoints,
+  type ExecutableQuote,
+  type ExecutionAssumptions,
+} from "../sim/execution";
 import { generateSignals } from "../sim/signals";
 import type { EntryDecision, EntryRefusal } from "../strategy/decision";
 import { candleKey, TIMEFRAME_MS } from "../strategy/market-data";
@@ -45,17 +55,18 @@ export const HISTORY_BARS = 399;
 
 export interface ExecutionModel {
   /**
-   * `bid-ask`: buy at the ask, sell at the bid, and a price that gaps through
-   * a stop fills at the gap. `paper-desk`: the running desk's own convention,
-   * mid prices and every stop filled exactly at its level.
+   * `bid-ask`: as the desk trades. Buy at the ask, sell at the bid, and a price
+   * that gaps through a stop fills at the gap. `mid`: no spread is paid and
+   * every stop fills at its level. That was the desk's convention before Master
+   * 04H; it is kept only to show results before costs.
    */
-  prices: "bid-ask" | "paper-desk";
+  prices: "bid-ask" | "mid";
   /** Which extreme of a bar is assumed to come first. */
   path: "adverse-first" | "favourable-first";
   /** Execution bars between the decision and the fill. */
   delayBars: number;
   /** Worsens entries, stops and time exits. An assumption, never measured. */
-  slippagePips: number;
+  slippagePoints: number;
   /** Stands in for a file without bid and ask. An assumption. */
   assumedSpreadPoints: number | null;
 }
@@ -64,8 +75,14 @@ export const BASE_MODEL: ExecutionModel = {
   prices: "bid-ask",
   path: "adverse-first",
   delayBars: 0,
-  slippagePips: 0,
+  slippagePoints: 0,
   assumedSpreadPoints: null,
+};
+
+/** What the running desk assumes, applied to history. */
+export const DESK_MODEL: ExecutionModel = {
+  ...BASE_MODEL,
+  slippagePoints: PAPER_EXECUTION.slippagePoints,
 };
 
 export interface ReplayInput {
@@ -105,6 +122,9 @@ export interface Trade {
   r: number;
   /** Spread at the decision, in pips. */
   spreadPips: number;
+  /** What the spread and slippage took. Already inside `pnl`. */
+  spreadCost: number;
+  slippageCost: number;
   exits: ClosedTrade["exitReason"][];
   decision: EntryDecision;
 }
@@ -142,8 +162,11 @@ export function replay(input: ReplayInput): ReplayResult {
   }
 
   const { pipSize } = symbolMeta(symbol);
-  const pointSize = pipSize / 10;
-  const slip = model.slippagePips * pipSize;
+  const point = pointSize(symbol);
+  const assume: ExecutionAssumptions = {
+    version: `replay/${PAPER_EXECUTION.version}`,
+    slippagePoints: model.slippagePoints,
+  };
   const fixed = input.equity === "fixed";
   const defaults: RiskRuleSet = fixed
     ? { ...input.defaults, dailyLossLimit: 0, maxDrawdownPct: 0, maxConsecutiveLosses: 0 }
@@ -152,13 +175,20 @@ export function replay(input: ReplayInput): ReplayResult {
   const spreadAt = (j: number): number =>
     execution.bid && execution.ask
       ? execution.ask[0][j] - execution.bid[0][j]
-      : model.assumedSpreadPoints! * pointSize;
+      : model.assumedSpreadPoints! * point;
 
-  /** Price `k` (o, h, l, c) of bar `j` on the side this position closes at. */
-  const exitPrice = (j: number, k: number, long: boolean): number => {
-    if (model.prices === "paper-desk") return execution.mid[k][j];
-    const side = long ? execution.bid : execution.ask;
-    return side ? side[k][j] : execution.mid[k][j] + ((long ? -1 : 1) * spreadAt(j)) / 2;
+  /** Both sides at price `k` (o, h, l, c) of bar `j`. */
+  const quoteAt = (j: number, k: number, now: number): ExecutableQuote => {
+    const m = execution.mid[k][j];
+    const half = model.prices === "mid" ? 0 : spreadAt(j) / 2;
+    const measured = model.prices === "bid-ask" && execution.bid && execution.ask;
+    return {
+      bid: measured ? execution.bid![k][j] : m - half,
+      ask: measured ? execution.ask![k][j] : m + half,
+      quotedAt: now,
+      tradeable: true,
+      basis: "candle",
+    };
   };
 
   const strategies = [{ ...input.strategy, accountIds: [account.id] }];
@@ -189,35 +219,33 @@ export function replay(input: ReplayInput): ReplayResult {
     for (const long of [true, false]) {
       const mine = positions.filter((p) => (p.direction === "long") === long);
       if (mine.length === 0) continue;
-      const price = exitPrice(j, mirrored && !long ? 3 - k : k, long);
-      const result = runEngine({ positions: mine, prices: { [symbol]: price }, rulesFor, now });
+      const result = runEngine({
+        positions: mine,
+        book: { [symbol]: quoteAt(j, mirrored && !long ? 3 - k : k, now) },
+        rulesFor,
+        now,
+        assume,
+        // Between bars the price can jump past a stop. Within one it is walked,
+        // so the stop's own level is where it was crossed.
+        walked: k !== 0 || model.prices === "mid",
+      });
       if (result.closed.length === 0) {
         positions = positions.map((p) => result.positions.find((q) => q.id === p.id) ?? p);
         continue;
       }
       positions = [...positions.filter((p) => !mine.includes(p)), ...result.positions];
-      for (const t of result.closed) settle(t, price, k === 0, mine);
+      for (const t of result.closed) settle(t);
     }
   };
 
-  /** Re-price an exit the desk's engine idealises, then book it. */
-  const settle = (t: ClosedTrade, price: number, atOpen: boolean, from: SimulatedPosition[]) => {
-    const p = from.find((q) => q.ticket === t.ticket && q.openedAt === t.openedAt)!;
-    const dir = t.direction === "long" ? 1 : -1;
-    let exit = t.exitPrice;
-    if (model.prices === "bid-ask" && t.exitReason !== "Take profit") {
-      // Between bars the price can jump past a stop. Within one it is walked,
-      // so the stop's own level is where it was crossed.
-      if (atOpen && (price - exit) * dir < 0) exit = price;
-      exit -= dir * slip;
-    }
-    const pnl = Number(unrealizedPnl({ ...p, status: "Open", currentPrice: exit, lots: t.lots }).toFixed(2));
-    const trade: ClosedTrade = { ...t, exitPrice: exit, pnl };
-    closed.push(trade);
-    realized += pnl;
+  const settle = (t: ClosedTrade) => {
+    closed.push(t);
+    realized += t.pnl;
 
     const setup = setups.get(t.openedAt)!;
-    setup.pnl = Number((setup.pnl + pnl).toFixed(2));
+    setup.pnl = Number((setup.pnl + t.pnl).toFixed(2));
+    setup.spreadCost = Number((setup.spreadCost + (t.costs?.spread ?? 0)).toFixed(2));
+    setup.slippageCost = Number((setup.slippageCost + (t.costs?.slippage ?? 0)).toFixed(2));
     setup.closedAt = Date.parse(t.closedAt);
     setup.exits.push(t.exitReason);
     ending.add(t.openedAt);
@@ -235,26 +263,21 @@ export function replay(input: ReplayInput): ReplayResult {
     ending.clear();
   };
 
-  /** Move a new setup from the mid it was decided at to the price it gets. */
-  const fill = (orders: SimulatedPosition[], j: number): SimulatedPosition[] => {
-    const at = new Date(execution.time[j]).toISOString();
+  /** Fill a delayed setup at a later bar's open, keeping its distances. */
+  const fillLate = (orders: SimulatedPosition[], j: number): SimulatedPosition[] => {
+    const now = execution.time[j];
+    const quote = quoteAt(j, 0, now);
     return orders.map((p) => {
-      const dir = p.direction === "long" ? 1 : -1;
-      const mid = execution.mid[0][j];
-      const got =
-        model.prices === "paper-desk"
-          ? mid
-          : (execution.bid ? (dir > 0 ? execution.ask! : execution.bid)[0][j] : mid + (dir * spreadAt(j)) / 2) +
-            dir * slip;
-      const by = got - p.entryPrice;
-      const move = (x: number) => Number((x + by).toFixed(6));
+      const got = marketFill(symbol, quote, p.direction === "long", true, assume);
+      const move = (x: number) => Number((x + got.price - p.entryPrice).toFixed(6));
       return {
         ...p,
-        entryPrice: move(p.entryPrice),
-        currentPrice: move(p.entryPrice),
+        entryPrice: got.price,
+        entryFill: got,
+        currentPrice: midOf(quote),
         stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
         takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
-        openedAt: at,
+        openedAt: new Date(now).toISOString(),
       };
     });
   };
@@ -276,7 +299,7 @@ export function replay(input: ReplayInput): ReplayResult {
 
     /* 2. A delayed fill due at this open. */
     if (waiting && j >= waiting.at) {
-      positions = [...fill(waiting.positions, j), ...positions];
+      positions = [...fillLate(waiting.positions, j), ...positions];
       rekey(setups, waiting.positions[0].openedAt, positions[0]);
       waiting = null;
     }
@@ -294,7 +317,9 @@ export function replay(input: ReplayInput): ReplayResult {
     // With equity running, the day-stopping limits are read every bar, as the
     // desk's tick reads them, and not only when there is a setup to judge.
     if ((ready || !fixed) && !waiting) {
-      const spread = Math.round(spreadAt(j) / pointSize);
+      const quote = quoteAt(j, 0, t);
+      // The real spread, even where it is not paid: the limit still reads it.
+      const spread = spreadPoints(symbol, 0, spreadAt(j));
       const marked = fixed
         ? account
         : {
@@ -319,7 +344,8 @@ export function replay(input: ReplayInput): ReplayResult {
         providers: input.providers,
         operatorId: input.operatorId,
         feed: "live",
-        quotes: { [symbol]: { quotedAt: t, tradeable: true } },
+        quotes: { [symbol]: { bid: quote.bid, ask: quote.ask, quotedAt: t, tradeable: true } },
+        assume,
         candles: {
           [candleKey(symbol, signal.timeframe)]: {
             symbol,
@@ -338,7 +364,7 @@ export function replay(input: ReplayInput): ReplayResult {
       } else if (decided.opened.length > 0) {
         ready = false;
         lastRefusal = null;
-        const orders = model.delayBars > 0 ? decided.opened : fill(decided.opened, j);
+        const orders = decided.opened;
         const [p] = orders;
         const lots = orders.reduce((s, q) => s + q.lots, 0);
         setups.set(p.openedAt, {
@@ -351,6 +377,8 @@ export function replay(input: ReplayInput): ReplayResult {
           pnl: 0,
           r: 0,
           spreadPips: spread / 10,
+          spreadCost: 0,
+          slippageCost: 0,
           exits: [],
           decision: decided.decisions[decided.decisions.length - 1],
           risk:

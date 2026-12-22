@@ -42,6 +42,8 @@ export interface CandleSeries {
   source: string;
   fetchedAt: number;
   candles: Candle[];
+  /** Rows the publisher sent that could not be read, and are not in `candles`. */
+  malformed?: number;
 }
 
 /** Series by `candleKey`. A missing key means "not available", never "flat". */
@@ -106,6 +108,7 @@ export function checkSeries(
     return no("candles-malformed");
   }
   if (series.mode !== want.feed) return no("candle-source-mismatch");
+  if (series.malformed) return no("candles-malformed");
 
   const step = TIMEFRAME_MS[want.timeframe];
   const bars = series.candles.filter(

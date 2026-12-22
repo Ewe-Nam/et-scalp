@@ -36,6 +36,8 @@ export interface CandlePayload {
   vendorSymbol: string;
   timeframe: Timeframe;
   candles: Candle[];
+  /** Rows that arrived unreadable. Any at all refuses entries on the series. */
+  malformed: number;
   fetchedAt: number;
 }
 
@@ -63,14 +65,14 @@ export async function loadCandles(
   const creds = { token, accountId, signal };
   const cache = workerCache();
   const scope = await cacheScope(accountId);
-  const instrument = (await cachedInstruments(cache, instrumentsKey(scope), creds))[symbol];
+  const instrument = (await cachedInstruments(cache, instrumentsKey(scope), creds))[symbol]?.name;
   // A symbol this account cannot trade is not an outage.
   if (!instrument) throw new QuoteFeedError("unsupported", `No instrument for ${symbol}.`);
 
   // Versioned: v1 entries predate the `complete` flag, and a bar without it
   // reads as unfinished.
   const key = new Request(
-    `https://candles.internal/v2/oanda/${scope}/${encodeURIComponent(symbol)}/${timeframe}`,
+    `https://candles.internal/v3/oanda/${scope}/${encodeURIComponent(symbol)}/${timeframe}`,
     { method: "GET" },
   );
   const hit = await cache?.match(key);
@@ -79,12 +81,13 @@ export async function loadCandles(
     if (payload?.candles) return payload;
   }
 
-  const candles = await fetchCandles({ ...creds, instrument, timeframe, count: FETCH_BARS });
+  const { candles, malformed } = await fetchCandles({ ...creds, instrument, timeframe, count: FETCH_BARS });
   const payload: CandlePayload = {
     symbol,
     vendorSymbol: instrument,
     timeframe,
     candles,
+    malformed,
     fetchedAt: Date.now(),
   };
   await cache?.put(
@@ -140,6 +143,7 @@ export async function loadCandleBook(
             source: `OANDA practice ${p.vendorSymbol}`,
             fetchedAt: p.fetchedAt,
             candles: p.candles,
+            malformed: p.malformed,
           },
           until: p.fetchedAt + cacheSecondsFor(timeframe, p.fetchedAt) * 1000,
         });

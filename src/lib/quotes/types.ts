@@ -19,8 +19,8 @@ export interface Quote {
    *
    * Derived, not quoted: OANDA returns bid and ask ladders and defines no mid,
    * so this is our arithmetic, and the spread below is what the venue actually
-   * published. Positions mark against the mid so that an untouched position
-   * does not drift on spread alone.
+   * published. For display and exposure. Nothing fills at it: an order trades
+   * on the bid or the ask. See `src/lib/sim/execution.ts`.
    */
   mid: number;
   /** Spread in price units, from the same tick the prices came from. */
@@ -52,13 +52,32 @@ export type QuoteFailureKind =
  */
 export type FeedStatus = "live" | "stale" | "simulated";
 
-/** How old a live quote may be before the desk refuses to open against it. */
+/**
+ * Why a symbol's price cannot be traded on. Each is also an entry refusal.
+ */
+export type QuoteProblem =
+  /** The feed did not mention the symbol. */
+  | "quote-missing"
+  /** A bid without an ask, or the reverse. */
+  | "quote-side-missing"
+  /** Not positive, crossed, or stamped in the future. */
+  | "quote-invalid"
+  /** Not on the instrument's published precision, or too coarse for a point. */
+  | "quote-precision"
+  | "quote-stale"
+  | "quote-untradeable"
+  /** A position priced by the market may not be filled on a modelled price. */
+  | "quote-source-mismatch";
+
+/** How old a live quote may be before the desk refuses to trade on it. */
 export const QUOTE_STALE_MS = 20_000;
 
 export interface QuoteSnapshot {
   quotes: Record<string, Quote>;
   /** Canonical symbols the configured feed cannot price. */
   unsupported: string[];
+  /** Symbols whose price arrived and was refused, and why. */
+  problems?: Record<string, QuoteProblem>;
   /** When this snapshot was taken, in epoch milliseconds. */
   fetchedAt: number;
   source: string;

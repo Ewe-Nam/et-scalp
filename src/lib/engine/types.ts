@@ -410,6 +410,11 @@ export type DeskRejection =
   | "no-quote"
   | "stale-quote"
   | "untradeable-quote"
+  /**
+   * A limit or stop proposal whose price the market is not at. The desk holds
+   * no resting orders for an engine. Added by Master 04H.
+   */
+  | "price-not-reached"
   | "stop-on-wrong-side"
   | "invalid-take-profit"
   | "risk-blocked"
@@ -437,6 +442,9 @@ export type DeskRejection =
  * Recorded on the position rather than inferred later, because "the engine
  * named this price" and "the desk read it off the book" are different claims
  * and only one of them can be checked against a quote afterwards.
+ *
+ * `proposal` is no longer written: since Master 04H every entry is priced off
+ * the desk's own quote. Kept for the records that hold it.
  */
 export type EntrySource = "proposal" | "quote-ask" | "quote-bid" | "sim-mid";
 

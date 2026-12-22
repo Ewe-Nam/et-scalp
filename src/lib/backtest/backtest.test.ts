@@ -11,7 +11,7 @@ import { book, OPEN_CONFIG, series, type Shape } from "../strategy/candle-fixtur
 import { APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type { Candle, RiskRuleSet, StrategyProfile, Timeframe } from "../types";
 import { chronological, parseCandleCsv, type Dataset } from "./dataset";
-import { BASE_MODEL, HISTORY_BARS, replay, type ExecutionModel, type ReplayInput, type Trade } from "./replay";
+import { BASE_MODEL, DESK_MODEL, HISTORY_BARS, replay, type ExecutionModel, type ReplayInput, type Trade } from "./replay";
 import { quantile, regimeOf, sessionBucket, stats } from "./stats";
 
 /**
@@ -133,18 +133,18 @@ describe("fills", () => {
     // Bid opens at 3739.80: 114 pips under the entry, not 50.
     const gapped = minutes([FLAT, [3740, 3741, 3739, 3740]]);
     expect(run(gapped).trades[0].pnl).toBe(-114);
-    // The running desk's convention fills it at its level, which flatters.
-    expect(run(gapped, { model: { prices: "paper-desk" } }).trades[0].pnl).toBe(-50);
+    // Before Master 04H the desk filled it at its level, which flattered.
+    expect(run(gapped, { model: { prices: "mid" } }).trades[0].pnl).toBe(-50);
   });
 
   it("charges the spread, and slippage where stated", () => {
     // Held to a 2-minute limit and closed at an unchanged market.
     const still = minutes([FLAT, FLAT, FLAT, FLAT]);
     const rules = { maxHoldingMinutes: 2 };
-    expect(run(still, { rules, model: { prices: "paper-desk" } }).trades[0].pnl).toBe(0);
+    expect(run(still, { rules, model: { prices: "mid" } }).trades[0].pnl).toBe(0);
     expect(run(still, { rules }).trades[0].pnl).toBe(-4);
     // One pip in and one pip out on top.
-    expect(run(still, { rules, model: { slippagePips: 1 } }).trades[0].pnl).toBe(-6);
+    expect(run(still, { rules, model: { slippagePoints: 10 } }).trades[0].pnl).toBe(-6);
   });
 
   it("a delayed order takes the later price", () => {
@@ -202,7 +202,7 @@ describe("what the replay may see", () => {
     expect(run(minutes(LOSER))).toEqual(run(minutes(LOSER)));
   });
 
-  it("decides and fills as the desk's own tick does, on the desk's convention", () => {
+  it("decides and fills as the desk's own tick does", () => {
     const strategy = strategyFixture({ ...OPEN_CONFIG, accountIds: ["acc-1"] });
     const desk = setAllLoops(
       syncLoops(
@@ -233,7 +233,7 @@ describe("what the replay may see", () => {
       candles: book(series("pullback", { now: NOW, mode: "live" })),
       parameters: APPROVED_PAPER_PARAMETERS,
     }).data.positions;
-    const [trade] = run(minutes(LOSER), { model: { prices: "paper-desk" } }).trades;
+    const [trade] = run(minutes(LOSER), { model: DESK_MODEL }).trades;
 
     expect(ticked).toHaveLength(1);
     expect(trade).toMatchObject({

@@ -24,7 +24,7 @@ import type {
   SimulatedPosition,
   StrategyProfile,
 } from "../types";
-import type { FeedStatus, Quote, QuoteFailureKind } from "../quotes/types";
+import type { FeedStatus, Quote, QuoteFailureKind, QuoteProblem } from "../quotes/types";
 import type { DeskEngineState, Proposal } from "../engine/types";
 import type { NewsPolicy, NewsStatus } from "../news/calendar";
 import type { RecordedDecision } from "../strategy/decision";
@@ -45,6 +45,8 @@ export interface FeedState {
   fetchedAt: number | null;
   /** Canonical symbols the configured feed cannot price. */
   unsupported: string[];
+  /** Symbols whose price arrived and was refused, and why. */
+  problems?: Record<string, QuoteProblem>;
   quotes: Record<string, Quote>;
   /** Why the last read failed, if it did. */
   failure: QuoteFailureKind | null;

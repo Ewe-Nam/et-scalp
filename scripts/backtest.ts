@@ -4,6 +4,8 @@
  *   npx tsx scripts/backtest.ts quality
  *   npx tsx scripts/backtest.ts run <strategy> <variant>   (see KINDS and MODELS)
  *   npx tsx scripts/backtest.ts report
+ *   npx tsx scripts/backtest.ts spreads      XAUUSD spread by session
+ *   npx tsx scripts/backtest.ts compare      the desk's pricing before and since 04H
  *
  * Needs `data/history/` from `scripts/fetch-history.mjs`. Offline: it reads
  * files, writes `data/backtest/`, and touches no desk, network or broker.
@@ -11,10 +13,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { candles, chronological, indexAt, parseCandleCsv, type Dataset } from "../src/lib/backtest/dataset";
-import { BASE_MODEL, replay, type ExecutionModel, type ReplayInput, type Trade } from "../src/lib/backtest/replay";
+import { BASE_MODEL, DESK_MODEL, replay, type ExecutionModel, type ReplayInput, type Trade } from "../src/lib/backtest/replay";
+import { SPREAD_SESSIONS, spreadsBySession, spreadStats } from "../src/lib/backtest/spreads";
 import { quantile, REGIME_BARS, regimeOf, sessionBucket, stats, type Stats } from "../src/lib/backtest/stats";
 import { DEFAULT_RULES, SEED_OVERRIDES } from "../src/lib/mock/seed";
 import { eligibleAccount, TEST_OPERATOR } from "../src/lib/sim/admission-fixtures";
+import { DEFAULT_SESSIONS } from "../src/lib/strategy/defaults";
 import { fingerprintConfig, type StrategyAssignmentConfig } from "../src/lib/strategy/assignment";
 import { aggregate, TIMEFRAME_MS } from "../src/lib/strategy/market-data";
 import { ACTIVE_PARAMETERS } from "../src/lib/strategy/parameters";
@@ -35,8 +39,8 @@ const PERIODS = chronological([
 /**
  * What the strategy editor gave a new gold strategy at 04G.1, with news
  * blackout off because there is no historical calendar to replay. The `tokyo`
- * variants run Tokyo alone. The default since 04G.3 is all three sessions,
- * which no variant runs.
+ * variants run Tokyo alone, and the `desk` ones all three sessions, the default
+ * since 04G.3.
  */
 const CONFIG: StrategyAssignmentConfig = {
   kind: "momentum-pullback",
@@ -74,22 +78,30 @@ const inSession = (t: number) => sessionOpen("London", t) || sessionOpen("New Yo
 const inTokyo = (t: number) => sessionOpen("Tokyo", t);
 
 type Variant = "costed" | "before-costs" | "no-cap" | "no-cap-before-costs" | "no-cap-favourable-first" | "no-cap-one-minute-late" | "no-cap-one-pip-slippage" | "as-shipped"
+  | "desk-before" | "desk" | "desk-no-slippage" | "desk-no-cap-before" | "desk-no-cap" | "desk-no-cap-no-slippage"
   | "tokyo" | "tokyo-no-cap" | "tokyo-no-cap-before-costs" | "tokyo-as-shipped";
 
-const MODELS: Record<Variant, { model?: Partial<ExecutionModel>; cap?: false; equity?: "running"; tokyo?: true; at: number[] }> = {
+const MODELS: Record<Variant, { model?: Partial<ExecutionModel>; cap?: false; equity?: "running"; tokyo?: true; desk?: true; at: number[] }> = {
   costed: { at: SENSITIVITIES },
-  "before-costs": { model: { prices: "paper-desk" }, at: SENSITIVITIES },
+  "before-costs": { model: { prices: "mid" }, at: SENSITIVITIES },
   // The shipped 55-point cap refuses most gold entries from late 2023 on, so
   // the rules themselves can only be measured across years with it lifted.
   "no-cap": { cap: false, at: SENSITIVITIES },
-  "no-cap-before-costs": { cap: false, model: { prices: "paper-desk" }, at: SENSITIVITIES },
+  "no-cap-before-costs": { cap: false, model: { prices: "mid" }, at: SENSITIVITIES },
   "no-cap-favourable-first": { cap: false, model: { path: "favourable-first" }, at: [5] },
   "no-cap-one-minute-late": { cap: false, model: { delayBars: 1 }, at: [5] },
-  "no-cap-one-pip-slippage": { cap: false, model: { slippagePips: 1 }, at: [5] },
+  "no-cap-one-pip-slippage": { cap: false, model: { slippagePoints: 10 }, at: [5] },
   "as-shipped": { equity: "running", at: SENSITIVITIES },
+  // The paper desk's own pricing before and since Master 04H.
+  "desk-before": { desk: true, model: { prices: "mid" }, at: [5] },
+  desk: { desk: true, model: DESK_MODEL, at: [5] },
+  "desk-no-slippage": { desk: true, at: [5] },
+  "desk-no-cap-before": { desk: true, cap: false, model: { prices: "mid" }, at: [5] },
+  "desk-no-cap": { desk: true, cap: false, model: DESK_MODEL, at: [5] },
+  "desk-no-cap-no-slippage": { desk: true, cap: false, at: [5] },
   tokyo: { tokyo: true, at: SENSITIVITIES },
   "tokyo-no-cap": { tokyo: true, cap: false, at: SENSITIVITIES },
-  "tokyo-no-cap-before-costs": { tokyo: true, cap: false, model: { prices: "paper-desk" }, at: SENSITIVITIES },
+  "tokyo-no-cap-before-costs": { tokyo: true, cap: false, model: { prices: "mid" }, at: SENSITIVITIES },
   "tokyo-as-shipped": { tokyo: true, equity: "running", at: SENSITIVITIES },
 };
 
@@ -113,7 +125,7 @@ async function run(kind: StrategyKind, variant: Variant) {
   const rows: Row[] = [];
   const spec = MODELS[variant];
   for (const sensitivity of spec.at) {
-    const config: StrategyAssignmentConfig = { ...CONFIG, kind, ...(spec.tokyo ? { sessions: ["Tokyo"] } : {}), entrySensitivity: sensitivity, ...(spec.cap === false ? { spreadLimitPoints: 0 } : {}) };
+    const config: StrategyAssignmentConfig = { ...CONFIG, kind, ...(spec.tokyo ? { sessions: ["Tokyo"] } : spec.desk ? { sessions: [...DEFAULT_SESSIONS] } : {}), entrySensitivity: sensitivity, ...(spec.cap === false ? { spreadLimitPoints: 0 } : {}) };
     const print = await fingerprintConfig(config);
     if (typeof print !== "string") throw new Error("The configuration has no fingerprint.");
     const overrides: ReplayInput["overrides"] =
@@ -199,7 +211,7 @@ function quality(inHours = inSession) {
 
 function report(scope: "london-new-york" | "tokyo") {
   const tokyo = scope === "tokyo";
-  const variants = (Object.keys(MODELS) as Variant[]).filter((v) => (MODELS[v].tokyo ?? false) === tokyo);
+  const variants = (Object.keys(MODELS) as Variant[]).filter((v) => !MODELS[v].desk && (MODELS[v].tokyo ?? false) === tokyo);
   const inHours = tokyo ? inTokyo : inSession;
   const files = KINDS.flatMap((k) =>
     variants.map((v) => JSON.parse(fs.readFileSync(`data/backtest/${k}.${v}.json`, "utf8"))),
@@ -284,10 +296,52 @@ function report(scope: "london-new-york" | "tokyo") {
   console.log("\nresult hash", createHash("sha256").update(JSON.stringify(rows)).digest("hex"));
 }
 
+/* ---------------------------------------------------------------- spreads */
+
+function spreads() {
+  const fine = read("1m");
+  const last = fine.time[fine.length - 1] + 1;
+  const spans = [
+    { name: "2023-01 to 2026-12-18", from: PERIODS[0].from, to: last },
+    ...[2023, 2024, 2025, 2026].map((y) => ({ name: String(y), from: day(`${y}-01-01`), to: day(`${y + 1}-01-01`) })),
+    { name: "2026 Q4", from: day("2026-10-01"), to: last },
+    { name: "last 20 weekdays", from: day("2026-11-23"), to: last },
+    { name: "last 5 weekdays", from: day("2026-12-14"), to: last },
+  ];
+  const limit = CONFIG.spreadLimitPoints;
+  console.log(`source ${fine.source} sha256 ${fine.sha256}\n| Period | Session | Samples | Median | Mean | p75 | p90 | p95 | Min | Max | Above ${limit} |\n|${"---|".repeat(11)}`);
+  for (const span of spans) {
+    const by = spreadsBySession(fine, span);
+    for (const s of SPREAD_SESSIONS) {
+      const x = spreadStats(by[s], limit);
+      if (!x) { console.log(`| ${span.name} | ${s} | 0 |`); continue; }
+      console.log(`| ${span.name} | ${s} | ${x.samples} | ${x.median} | ${x.mean.toFixed(1)} | ${x.p75} | ${x.p90} | ${x.p95} | ${x.min} | ${x.max} | ${(100 * x.aboveLimit).toFixed(1)}% |`);
+    }
+  }
+}
+
+/** One table: the same signals under each way of pricing them. */
+function compare() {
+  const variants = (Object.keys(MODELS) as Variant[]).filter((v) => MODELS[v].desk);
+  const all: Row[] = [];
+  console.log(`| Strategy | Pricing | Trades | Win rate | PF | Net USD | Exp. R [95%] | Max DD | Spread cost | Slippage |\n|${"---|".repeat(10)}`);
+  for (const k of KINDS) for (const v of variants) {
+    const rows = JSON.parse(fs.readFileSync(`data/backtest/${k}.${v}.json`, "utf8")).rows as Row[];
+    all.push(...rows);
+    const trades = rows.flatMap((r) => r.trades) as unknown as Trade[];
+    const s = stats(trades, 1);
+    const sum = (f: (t: Trade) => number) => trades.reduce((a, t) => a + f(t), 0).toFixed(0);
+    console.log(`| ${k} | ${v} | ${s.trades} | ${(100 * (s.winRate ?? 0)).toFixed(1)}% | ${s.profitFactor?.toFixed(2)} | ${s.net.toFixed(0)} | ${s.expectancyR?.toFixed(3)} [${s.rInterval?.map((x) => x.toFixed(3)).join(", ")}] | ${s.maxDrawdown.toFixed(0)} | ${sum((t) => t.spreadCost)} | ${sum((t) => t.slippageCost)} |`);
+  }
+  console.log("result hash", createHash("sha256").update(JSON.stringify(all)).digest("hex"));
+}
+
 const [command, kind, variant] = process.argv.slice(2);
 if (command === "quality") quality(kind === "tokyo" ? inTokyo : inSession);
 else if (command === "run" && KINDS.includes(kind as StrategyKind) && Object.hasOwn(MODELS, variant ?? "")) {
   await run(kind as StrategyKind, variant as Variant);
 }
 else if (command === "report") report(kind === "tokyo" ? "tokyo" : "london-new-york");
-else throw new Error("usage: quality | run <strategy> <variant> | report");
+else if (command === "spreads") spreads();
+else if (command === "compare") compare();
+else throw new Error("usage: quality | run <strategy> <variant> | report | spreads | compare");

@@ -9,7 +9,7 @@ import type {
   SimulatedPosition,
   Timeframe,
 } from "../types";
-import type { FeedStatus, QuoteFailureKind, QuoteSnapshot } from "../quotes/types";
+import type { FeedStatus, QuoteFailureKind, QuoteProblem, QuoteSnapshot } from "../quotes/types";
 import {
   DEFAULT_RULES,
   SEED_ACCOUNTS,
@@ -17,7 +17,7 @@ import {
   SEED_OVERRIDES,
   SEED_STRATEGIES,
 } from "../mock/seed";
-import { SYMBOLS } from "../mock/symbols";
+import { SYMBOLS, symbolMeta } from "../mock/symbols";
 import { SEED_PROVIDERS } from "../compliance/providers";
 import {
   canonicalizeConfig,
@@ -42,7 +42,15 @@ import {
 import { SCHEMA_VERSION } from "./migrate";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
-import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
+import {
+  closeAtMarket,
+  exitDetails,
+  positionProblem,
+  runEngine,
+  type PriceMap,
+  type SimEvent,
+} from "../sim/engine";
+import { bookFor, fillDetails, mid, sideOf, spreadPoints } from "../sim/execution";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
@@ -208,21 +216,20 @@ export function pricesFor(data: DeskData): {
   spreads: Record<string, number>;
 } {
   const spreads: Record<string, number> = {};
-
-  if (data.feed.status === "live") {
-    const live: Record<string, number> = {};
-    for (const [symbol, q] of Object.entries(data.feed.quotes)) {
-      live[symbol] = q.mid;
-      if (q.spread !== null) {
-        const meta = SYMBOLS.find((m) => m.canonical === symbol);
-        if (meta) spreads[symbol] = Math.round(q.spread / (meta.pipSize / 10));
-      }
+  const prices: Record<string, number> = {};
+  for (const [symbol, q] of Object.entries(bookFor(data))) {
+    if (q.basis === "modelled") {
+      prices[symbol] = data.simPrices[symbol];
+      spreads[symbol] = symbolMeta(symbol).typicalSpreadPoints;
+      continue;
     }
-    return { prices: live, spreads };
+    prices[symbol] = mid(q);
+    // The feed's own figure and the two sides should agree. If not, the wider;
+    // with no figure, none.
+    const sent = data.feed.quotes[symbol].spread;
+    if (Number.isFinite(sent)) spreads[symbol] = spreadPoints(symbol, 0, Math.max(sent, q.ask - q.bid));
   }
-
-  for (const meta of SYMBOLS) spreads[meta.canonical] = meta.typicalSpreadPoints;
-  return { prices: data.simPrices, spreads };
+  return { prices, spreads };
 }
 
 const none = (data: DeskData): CommandResult => ({ data, events: [] });
@@ -259,28 +266,20 @@ function blackoutChange(
   ];
 }
 
-/** Closes one position at its current price and returns the trade record. */
-function closeOut(p: SimulatedPosition, closedAt: string): ClosedTrade {
-  const dir = p.direction === "long" ? 1 : -1;
-  const pips = ((p.currentPrice - p.entryPrice) / p.pipSize) * dir;
-  return {
-    id: newId("ct"),
-    ticket: p.ticket,
-    accountId: p.accountId,
-    symbol: p.symbol,
-    direction: p.direction,
-    lots: p.lots,
-    entryPrice: p.entryPrice,
-    exitPrice: p.currentPrice,
-    openedAt: p.openedAt,
-    closedAt,
-    pnl: Number((pips * p.pipValue * p.lots).toFixed(2)),
-    rMultiple: Number((pips / 35).toFixed(2)),
-    strategyId: p.strategyId,
-    exitReason: "Manual close",
-  };
+/**
+ * Closes one position on the desk's current quote, or says why it cannot be.
+ *
+ * With no price anyone is offering there is nothing to close at, so the
+ * position stays open rather than closing at the last number on screen.
+ */
+function closeOut(data: DeskData, p: SimulatedPosition, now: number) {
+  const quote = bookFor(data)[p.symbol];
+  const problem = positionProblem(p, quote, now);
+  if (problem) {
+    return { reason: data.feed.status === "stale" ? ("market-data-unavailable" as const) : problem };
+  }
+  return closeAtMarket(p, quote, "Manual close", now, newId("ct"));
 }
-
 
 /* ------------------------------------------------ restriction evidence */
 
@@ -917,13 +916,40 @@ export function applyCommand(
     case "closePosition": {
       const p = data.positions.find((x) => x.id === command.id);
       if (!p) return none(data);
-      const closed = closeOut(p, new Date().toISOString());
+      const now = Date.now();
+      const positions = data.positions.filter((x) => x.id !== command.id);
+      // Never filled, so there is nothing to price: it is withdrawn.
+      if (p.status === "Pending") {
+        return {
+          data: { ...data, positions },
+          events: [
+            makeEvent(
+              "order.closed", "info",
+              `Simulated pending order ${p.ticket} on ${p.symbol} was cancelled.`,
+              { ticket: p.ticket, simulated: true }, p.accountId, p.symbol,
+            ),
+          ],
+        };
+      }
+      const out = closeOut(data, p, now);
+      if ("reason" in out) {
+        return {
+          data,
+          events: [
+            makeEvent(
+              "connection.error",
+              "warning",
+              `Simulated position ${p.ticket} on ${p.symbol} was not closed and is still open: ${refusalText(out.reason)}.`,
+              { ticket: p.ticket, reason: out.reason, simulated: true },
+              p.accountId,
+              p.symbol,
+            ),
+          ],
+        };
+      }
+      const { trade: closed, fill } = out;
       return {
-        data: {
-          ...data,
-          positions: data.positions.filter((x) => x.id !== command.id),
-          closedTrades: [closed, ...data.closedTrades],
-        },
+        data: { ...data, positions, closedTrades: [closed, ...data.closedTrades] },
         events: [
           makeEvent(
             "order.filled",
@@ -931,7 +957,7 @@ export function applyCommand(
             `Simulated position ${p.ticket} on ${p.symbol} closed manually for ${
               closed.pnl >= 0 ? "a gain" : "a loss"
             }.`,
-            { ticket: p.ticket, exit: p.currentPrice, pnl: closed.pnl, simulated: true },
+            exitDetails(closed, fill, now),
             p.accountId,
             p.symbol,
           ),
@@ -943,26 +969,50 @@ export function applyCommand(
       const { accountId } = command;
       const target = data.positions.filter((p) => !accountId || p.accountId === accountId);
       if (target.length === 0) return none(data);
-      const at = new Date().toISOString();
-      const closed = target.filter((p) => p.status !== "Pending").map((p) => closeOut(p, at));
-      const ids = new Set(target.map((p) => p.id));
+      const now = Date.now();
+      const gone = new Set<string>();
+      const closed: ClosedTrade[] = [];
+      const fills: JournalEvent[] = [];
+      const stuck = new Set<string>();
+      for (const p of target) {
+        if (p.status !== "Pending") {
+          const out = closeOut(data, p, now);
+          if ("reason" in out) {
+            stuck.add(`${p.symbol}: ${refusalText(out.reason)}`);
+            continue;
+          }
+          closed.push(out.trade);
+          fills.push(
+            makeEvent(
+              "order.closed", "info",
+              `Simulated position ${p.ticket} on ${p.symbol} closed by close-all.`,
+              exitDetails(out.trade, out.fill, now), p.accountId, p.symbol,
+            ),
+          );
+        }
+        gone.add(p.id);
+      }
+      const left = target.length - gone.size;
       return {
         data: {
           ...data,
-          positions: data.positions.filter((p) => !ids.has(p.id)),
+          positions: data.positions.filter((p) => !gone.has(p.id)),
           closedTrades: [...closed, ...data.closedTrades],
         },
         events: [
           makeEvent(
             "bot.emergency-stop",
             "warning",
-            `All simulated positions closed${
-              accountId ? " for the selected account" : ""
-            } (${target.length} ticket(s)).`,
-            { tickets: target.length, simulated: true },
+            left === 0
+              ? `All simulated positions closed${
+                  accountId ? " for the selected account" : ""
+                } (${target.length} ticket(s)).`
+              : `${gone.size} of ${target.length} simulated ticket(s) closed. ${left} still open, with no price to close at (${[...stuck].join("; ")}).`,
+            { tickets: gone.size, stillOpen: left, simulated: true },
             accountId ?? null,
             null,
           ),
+          ...fills,
         ],
       };
     }
@@ -1232,11 +1282,8 @@ function markAccounts(
 /**
  * Marks every open position against a fresh quote snapshot.
  *
- * Positions are marked at the mid rather than at the side they would close on.
- * That is the conservative choice for a desk that is not executing: it keeps
- * an untouched position from showing a loss the instant it opens, purely
- * because of the spread. The spread is kept on the quote, so a later build
- * that simulates fills has it to hand.
+ * Each is marked at the side it would close on, so a new position shows the
+ * cost of the spread at once and closing it then costs nothing further.
  *
  * A symbol the feed cannot price is left exactly as it was rather than nudged,
  * so an unpriced position visibly stops moving instead of blending in with the
@@ -1246,23 +1293,27 @@ export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now:
   const positions = data.positions.map((p) => {
     const quote = snapshot.quotes[p.symbol];
     if (!quote) return p;
-    const mid = Number(quote.mid.toFixed(6));
+    if (!(quote.bid > 0 && quote.ask >= quote.bid)) return p;
+    const mark = Number(quote[sideOf(p.direction === "long", false)].toFixed(6));
 
-    // Already marked once: just move the current price.
-    if (p.markedToMarket) return { ...p, currentPrice: mid };
+    // Already on market prices: just move the current price.
+    if (p.markedToMarket && p.priceBasis !== "modelled") {
+      return { ...p, currentPrice: mark, priceBasis: "quote" as const };
+    }
 
     // First real price for this symbol. Slide the whole position onto current
     // levels by one offset, so entry, stop and targets keep the exact
     // distances the simulation gave them.
-    const shift = mid - p.currentPrice;
+    const shift = mark - p.currentPrice;
     const move = (v: number) => Number((v + shift).toFixed(6));
     return {
       ...p,
       entryPrice: move(p.entryPrice),
       stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
       takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
-      currentPrice: mid,
+      currentPrice: mark,
       markedToMarket: true,
+      priceBasis: "quote" as const,
     };
   });
 
@@ -1276,6 +1327,7 @@ export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now:
       source: snapshot.source,
       fetchedAt: snapshot.fetchedAt,
       unsupported: snapshot.unsupported,
+      problems: snapshot.problems,
       quotes: snapshot.quotes,
       failure: null,
     },
@@ -1424,6 +1476,65 @@ function recordDecisions(
     : { data, events };
 }
 
+/** How long a position may go without a usable price before the journal says so. */
+export const UNMANAGED_NOTICE_MS = 60_000;
+
+/**
+ * Keep track of positions the desk cannot price, and say so once.
+ *
+ * A quiet market can leave a quote stale for a few seconds, so the note waits.
+ * It is written once per episode, against the account that holds the position,
+ * with a second line when its stop and targets are being checked again.
+ */
+function watchUnmanaged(
+  positions: SimulatedPosition[],
+  held: ReadonlyArray<{ id: string; reason: QuoteProblem }>,
+  feed: DeskData["feed"],
+  now: number,
+): { positions: SimulatedPosition[]; events: SimEvent[]; changed: boolean } {
+  const reasons = new Map(held.map((h) => [h.id, h.reason]));
+  const events: SimEvent[] = [];
+  let changed = false;
+  const next = positions.map((p) => {
+    const reason = reasons.get(p.id);
+    if (reason ? p.unmanaged : !p.unmanaged) return p;
+    const note = (message: string, severity: SimEvent["severity"], details: SimEvent["details"]) =>
+      events.push({
+        type: "connection.error",
+        severity,
+        message,
+        details: { ticket: p.ticket, ...details, simulated: true },
+        accountId: p.accountId,
+        symbol: p.symbol,
+      });
+    if (!reason) {
+      changed = true;
+      note(
+        `Simulated position ${p.ticket} on ${p.symbol} has a price again. Its stop and targets are being checked.`,
+        "info",
+        { unmanagedMs: now - p.unmanaged!.since },
+      );
+      const { unmanaged: _, ...rest } = p;
+      return rest;
+    }
+    // The last price it could have used, or its own opening if that is later.
+    const since = Math.max(
+      feed.quotes[p.symbol]?.quotedAt ?? feed.fetchedAt ?? 0,
+      new Date(p.openedAt).getTime(),
+    );
+    if (!(now - since > UNMANAGED_NOTICE_MS)) return p;
+    changed = true;
+    const why = feed.status === "stale" ? "market-data-unavailable" : reason;
+    note(
+      `Simulated position ${p.ticket} on ${p.symbol} is open and its stop and targets are not being checked: ${refusalText(why)}.`,
+      "warning",
+      { reason: why, feedFailure: feed.failure, since: new Date(since).toISOString() },
+    );
+    return { ...p, unmanaged: { reason, since } };
+  });
+  return { positions: next, events, changed };
+}
+
 /**
  * One step of the desk: prices, then the order lifecycle, then entries.
  *
@@ -1461,30 +1572,18 @@ export function advance(
 ): CommandResult {
   /* --- 1. prices ------------------------------------------------- */
   let simPrices = data.simPrices;
-  let prices: PriceMap = {};
-  const spreads: Record<string, number> = {};
-
-  if (data.feed.status === "live") {
-    const live: Record<string, number> = {};
-    for (const [symbol, q] of Object.entries(data.feed.quotes)) {
-      live[symbol] = q.mid;
-      if (q.spread !== null) {
-        const meta = SYMBOLS.find((m) => m.canonical === symbol);
-        if (meta) spreads[symbol] = Math.round(q.spread / (meta.pipSize / 10));
-      }
-    }
-    prices = live;
-  } else if (data.feed.status === "simulated") {
+  if (data.feed.status === "simulated") {
     const walked: Record<string, number> = {};
     for (const meta of SYMBOLS) {
       const base = simPrices[meta.canonical] ?? meta.basePrice;
       const drift = (random() - 0.5) * meta.pipSize * 2.4;
       walked[meta.canonical] = Number((base + drift).toFixed(6));
-      spreads[meta.canonical] = meta.typicalSpreadPoints;
     }
     simPrices = walked;
-    prices = walked;
   }
+  const priced = { ...data, simPrices };
+  const book = bookFor(priced);
+  const { prices, spreads } = pricesFor(priced);
 
   /* --- 2. the order lifecycle ------------------------------------ */
   const rulesFor = (p: SimulatedPosition) =>
@@ -1496,10 +1595,11 @@ export function advance(
       strategies: data.strategies,
     }).rules;
 
-  const result = runEngine({ positions: data.positions, prices, rulesFor, now });
-  let positions = result.positions;
+  const result = runEngine({ positions: data.positions, book, rulesFor, now });
+  const watched = watchUnmanaged(result.positions, result.held, data.feed, now);
+  let positions = watched.positions;
   const closed = result.closed;
-  const simEvents: SimEvent[] = [...result.events];
+  const simEvents: SimEvent[] = [...result.events, ...watched.events];
 
   /* --- 3. entries ------------------------------------------------ */
   //
@@ -1607,7 +1707,9 @@ export function advance(
           providers: next.providers,
           operatorId,
           feed: next.feed.status,
+          feedFailure: next.feed.failure,
           quotes: next.feed.quotes,
+          quoteProblems: next.feed.problems,
           candles: entry.candles,
           parameters: entry.parameters,
           news: { calendar: entry.calendar ?? null, policy: next.newsPolicy },
@@ -1696,6 +1798,7 @@ export function advance(
 
   if (
     !result.changed &&
+    !watched.changed &&
     simEvents.length === 0 &&
     botState === data.botState &&
     !engineChanged &&
@@ -1898,6 +2001,9 @@ export function decideProposal(
             symbol: record.symbol,
             entry: outcome.entryPrice,
             entrySource,
+            ticket: mine[0]?.ticket ?? null,
+            spreadPoints: mine[0]?.spreadPoints ?? null,
+            ...(mine[0]?.entryFill ? fillDetails(mine[0].entryFill, now) : {}),
             stopLoss: mine[0]?.stopLoss ?? null,
             engineStrategy: record.strategyId,
             regime: record.regime,

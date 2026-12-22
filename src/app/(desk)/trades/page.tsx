@@ -46,7 +46,9 @@ function HeldTag({ feed, symbol, className }: { feed: FeedState; symbol: string;
       title={
         feed.status === "stale"
           ? "The price feed stopped answering. This price is the last one it gave and is not moving."
-          : `${feed.source ?? "The feed"} does not price ${symbol} on this account. This price is held at its last simulated value and is not being marked.`
+          : feed.problems?.[symbol]
+            ? `${feed.source ?? "The feed"} sent a price for ${symbol} that cannot be traded on. This is the last usable one.`
+            : `${feed.source ?? "The feed"} does not price ${symbol} on this account. This price is held at its last simulated value and is not being marked.`
       }
     >
       Held
@@ -62,7 +64,7 @@ function feedFootnote(feed: FeedState): string {
   if (feed.status === "live") {
     const source = feed.source ?? "the feed";
     if (feed.unsupported.length === 0) {
-      return `Prices come from ${source}. No ticket exists at any broker.`;
+      return `Prices come from ${source}. Each position shows the side it would close at. No ticket exists at any broker.`;
     }
     return `Prices come from ${source}, which does not price ${feed.unsupported.join(", ")} on this account. Those positions are held still rather than simulated forward, and each is tagged Held. No ticket exists at any broker.`;
   }

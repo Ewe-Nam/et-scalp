@@ -380,8 +380,8 @@ describe("the spread gate", () => {
     const p = signal({ overrides }).opened[0];
 
     expect(p.lots).toBe(0.25);
-    // 45 pips x 0.1 = 4.50 below a long's 3750 entry.
-    expect(p.stopLoss).toBeCloseTo(3745.5, 6);
+    // 45 pips x 0.1 = 4.50 below what the long paid, 3750.15.
+    expect(p.stopLoss).toBeCloseTo(3745.65, 6);
   });
 
   it("falls back to the symbol's typical spread when the feed publishes none", () => {
@@ -519,10 +519,11 @@ describe("what the opened position carries", () => {
     expect(p.initialLots).toBe(p.lots);
   });
 
-  it("opens at the current price, already marked", () => {
+  it("opens at the ask with slippage, marked at the bid it would close on", () => {
+    // Mid 3750, spread 20 points, five points of assumed slippage.
     const p = signal().opened[0];
-    expect(p.entryPrice).toBe(3750);
-    expect(p.currentPrice).toBe(3750);
+    expect(p.entryPrice).toBe(3750.15);
+    expect(p.currentPrice).toBe(3749.9);
     expect(p.markedToMarket).toBe(true);
   });
 

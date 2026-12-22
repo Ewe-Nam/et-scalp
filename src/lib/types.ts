@@ -1,3 +1,6 @@
+import type { QuoteProblem } from "./quotes/types";
+import type { Fill } from "./sim/execution";
+
 /**
  * ET Scalp — core domain model.
  *
@@ -703,6 +706,18 @@ export interface SimulatedPosition {
    * quietly erase the position's accumulated P&L.
    */
   markedToMarket?: boolean;
+  /**
+   * What last priced this position. One priced by the market is never filled on
+   * a modelled price. Absent on positions from before Master 04H.
+   */
+  priceBasis?: "quote" | "modelled";
+  /** The entry's price, and everything it was worked out from. */
+  entryFill?: Fill;
+  /**
+   * Set once the journal has said this position has no price it could be
+   * closed on, so its stop and targets are not being checked.
+   */
+  unmanaged?: { reason: QuoteProblem; since: number };
 }
 
 export interface ClosedTrade {
@@ -726,6 +741,11 @@ export interface ClosedTrade {
     | "Manual close"
     | "Time stop"
     | "Session end";
+  /**
+   * What the spread and assumed slippage took, already inside `pnl`. Absent
+   * where the entry predates Master 04H and its quote was not kept.
+   */
+  costs?: { spread: number; slippage: number };
 }
 
 /* ------------------------------------------------------------------- journal */

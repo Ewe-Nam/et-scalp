@@ -388,6 +388,21 @@ instruction to close at a profit and let the loss run unbounded — and it is
 exactly what a sign error in a strategy produces, arriving with valid
 credentials.
 
+### What an entry fills at
+
+The desk prices every entry from its own quote (Master 04H). It holds no
+resting orders, so a proposal fills when it is decided or not at all.
+
+| `entryType` | Fills | Otherwise |
+|---|---|---|
+| `market` | A long at the ask, a short at the bid, 5 points worse | |
+| `limit` | When the quote is at the named price or better: at the quote with the same 5 points, never worse than the named price | `price-not-reached` |
+| `stop` | When the quote has reached the named price: as `market` | `price-not-reached` |
+
+Before 04H a limit or stop filled at the price it named, wherever the market
+was. With no usable quote every type is refused, and `outcome.control` says what
+was wrong with it.
+
 A market entry has no price to compare against at the edge. The desk re-checks
 the stop against the price it actually resolved, which is a different number;
 the edge check can only ever test a proposal against itself.
@@ -405,7 +420,7 @@ its own list: `desk-not-bound`, `engine-not-connected`, `wrong-desk`,
 `no-eligible-account`, `account-not-connected`, `strategy-config-blocked`
 (Master 04G: the account's direction, sessions, custom window or news blackout;
 which one is on the desk's record as `outcome.control`), `no-quote`, `stale-quote`,
-`untradeable-quote`, `stop-on-wrong-side`, `invalid-take-profit`,
+`untradeable-quote`, `price-not-reached`, `stop-on-wrong-side`, `invalid-take-profit`,
 `risk-blocked`, `limit-halt`. A repeated id is `duplicate` (200, replaying the
 original decision) or `idempotency-conflict` (422).
 

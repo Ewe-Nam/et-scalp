@@ -58,6 +58,8 @@ UNRELATED_REJECTIONS = frozenset(
         "no-quote",
         "stale-quote",
         "untradeable-quote",
+        # Master 04H. A limit or stop the market was not at.
+        "price-not-reached",
         # Master 03.3. A control of its own, and unrelated to every other
         # test: a risk test that passed on this would be proving that the
         # engine was away, not that a limit bound.

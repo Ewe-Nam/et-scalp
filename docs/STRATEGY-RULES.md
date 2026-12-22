@@ -123,8 +123,8 @@ unrated.
 
 | Data | Source | Refused when |
 |---|---|---|
-| Price | OANDA practice quotes | missing, over 20 s old, or marked not tradeable |
-| Spread | The same quote | missing on a live feed |
+| Price | OANDA practice quotes, top of book | missing; no bid or no ask; crossed, zero or undated; finer than the instrument's stated precision; over 20 s old; marked not tradeable; or the feed is failing |
+| Spread | The same quote, ask minus bid, to 0.1 point | missing on a live feed, or above the limit. 55.1 is above 55 |
 | Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule needs (up to 115); newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
 | News events | FMP calendar, not connected | blackout is on and the calendar is missing, stale, invalid or incomplete |
 
@@ -134,6 +134,38 @@ unrated.
 - Candles are labelled `live` or `simulated`, and must match the feed pricing
   the desk. A desk on simulated prices has no candle history, so its built-in
   strategies take no entries.
+
+A gold point is 0.01, so 55 points is $0.55. OANDA's own "pip" for gold is also
+0.01; the desk's is 0.10.
+
+## How paper orders are filled
+
+`src/lib/sim/execution.ts` prices every simulated order, for the desk and for
+the historical replay. The model is `paper-exec-1`.
+
+| Order | Long | Short | Slippage |
+|---|---|---|---|
+| Entry | Ask | Bid | 5 points worse |
+| Stop, time limit, manual close | Bid | Ask | 5 points worse |
+| Target | Its level, once the bid reaches it | Its level, once the ask reaches it | None |
+
+- **The spread is in the prices.** Nothing subtracts it again. The journal and
+  the CSV export state it, and the slippage, as amounts already inside the result.
+- **Slippage is an assumption**, not a measurement: a fixed 5 points per market
+  order.
+- **A stop found crossed** fills at the market, not at its level.
+- **If a stop and a target are both reachable, the stop is taken.**
+- **No latency is added.** The age of the quote used is recorded on each fill.
+- **Without a usable quote nothing fills**, by hand or automatically. The
+  position stays open. After 60 seconds the journal says once that its stop and
+  targets are not being checked, and once more when they are again.
+- A position priced by the market is never filled on the desk's modelled prices.
+- Commission, swaps, partial fills and rejected orders are not modelled.
+
+In a replay the order of prices inside a one-minute bar is unknown. The bar is
+read as open, then the worse extreme for that position, then the better, then
+close. A stop crossed inside a bar fills at its level plus slippage; one crossed
+between bars fills at the next open.
 
 ## Where decisions are recorded
 

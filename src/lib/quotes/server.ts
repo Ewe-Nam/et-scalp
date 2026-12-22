@@ -21,6 +21,13 @@ import { CANONICAL_SYMBOLS, fetchQuotes } from "./providers/oanda";
 /** Quotes are cached briefly so several readers make one upstream call. */
 export const QUOTE_CACHE_SECONDS = 5;
 
+/**
+ * Longest a quote read may take. The desk waits for it before managing open
+ * positions, so a feed that accepts the request and never answers must become
+ * a named failure rather than a stopped loop.
+ */
+const TIMEOUT_MS = 5_000;
+
 export type QuoteResult =
   | { ok: true; snapshot: QuoteSnapshot }
   | { ok: false; kind: QuoteFailureKind };
@@ -39,7 +46,7 @@ export async function loadQuotes(signal?: AbortSignal): Promise<QuoteResult> {
 
   const cache = workerCache();
   const scope = await cacheScope(accountId);
-  const quotesKey = new Request(`https://quotes.internal/oanda/${scope}/all`, { method: "GET" });
+  const quotesKey = new Request(`https://quotes.internal/v2/oanda/${scope}/all`, { method: "GET" });
 
   const cached = await cache?.match(quotesKey);
   if (cached) {
@@ -47,11 +54,12 @@ export async function loadQuotes(signal?: AbortSignal): Promise<QuoteResult> {
     if (payload?.quotes) return { ok: true, snapshot: payload };
   }
 
-  const creds = { token, accountId, signal };
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const creds = { token, accountId, signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
 
   try {
     const instruments = await cachedInstruments(cache, instrumentsKey(scope), creds);
-    const quotes = await fetchQuotes({ ...creds, instruments });
+    const { quotes, problems } = await fetchQuotes({ ...creds, instruments });
 
     const bySymbol: Record<string, Quote> = {};
     for (const quote of quotes) bySymbol[quote.symbol] = quote;
@@ -59,6 +67,7 @@ export async function loadQuotes(signal?: AbortSignal): Promise<QuoteResult> {
     const snapshot: QuoteSnapshot = {
       quotes: bySymbol,
       unsupported: CANONICAL_SYMBOLS.filter((s) => !bySymbol[s]),
+      problems,
       fetchedAt: Date.now(),
       source: "OANDA practice",
     };

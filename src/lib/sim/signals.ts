@@ -15,8 +15,18 @@ import { assess, barsNeeded, rulesConfigured } from "../strategy/rules";
 import { newsGuard, type NewsInput } from "../news/calendar";
 import { permittedNow } from "../strategy/sessions";
 import { decisionDetails, type EntryDecision, type EntryRefusal } from "../strategy/decision";
-import { QUOTE_STALE_MS, type FeedStatus, type Quote } from "../quotes/types";
+import type { FeedStatus, Quote, QuoteFailureKind, QuoteProblem } from "../quotes/types";
 import type { PriceMap, SimEvent } from "./engine";
+import {
+  fillDetails,
+  fromFeed,
+  marketFill,
+  modelledQuote,
+  PAPER_EXECUTION,
+  quoteProblem,
+  type ExecutableQuote,
+  type ExecutionAssumptions,
+} from "./execution";
 import { accountGate, buildPositions, symbolGate, targetsFor, type HaltReason } from "./admit";
 
 export type { HaltReason };
@@ -64,8 +74,14 @@ export interface SignalInput {
   operatorId: string | null;
   /** What the desk is pricing from. Candles must come from the same place. */
   feed: FeedStatus;
-  /** The feed's own quotes, for their age and tradeability. Live desks only. */
-  quotes?: Readonly<Record<string, Pick<Quote, "quotedAt" | "tradeable">>>;
+  /** Why the feed is failing, when it is. For the record only. */
+  feedFailure?: QuoteFailureKind | null;
+  /** The feed's own quotes: both sides, age and tradeability. Live desks only. */
+  quotes?: Readonly<Record<string, Pick<Quote, "bid" | "ask" | "quotedAt" | "tradeable">>>;
+  /** Prices the feed sent and the desk refused. */
+  quoteProblems?: Readonly<Record<string, QuoteProblem>>;
+  /** What a fill is assumed to cost beyond the spread. */
+  assume?: ExecutionAssumptions;
   /** Completed-bar history, loaded before the decision began. */
   candles: CandleBook;
   /** The approved thresholds, or null: no approval, no entries. */
@@ -219,6 +235,14 @@ export function generateSignals(input: SignalInput): SignalResult {
   if (feedNews.reason) return refuse(feedNews.reason);
   if (!rulesConfigured(strategy)) return refuse("config-incomplete");
   if (!parameters) return refuse("parameters-not-approved");
+  if (feed === "stale") {
+    return {
+      ...none,
+      decisions: [
+        { ...base, reason: "market-data-unavailable", conditions: { feedFailure: input.feedFailure ?? null } },
+      ],
+    };
+  }
 
   /* --- each symbol, until one gives an entry -------------------------- */
 
@@ -238,9 +262,16 @@ export function generateSignals(input: SignalInput): SignalResult {
     const skip = (reason: EntryRefusal, more: Partial<EntryDecision> = {}) =>
       decisions.push({ ...seen, ...more, reason });
 
+    // A price that arrived and was refused, before one that never arrived.
+    const refused = feed === "live" ? input.quoteProblems?.[symbol] : undefined;
+    if (refused) {
+      skip(refused);
+      continue;
+    }
     // Only symbols the desk can actually price, at a price that is current.
     if (!Number.isFinite(prices[symbol])) {
-      skip("symbol-not-priced");
+      const sent = feed === "live" ? input.quotes?.[symbol] : undefined;
+      skip((sent && quoteProblem(fromFeed(sent), now)) || "symbol-not-priced");
       continue;
     }
 
@@ -249,22 +280,23 @@ export function generateSignals(input: SignalInput): SignalResult {
       skip(near.reason, { news: near.details });
       continue;
     }
+    let quote: ExecutableQuote | undefined;
     if (feed === "live") {
-      const quote = input.quotes?.[symbol];
-      if (!quote || !(now - quote.quotedAt <= QUOTE_STALE_MS)) {
-        skip("quote-stale");
-        continue;
-      }
-      if (!quote.tradeable) {
-        skip("quote-untradeable");
-        continue;
-      }
-      // The modelled typical spread is a stand-in for a modelled desk. On a
-      // live one it would be an invented number passing a real limit.
-      if (!Number.isFinite(spreads[symbol])) {
-        skip("spread-unavailable");
-        continue;
-      }
+      const sent = input.quotes?.[symbol];
+      quote = sent && fromFeed(sent);
+    } else {
+      quote = modelledQuote(symbol, prices[symbol], spreads[symbol] ?? symbolMeta(symbol).typicalSpreadPoints);
+    }
+    const problem = quoteProblem(quote, now);
+    if (problem || !quote) {
+      skip(problem ?? "quote-missing");
+      continue;
+    }
+    // The modelled typical spread is a stand-in for a modelled desk. On a
+    // live one it would be an invented number passing a real limit.
+    if (feed === "live" && !Number.isFinite(spreads[symbol])) {
+      skip("spread-unavailable");
+      continue;
     }
 
     const checked = checkSeries(series, {
@@ -310,7 +342,10 @@ export function generateSignals(input: SignalInput): SignalResult {
     }
 
     const taken: EntryDecision = { ...seen, ...facts };
-    return open(gate, sym, symbol, found.side === "long", taken, [...decisions, taken], now);
+    return open(
+      gate, sym, symbol, found.side === "long", quote, input.assume ?? PAPER_EXECUTION,
+      taken, [...decisions, taken], now,
+    );
   }
 
   return { ...none, decisions };
@@ -322,13 +357,17 @@ function open(
   sym: Extract<ReturnType<typeof symbolGate>, { kind: "ok" }>,
   symbol: string,
   long: boolean,
+  quote: ExecutableQuote,
+  assume: ExecutionAssumptions,
   decision: EntryDecision,
   decisions: EntryDecision[],
   now: number,
 ): SignalResult {
   const meta = symbolMeta(symbol);
   const dir = long ? 1 : -1;
-  const entry = Number(sym.price.toFixed(6));
+  const fill = marketFill(symbol, quote, long, true, assume);
+  // The stop and targets are measured from what was paid, not from the mid.
+  const entry = fill.price;
   const stop =
     sym.symbolRules.stopLossPips > 0
       ? Number((entry - dir * sym.symbolRules.stopLossPips * meta.pipSize).toFixed(6))
@@ -340,7 +379,8 @@ function open(
     rules: gate.rules,
     symbol,
     long,
-    entry,
+    fill,
+    quote,
     stop,
     takeProfits: targetsFor(sym.symbolRules, entry, meta.pipSize, long),
     lots: sym.lots,
@@ -364,6 +404,9 @@ function open(
           entry,
           stopLoss: stop,
           strategy: gate.strategy.name,
+          ticket: opened[0].ticket,
+          spreadPoints: sym.spread,
+          ...fillDetails(fill, now),
           ...decisionDetails(decision),
           simulated: true,
           realExecution: false,

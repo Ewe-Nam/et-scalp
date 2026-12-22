@@ -8,7 +8,7 @@
  */
 
 import type { AdmissionBlock } from "../sim/admit";
-import type { FeedStatus } from "../quotes/types";
+import type { FeedStatus, QuoteProblem } from "../quotes/types";
 import type { StrategyKind, Timeframe } from "../types";
 import { TIMEFRAME_MS, type CandleRefusal } from "./market-data";
 import type { Conditions, RuleRefusal, Side } from "./rules";
@@ -23,8 +23,9 @@ export type EntryRefusal =
   | CandleRefusal
   /** No operator has approved the strategies' thresholds. */
   | "parameters-not-approved"
-  | "quote-stale"
-  | "quote-untradeable"
+  | QuoteProblem
+  /** The price feed is failing. Nothing on the desk has a price. */
+  | "market-data-unavailable"
   | "spread-unavailable"
   /** This account already entered on this bar's signal. */
   | "signal-already-used";
@@ -101,6 +102,12 @@ const TEXT: Record<EntryRefusal, string> = {
   "candles-stale": "the newest completed candle is too old",
   "candle-gap": "the newest candles are not consecutive",
   "parameters-not-approved": "the strategy thresholds are awaiting the operator's approval",
+  "market-data-unavailable": "the price feed is not answering, so nothing can be priced",
+  "quote-missing": "the feed sent no price for the symbol",
+  "quote-side-missing": "the feed sent a bid without an ask, or an ask without a bid",
+  "quote-invalid": "the feed's bid and ask are not usable: not positive, crossed, or wrongly dated",
+  "quote-precision": "the price is not on the precision the venue publishes, or is too coarse to measure in points",
+  "quote-source-mismatch": "the position was priced by the market and only a modelled price is available",
   "quote-stale": "the latest price is too old",
   "quote-untradeable": "the venue reports the symbol as not tradeable",
   "spread-unavailable": "the feed published no spread",

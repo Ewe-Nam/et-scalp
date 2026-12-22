@@ -1,4 +1,5 @@
 import { unrealizedPnl } from "../metrics";
+import type { QuoteProblem } from "../quotes/types";
 import type {
   ClosedTrade,
   JournalEventType,
@@ -6,6 +7,19 @@ import type {
   SimulatedPosition,
   TakeProfitTarget,
 } from "../types";
+import {
+  fillCosts,
+  fillDetails,
+  limitFill,
+  marketFill,
+  PAPER_EXECUTION,
+  quoteProblem,
+  sideOf,
+  type ExecutableQuote,
+  type ExecutionAssumptions,
+  type ExecutionBook,
+  type Fill,
+} from "./execution";
 
 /**
  * The order lifecycle, as a pure function of prices.
@@ -20,20 +34,25 @@ import type {
  * trades out - so the rules can be reasoned about and tested without a store,
  * a clock or a feed behind them.
  *
+ * How an order is priced is in `execution.ts`, shared with the historical
+ * replay. A position is marked, triggered and closed on the side it would
+ * really close on, so the spread is paid once and by the prices themselves. A
+ * stop found crossed fills where the market is, not at its level.
+ *
  * What it does NOT model, stated plainly because the numbers it produces look
  * like trading results:
  *
- *   - Fills happen exactly at the trigger level. No slippage, no gap through a
- *     stop, no partial fill, no requote. A real venue is worse than this.
- *   - Exits trigger on the same mark the position is valued at, not on the bid
- *     or ask it would really close against, so the spread is not charged twice.
+ *   - The desk sees one quote every few seconds. A level touched and left
+ *     between two of them is missed, stop or target alike.
+ *   - Slippage is a fixed assumption, not a measurement. There is no partial
+ *     fill, no requote and no limit on size.
  *   - There is no commission, swap or financing cost.
  *
- * Every one of those omissions flatters the result. This is a simulation for
- * exercising an interface, not an estimate of what a strategy would earn.
+ * This is a simulation for exercising an interface, not an estimate of what a
+ * strategy would earn.
  */
 
-/** A price per canonical symbol. A symbol absent here is simply not evaluated. */
+/** A mid price per canonical symbol, for sizing and exposure. Nothing fills on it. */
 export type PriceMap = Readonly<Record<string, number>>;
 
 export interface SimEvent {
@@ -51,13 +70,19 @@ export interface SimResult {
   /** Newly closed trades, newest first. */
   closed: ClosedTrade[];
   events: SimEvent[];
+  /** Positions no quote could manage this step. Returned untouched above too. */
+  held: Array<{ id: string; reason: QuoteProblem }>;
   /** False when nothing at all moved, so the caller can skip the state write. */
   changed: boolean;
 }
 
 export interface SimInput {
   positions: SimulatedPosition[];
-  prices: PriceMap;
+  /** Both sides of each market. A symbol absent here is not evaluated. */
+  book: ExecutionBook;
+  assume?: ExecutionAssumptions;
+  /** The caller walks prices in between, as inside a bar, so stops trade at their level. */
+  walked?: boolean;
   /** Effective rules for one position, already resolved through the scope chain. */
   rulesFor: (p: SimulatedPosition) => RiskRuleSet;
   now: number;
@@ -101,7 +126,7 @@ function reached(price: number, level: number, above: boolean): boolean {
 
 function closedTrade(
   p: SimulatedPosition,
-  price: number,
+  fill: Fill,
   lots: number,
   reason: ClosedTrade["exitReason"],
   now: number,
@@ -109,6 +134,7 @@ function closedTrade(
 ): ClosedTrade {
   const stopDistance =
     p.stopLoss === null ? 0 : Math.abs(p.entryPrice - p.stopLoss) / p.pipSize;
+  const { price } = fill;
   const pips = pipsMoved(p, price);
   return {
     id,
@@ -118,7 +144,7 @@ function closedTrade(
     direction: p.direction,
     lots: Number(lots.toFixed(2)),
     entryPrice: p.entryPrice,
-    exitPrice: Number(price.toFixed(6)),
+    exitPrice: price,
     openedAt: p.openedAt,
     closedAt: new Date(now).toISOString(),
     pnl: pnlFor(p, price, lots),
@@ -128,7 +154,51 @@ function closedTrade(
     rMultiple: stopDistance > 0 ? Number((pips / stopDistance).toFixed(2)) : 0,
     strategyId: p.strategyId,
     exitReason: reason,
+    ...(p.entryFill ? { costs: fillCosts(p, p.entryFill, fill, lots) } : {}),
   };
+}
+
+/** What the journal keeps about an exit: the result, the costs, the quote. */
+export const exitDetails = (t: ClosedTrade, fill: Fill, now: number): SimEvent["details"] => ({
+  ticket: t.ticket,
+  entry: t.entryPrice,
+  exit: t.exitPrice,
+  lots: t.lots,
+  pnl: t.pnl,
+  reason: t.exitReason,
+  // Already inside `pnl`.
+  "cost.spread": t.costs?.spread ?? null,
+  "cost.slippage": t.costs?.slippage ?? null,
+  ...fillDetails(fill, now),
+  simulated: true,
+});
+
+/**
+ * Can this position be traded on this quote?
+ *
+ * One the market has priced is not filled on a modelled price: a desk that
+ * lost its feed's credentials would otherwise close real levels at invented ones.
+ */
+export function positionProblem(
+  p: SimulatedPosition,
+  q: ExecutableQuote | undefined,
+  now: number,
+): QuoteProblem | null {
+  if (p.priceBasis === "quote" && q?.basis === "modelled") return "quote-source-mismatch";
+  return quoteProblem(q, now);
+}
+
+/** Close all of a position on the quote in hand. The caller has checked it. */
+export function closeAtMarket(
+  p: SimulatedPosition,
+  q: ExecutableQuote,
+  reason: ClosedTrade["exitReason"],
+  now: number,
+  id: string,
+  assume: ExecutionAssumptions = PAPER_EXECUTION,
+): { trade: ClosedTrade; fill: Fill } {
+  const fill = marketFill(p.symbol, q, p.direction === "long", false, assume);
+  return { trade: closedTrade(p, fill, p.lots, reason, now, id), fill };
 }
 
 /** The size this position opened at, which is what partial percentages mean. */
@@ -153,7 +223,15 @@ function openingLots(p: SimulatedPosition): number {
  *      - a stop may not jump to a level the price has already passed.
  *   5. The holding-time cap closes whatever is left.
  */
-export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimResult {
+export function runEngine({
+  positions,
+  book,
+  rulesFor,
+  now,
+  assume = PAPER_EXECUTION,
+  walked = false,
+}: SimInput): SimResult {
+  const held: SimResult["held"] = [];
   const next: SimulatedPosition[] = [];
   const closed: ClosedTrade[] = [];
   const events: SimEvent[] = [];
@@ -162,14 +240,18 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
   const nextId = () => `ct-${now.toString(36)}-${(seq += 1)}`;
 
   for (const original of positions) {
-    const price = prices[original.symbol];
+    const quote = book[original.symbol];
 
-    // Not priced by the feed: left exactly as it is. The desk tags these
-    // "Held" rather than advancing them against a price it does not have.
-    if (price === undefined || !Number.isFinite(price)) {
+    // No quote it could trade on: left exactly as it is, and named. A stop is
+    // not filled at a price nobody is offering.
+    const problem = positionProblem(original, quote, now);
+    if (problem) {
+      held.push({ id: original.id, reason: problem });
       next.push(original);
       continue;
     }
+    // Marked at what closing it now would fetch.
+    const price = quote[sideOf(original.direction === "long", false)];
 
     let p: SimulatedPosition = { ...original, currentPrice: Number(price.toFixed(6)) };
     if (p.currentPrice !== original.currentPrice) changed = true;
@@ -181,24 +263,37 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
     if (p.status === "Pending") {
       // A limit waits for price to come back to it; a stop waits for price to
       // run through it. Both are "has the market reached my level", differing
-      // only in which side it must arrive from.
+      // only in which side it must arrive from. The side that opens it.
+      const opens = quote[sideOf(long, true)];
+      const level = p.entryPrice;
       const fills =
         p.orderType === "Buy Limit" || p.orderType === "Sell Stop"
-          ? reached(price, p.entryPrice, false)
+          ? reached(opens, level, false)
           : p.orderType === "Sell Limit" || p.orderType === "Buy Stop"
-            ? reached(price, p.entryPrice, true)
+            ? reached(opens, level, true)
             : true;
       if (!fills) {
         next.push(p);
         continue;
       }
-      p = { ...p, status: "Open", openedAt: new Date(now).toISOString() };
+      const isStop = p.orderType === "Buy Stop" || p.orderType === "Sell Stop";
+      const fill = isStop
+        ? marketFill(p.symbol, quote, long, true, assume, level, walked)
+        : limitFill(quote, long, true, assume, level);
+      p = {
+        ...p,
+        status: "Open",
+        openedAt: new Date(now).toISOString(),
+        entryPrice: fill.price,
+        entryFill: fill,
+        slippagePoints: fill.slippagePoints,
+      };
       changed = true;
       events.push({
         type: "order.filled",
         severity: "info",
         message: `Simulated ${p.orderType} ${p.ticket} on ${p.symbol} filled at ${p.entryPrice}.`,
-        details: { ticket: p.ticket, entry: p.entryPrice, simulated: true },
+        details: { ticket: p.ticket, entry: p.entryPrice, ...fillDetails(fill, now), simulated: true },
         accountId: p.accountId,
         symbol: p.symbol,
       });
@@ -208,15 +303,14 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
     if (p.stopLoss !== null && reached(price, p.stopLoss, !long)) {
       const reason: ClosedTrade["exitReason"] =
         p.stopSource === "trailing" ? "Trailing stop" : "Stop loss";
-      // Filled at the stop, not at the price that triggered it. The gap
-      // between the two is the slippage this build does not model.
-      const trade = closedTrade(p, p.stopLoss, p.lots, reason, now, nextId());
+      const fill = marketFill(p.symbol, quote, long, false, assume, p.stopLoss, walked);
+      const trade = closedTrade(p, fill, p.lots, reason, now, nextId());
       closed.push(trade);
       events.push({
         type: "stop.loss-hit",
         severity: "warning",
         message: `Simulated position ${p.ticket} on ${p.symbol} closed by ${reason.toLowerCase()} at ${trade.exitPrice}, result ${trade.pnl.toFixed(2)}.`,
-        details: { ticket: p.ticket, exit: trade.exitPrice, pnl: trade.pnl, reason, simulated: true },
+        details: exitDetails(trade, fill, now),
         accountId: p.accountId,
         symbol: p.symbol,
       });
@@ -241,13 +335,14 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
       const lotsToClose = Math.min(lots, share);
       if (lotsToClose <= 0) continue;
 
-      const trade = closedTrade(p, t.price, lotsToClose, "Take profit", now, nextId());
+      const fill = limitFill(quote, long, false, assume, t.price);
+      const trade = closedTrade(p, fill, lotsToClose, "Take profit", now, nextId());
       closed.push(trade);
       events.push({
         type: "order.partial-tp",
         severity: "success",
         message: `${t.label} hit on simulated ${p.ticket} (${p.symbol}): ${lotsToClose.toFixed(2)} lots closed for ${trade.pnl.toFixed(2)}.`,
-        details: { ticket: p.ticket, target: t.label, exit: t.price, pnl: trade.pnl, simulated: true },
+        details: { ...exitDetails(trade, fill, now), target: t.label },
         accountId: p.accountId,
         symbol: p.symbol,
       });
@@ -313,13 +408,13 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
     if (rules.maxHoldingMinutes > 0 && p.status !== "Pending") {
       const heldMs = now - new Date(p.openedAt).getTime();
       if (heldMs >= rules.maxHoldingMinutes * 60_000) {
-        const trade = closedTrade(p, price, p.lots, "Time stop", now, nextId());
+        const { trade, fill } = closeAtMarket(p, quote, "Time stop", now, nextId(), assume);
         closed.push(trade);
         events.push({
           type: "order.closed",
           severity: "warning",
           message: `Simulated position ${p.ticket} on ${p.symbol} closed on the ${rules.maxHoldingMinutes}-minute holding limit for ${trade.pnl.toFixed(2)}.`,
-          details: { ticket: p.ticket, exit: trade.exitPrice, pnl: trade.pnl, reason: "Time stop", simulated: true },
+          details: exitDetails(trade, fill, now),
           accountId: p.accountId,
           symbol: p.symbol,
         });
@@ -331,7 +426,7 @@ export function runEngine({ positions, prices, rulesFor, now }: SimInput): SimRe
     next.push(p);
   }
 
-  return { positions: next, closed, events, changed: changed || closed.length > 0 };
+  return { positions: next, closed, events, held, changed: changed || closed.length > 0 };
 }
 
 /** Unrealized total for a set of positions, re-exported so callers need one import. */

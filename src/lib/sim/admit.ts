@@ -14,6 +14,7 @@ import type {
   TakeProfitTarget,
 } from "../types";
 import type { PriceMap } from "./engine";
+import { sideOf, type ExecutableQuote, type Fill } from "./execution";
 
 /**
  * The gates every new position passes, whoever proposed it.
@@ -463,7 +464,10 @@ export interface BuildInput {
   rules: RiskRuleSet;
   symbol: string;
   long: boolean;
-  entry: number;
+  /** The entry, priced by `execution.ts`. */
+  fill: Fill;
+  /** The quote it was priced on, for what closing at once would fetch. */
+  quote: ExecutableQuote;
   stop: number | null;
   takeProfits: TakeProfitTarget[];
   lots: number;
@@ -497,8 +501,8 @@ export function buildPositions(input: BuildInput): SimulatedPosition[] {
       direction: input.long ? "long" : "short",
       lots: input.lots,
       initialLots: input.lots,
-      entryPrice: input.entry,
-      currentPrice: input.entry,
+      entryPrice: input.fill.price,
+      currentPrice: input.quote[sideOf(input.long, false)],
       stopLoss: input.stop,
       stopSource: "initial",
       takeProfits: input.takeProfits,
@@ -508,8 +512,10 @@ export function buildPositions(input: BuildInput): SimulatedPosition[] {
       strategyId: input.strategy.id,
       pipValue: pipValueFor(input.symbol),
       pipSize: meta.pipSize,
-      spreadPoints: Math.round(input.spread),
-      slippagePoints: 0,
+      spreadPoints: input.spread,
+      slippagePoints: input.fill.slippagePoints,
+      entryFill: input.fill,
+      priceBasis: input.fill.basis === "modelled" ? "modelled" : "quote",
       // Opened at a current price, so there is nothing to re-anchor.
       markedToMarket: true,
       ...(input.origin ? { origin: input.origin } : {}),

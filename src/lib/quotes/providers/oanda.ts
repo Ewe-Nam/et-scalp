@@ -1,12 +1,14 @@
 import type { Candle } from "../../types";
-import { QuoteFeedError, type Quote } from "../types";
+import { symbolMeta } from "../../mock/symbols";
+import { QuoteFeedError, type Quote, type QuoteProblem } from "../types";
 
 /**
  * Current prices from OANDA's v20 REST API, against a practice account.
  *
- * A practice account is used deliberately: it serves the same prices as the
- * live environment but cannot place a real order even if this code were asked
- * to, which suits a desk that must never execute. Nothing in this file writes —
+ * A practice account is used deliberately: it cannot place a real order even if
+ * this code were asked to, which suits a desk that must never execute. Its
+ * prices arrive in real time. Whether they equal a funded account's has not
+ * been checked here. Nothing in this file writes —
  * it reads `/pricing` and `/instruments`, and there is no order endpoint here.
  *
  * Two credentials rather than one: OANDA scopes pricing to an account, so the
@@ -103,18 +105,28 @@ async function call(path: string, { token, signal }: Omit<Credentials, "accountI
  * name. Asks OANDA for its own instrument list and intersects it with the
  * candidates above, so the answer comes from the account rather than from us.
  */
-export async function resolveInstruments(creds: Credentials): Promise<Record<string, string>> {
+export interface Instrument {
+  name: string;
+  /** Decimal places the venue quotes. Null if it did not say. */
+  displayPrecision: number | null;
+}
+
+export async function resolveInstruments(creds: Credentials): Promise<Record<string, Instrument>> {
   const body = (await call(`/v3/accounts/${encodeURIComponent(creds.accountId)}/instruments`, creds)) as {
-    instruments?: Array<{ name?: string }>;
+    instruments?: Array<{ name?: string; displayPrecision?: unknown }>;
   };
-  const offered = new Set(
-    (body.instruments ?? []).map((i) => i.name).filter((n): n is string => typeof n === "string"),
+  const offered = new Map(
+    (body.instruments ?? []).flatMap((i) =>
+      typeof i.name === "string"
+        ? [[i.name, Number.isInteger(i.displayPrecision) ? (i.displayPrecision as number) : null]]
+        : [],
+    ),
   );
 
-  const resolved: Record<string, string> = {};
+  const resolved: Record<string, Instrument> = {};
   for (const [canonical, candidates] of Object.entries(CANDIDATES)) {
     const match = candidates.find((name) => offered.has(name));
-    if (match) resolved[canonical] = match;
+    if (match) resolved[canonical] = { name: match, displayPrecision: offered.get(match) ?? null };
   }
   return resolved;
 }
@@ -144,8 +156,27 @@ interface ClientPrice {
   status?: unknown;
   bids?: PriceBucket[];
   asks?: PriceBucket[];
-  closeoutBid?: unknown;
-  closeoutAsk?: unknown;
+}
+
+/**
+ * Can this price be expressed in the desk's points, and is it one the
+ * instrument quotes? Read from the venue's own text, before any arithmetic.
+ */
+export function precisionProblem(
+  symbol: string,
+  prices: readonly unknown[],
+  displayPrecision: number | null,
+): boolean {
+  if (displayPrecision === null) return true;
+  // A venue quoting coarser than a point cannot measure a spread in points.
+  if (10 ** -displayPrecision > (symbolMeta(symbol).pipSize / 10) * 1.000001) return true;
+  return prices.some((p) => (String(p).split(".")[1] ?? "").length > displayPrecision);
+}
+
+export interface QuoteBatch {
+  quotes: Quote[];
+  /** Prices that arrived and were refused. Never repaired or filled in. */
+  problems: Record<string, QuoteProblem>;
 }
 
 /**
@@ -157,11 +188,11 @@ interface ClientPrice {
 export async function fetchQuotes({
   instruments,
   ...creds
-}: Credentials & { instruments: Record<string, string> }): Promise<Quote[]> {
-  const names = Object.values(instruments);
-  if (names.length === 0) return [];
+}: Credentials & { instruments: Record<string, Instrument> }): Promise<QuoteBatch> {
+  const names = Object.values(instruments).map((i) => i.name);
+  if (names.length === 0) return { quotes: [], problems: {} };
 
-  const byInstrument = new Map(Object.entries(instruments).map(([canonical, name]) => [name, canonical]));
+  const byInstrument = new Map(Object.entries(instruments).map(([canonical, i]) => [i.name, canonical]));
   const query = new URLSearchParams({ instruments: names.join(",") });
   const body = (await call(
     `/v3/accounts/${encodeURIComponent(creds.accountId)}/pricing?${query}`,
@@ -169,17 +200,30 @@ export async function fetchQuotes({
   )) as { prices?: ClientPrice[] };
 
   const quotes: Quote[] = [];
+  const problems: Record<string, QuoteProblem> = {};
   for (const price of body.prices ?? []) {
     const canonical = price.instrument ? byInstrument.get(price.instrument) : undefined;
     if (!canonical || !price.instrument) continue;
 
-    // Top of book, falling back to the closeout prices when a ladder is empty.
-    // OANDA documents closeout prices as what is used when there is no
-    // liquidity on that side, which is exactly the case being covered.
-    const bid = num(price.bids?.[0]?.price) ?? num(price.closeoutBid);
-    const ask = num(price.asks?.[0]?.price) ?? num(price.closeoutAsk);
+    // Top of book only. OANDA also sends closeout prices, for a side with no
+    // liquidity, but nothing can be traded there and they are far wider: on
+    // gold, 475 points against 41 when this was written.
+    const bid = num(price.bids?.[0]?.price);
+    const ask = num(price.asks?.[0]?.price);
     const quotedAt = toEpochMs(price.time);
-    if (bid === null || ask === null || quotedAt === null) continue;
+    if (bid === null || ask === null) {
+      problems[canonical] = "quote-side-missing";
+      continue;
+    }
+    if (quotedAt === null || bid <= 0 || ask < bid) {
+      problems[canonical] = "quote-invalid";
+      continue;
+    }
+    const sides = [price.bids?.[0]?.price, price.asks?.[0]?.price];
+    if (precisionProblem(canonical, sides, instruments[canonical].displayPrecision)) {
+      problems[canonical] = "quote-precision";
+      continue;
+    }
 
     quotes.push({
       symbol: canonical,
@@ -196,7 +240,7 @@ export async function fetchQuotes({
         typeof price.tradeable === "boolean" ? price.tradeable : price.status === "tradeable",
     });
   }
-  return quotes;
+  return { quotes, problems };
 }
 
 /* ------------------------------------------------------------------ candles */
@@ -219,9 +263,8 @@ export interface FetchCandlesArgs extends Credentials {
 /**
  * Historical bars for one instrument.
  *
- * Mid prices, not bid or ask: the desk marks positions against the mid, and a
- * chart drawn on a different side of the spread than the P&L beside it is a
- * chart that disagrees with its own numbers.
+ * Mid prices, not bid or ask: the strategies' rules are written for one series
+ * for both directions. They decide on these; nothing fills on them.
  *
  * The forming bar is kept. OANDA flags it `complete: false` and it is the only
  * part of the series that moves; dropping it would leave the chart a bar
@@ -235,7 +278,7 @@ export async function fetchCandles({
   token,
   accountId,
   signal,
-}: FetchCandlesArgs): Promise<Candle[]> {
+}: FetchCandlesArgs): Promise<{ candles: Candle[]; malformed: number }> {
   const granularity = GRANULARITY[timeframe];
   if (!granularity) {
     throw new QuoteFeedError("unsupported", `No OANDA granularity for timeframe ${timeframe}`);
@@ -259,9 +302,14 @@ export async function fetchCandles({
   };
 
   const candles: Candle[] = [];
+  // Counted, not passed over: a row dropped in silence reads as a quiet market.
+  let malformed = 0;
   for (const raw of body.candles ?? []) {
     const mid = raw.mid;
-    if (!mid || raw.time === undefined) continue;
+    if (!mid || raw.time === undefined) {
+      malformed += 1;
+      continue;
+    }
 
     // Prices arrive as strings and the timestamp as fractional epoch seconds,
     // because of the UNIX datetime header this provider sends.
@@ -270,7 +318,10 @@ export async function fetchCandles({
     const low = Number(mid.l);
     const close = Number(mid.c);
     const time = Number(raw.time) * 1000;
-    if (![open, high, low, close, time].every(Number.isFinite)) continue;
+    if (![open, high, low, close, time].every(Number.isFinite)) {
+      malformed += 1;
+      continue;
+    }
 
     candles.push({ time, open, high, low, close, volume: raw.volume ?? 0, complete: raw.complete === true });
   }
@@ -278,5 +329,5 @@ export async function fetchCandles({
   if (candles.length === 0) {
     throw new QuoteFeedError("unavailable", `OANDA returned no candles for ${instrument}`);
   }
-  return candles;
+  return { candles, malformed };
 }

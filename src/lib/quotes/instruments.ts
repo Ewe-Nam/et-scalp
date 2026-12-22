@@ -1,4 +1,4 @@
-import { resolveInstruments } from "./providers/oanda";
+import { resolveInstruments, type Instrument } from "./providers/oanda";
 
 /**
  * The account's tradeable instrument list, cached in the Worker for an hour.
@@ -36,18 +36,18 @@ export async function cacheScope(accountId: string): Promise<string> {
 }
 
 export function instrumentsKey(scope: string): Request {
-  return new Request(`https://quotes.internal/oanda/${scope}/instruments`, { method: "GET" });
+  return new Request(`https://quotes.internal/v2/oanda/${scope}/instruments`, { method: "GET" });
 }
 
-/** Canonical symbol -> OANDA instrument name, for the symbols this account has. */
+/** Canonical symbol -> OANDA instrument, for the symbols this account has. */
 export async function cachedInstruments(
   cache: Cache | undefined,
   key: Request,
   creds: InstrumentCreds,
-): Promise<Record<string, string>> {
+): Promise<Record<string, Instrument>> {
   const hit = await cache?.match(key);
   if (hit) {
-    const parsed = (await hit.json().catch(() => null)) as Record<string, string> | null;
+    const parsed = (await hit.json().catch(() => null)) as Record<string, Instrument> | null;
     if (parsed) return parsed;
   }
 
