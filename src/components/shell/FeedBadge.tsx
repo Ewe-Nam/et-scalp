@@ -3,6 +3,7 @@
 import { cn } from "@/lib/cn";
 import { useDesk } from "@/lib/store/useDesk";
 import { useNow } from "@/lib/store/clock";
+import { frozenValuation, type FrozenValuation } from "@/lib/valuation";
 
 /**
  * The desk's one price indicator: what the prices are, and how old they are.
@@ -25,12 +26,13 @@ import { useNow } from "@/lib/store/clock";
  */
 export function FeedBadge() {
   const feed = useDesk((s) => s.feed);
+  const positions = useDesk((s) => s.positions);
   const now = useNow();
 
   const age =
     feed.fetchedAt === null ? null : Math.max(0, Math.round((now - feed.fetchedAt) / 1000));
 
-  const { label, dot, title } = describe(feed, age);
+  const { label, dot, title } = describe(feed, age, frozenValuation(positions));
 
   return (
     <span
@@ -46,7 +48,18 @@ export function FeedBadge() {
 
 type Feed = ReturnType<typeof useDesk.getState>["feed"];
 
-function describe(feed: Feed, age: number | null): { label: string; dot: string; title: string } {
+function describe(
+  feed: Feed,
+  age: number | null,
+  frozen: FrozenValuation | null,
+): { label: string; dot: string; title: string } {
+  if (feed.status === "live" && frozen) {
+    return {
+      label: "Partly held",
+      dot: "bg-warn",
+      title: `Prices from ${feed.source}, but ${frozen.symbols.join(", ")} has no usable one. ${frozen.positions} open position(s) are held at the last valid price.`,
+    };
+  }
   if (feed.status === "live") {
     const unpriced = feed.unsupported.length;
     return {

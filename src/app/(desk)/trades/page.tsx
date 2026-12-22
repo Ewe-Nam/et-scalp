@@ -6,7 +6,8 @@ import type { SimulatedPosition } from "@/lib/types";
 import { type FeedState, useDesk } from "@/lib/store/useDesk";
 import { useNow } from "@/lib/store/clock";
 import { unrealizedPnl } from "@/lib/metrics";
-import { duration, price, signedMoney } from "@/lib/format";
+import { duration, price, signedMoney, timeAgo } from "@/lib/format";
+import { refusalText } from "@/lib/strategy/decision";
 import { symbolMeta } from "@/lib/mock/symbols";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody } from "@/components/ui/Card";
@@ -30,28 +31,31 @@ import { NumberField, SegmentedControl, SelectField } from "@/components/ui/Fiel
  */
 type Marking = "feed" | "held" | "simulated";
 
-function markingOf(feed: FeedState, symbol: string): Marking {
+function markingOf(feed: FeedState, p: SimulatedPosition): Marking {
+  // The desk's own verdict first: a quote can arrive and still be unusable.
+  if (p.unmanaged) return "held";
   if (feed.status === "simulated") return "simulated";
-  if (feed.status === "live" && feed.quotes[symbol]) return "feed";
+  if (feed.status === "live" && feed.quotes[p.symbol]) return "feed";
   return "held";
 }
 
 /** Shown only where a price is standing still, because only that misleads. */
-function HeldTag({ feed, symbol, className }: { feed: FeedState; symbol: string; className?: string }) {
-  if (markingOf(feed, symbol) !== "held") return null;
+function HeldTag({ feed, position: p }: { feed: FeedState; position: SimulatedPosition }) {
+  const now = useNow();
+  if (markingOf(feed, p) !== "held") return null;
+  const since = p.unmanaged?.since ?? p.markedAt;
+  const age = since === undefined ? null : timeAgo(new Date(since).toISOString(), now);
   return (
     <Badge
       tone="warn"
-      className={cn("ml-1.5 align-middle", className)}
+      className="ml-1.5 align-middle"
       title={
-        feed.status === "stale"
-          ? "The price feed stopped answering. This price is the last one it gave and is not moving."
-          : feed.problems?.[symbol]
-            ? `${feed.source ?? "The feed"} sent a price for ${symbol} that cannot be traded on. This is the last usable one.`
-            : `${feed.source ?? "The feed"} does not price ${symbol} on this account. This price is held at its last simulated value and is not being marked.`
+        `Last valid price${age ? `, from ${age}` : ""}. Not a current one. ` +
+        (p.unmanaged ? `Reason: ${refusalText(p.unmanaged.reason)}. ` : "") +
+        "Its stop and targets are not being checked."
       }
     >
-      Held
+      Held{age ? ` ${age}` : ""}
     </Badge>
   );
 }
@@ -271,7 +275,9 @@ export default function TradesPage() {
         confirmLabel="Close position"
         details={
           closeTarget
-            ? `Simulated result: ${signedMoney(unrealizedPnl(closeTarget))}. Nothing is sent to a broker.`
+            ? closeTarget.unmanaged
+              ? `It has no usable price now, so it will stay open unless one arrives first. At its last valid price the result was ${signedMoney(unrealizedPnl(closeTarget))}. Nothing is sent to a broker.`
+              : `Simulated result: ${signedMoney(unrealizedPnl(closeTarget))}. Nothing is sent to a broker.`
             : undefined
         }
       />
@@ -345,7 +351,7 @@ function TradesTable({
                   <td className="tabular px-3 py-2.5 text-right text-muted">{price(p.entryPrice, digits)}</td>
                   <td className="tabular px-3 py-2.5 text-right text-fg">
                     {price(p.currentPrice, digits)}
-                    <HeldTag feed={feed} symbol={p.symbol} />
+                    <HeldTag feed={feed} position={p} />
                   </td>
                   <td className="tabular px-3 py-2.5 text-right text-short">
                     {p.stopLoss === null ? "—" : price(p.stopLoss, digits)}
@@ -447,7 +453,7 @@ function TradeCard({
           value={
             <>
               {price(p.currentPrice, digits)}
-              <HeldTag feed={feed} symbol={p.symbol} />
+              <HeldTag feed={feed} position={p} />
             </>
           }
         />
@@ -559,7 +565,7 @@ function ModifyDialog({
         title="Modify simulated position"
         description={
           position
-            ? `Ticket ${position.ticket} — ${position.symbol}, currently ${price(position.currentPrice, digits)}.`
+            ? `Ticket ${position.ticket} — ${position.symbol}, ${position.unmanaged ? "last valid price" : "currently"} ${price(position.currentPrice, digits)}.`
             : ""
         }
         footer={

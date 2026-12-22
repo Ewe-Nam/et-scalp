@@ -278,7 +278,10 @@ describe("the loop with nobody watching", () => {
       feed: { ...seedDeskData().feed, status: "stale" as const },
     };
     const { data: next, events } = advance(data, NOW, ALWAYS);
-    expect(next.positions).toEqual([POSITION]);
+    // The position as it was, plus the flag that says its price is not current.
+    expect(next.positions).toEqual([
+      { ...POSITION, unmanaged: { reason: "market-data-unavailable", since: NOW, told: false } },
+    ]);
     expect(next.closedTrades).toHaveLength(0);
     // Until Master 04H this was silent.
     expect(events.map((e) => [e.type, e.details?.decision, e.accountId])).toEqual([

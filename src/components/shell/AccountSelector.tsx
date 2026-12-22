@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { useDesk } from "@/lib/store/useDesk";
 import { money, STATUS_TONE } from "@/lib/format";
 import { Badge } from "@/components/ui/Badge";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 
 const DOT: Record<string, string> = {
   Connected: "bg-long",
@@ -107,6 +108,7 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
                   </span>
                   <span className="tabular shrink-0 text-[11px] text-muted">
                     {money(a.equity, a.currency, 0)}
+                    <FrozenTag accountId={a.id} />
                   </span>
                 </button>
               </li>

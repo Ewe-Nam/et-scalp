@@ -50,7 +50,8 @@ import {
   type PriceMap,
   type SimEvent,
 } from "../sim/engine";
-import { bookFor, fillDetails, mid, sideOf, spreadPoints } from "../sim/execution";
+import { bookFor, fillDetails, fromFeed, mid, quoteProblem, sideOf, spreadPoints } from "../sim/execution";
+import { frozenDetails } from "../valuation";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
@@ -266,6 +267,16 @@ function blackoutChange(
   ];
 }
 
+/** The most specific account of why a symbol has no usable price. */
+function unpricedReason(
+  feed: DeskData["feed"],
+  symbol: string,
+  problem: QuoteProblem,
+): QuoteProblem | "market-data-unavailable" {
+  if (feed.status === "stale") return "market-data-unavailable";
+  return (feed.status === "live" ? feed.problems?.[symbol] : undefined) ?? problem;
+}
+
 /**
  * Closes one position on the desk's current quote, or says why it cannot be.
  *
@@ -276,7 +287,7 @@ function closeOut(data: DeskData, p: SimulatedPosition, now: number) {
   const quote = bookFor(data)[p.symbol];
   const problem = positionProblem(p, quote, now);
   if (problem) {
-    return { reason: data.feed.status === "stale" ? ("market-data-unavailable" as const) : problem };
+    return { reason: unpricedReason(data.feed, p.symbol, problem) };
   }
   return closeAtMarket(p, quote, "Manual close", now, newId("ct"));
 }
@@ -1285,20 +1296,20 @@ function markAccounts(
  * Each is marked at the side it would close on, so a new position shows the
  * cost of the spread at once and closing it then costs nothing further.
  *
- * A symbol the feed cannot price is left exactly as it was rather than nudged,
- * so an unpriced position visibly stops moving instead of blending in with the
- * priced ones.
+ * A quote moves a mark only if an order could trade on it, by the same
+ * `quoteProblem` that guards fills. Otherwise the position keeps its last valid
+ * mark and `markedAt`, and so does everything computed from them. Each symbol is
+ * judged on its own.
  */
 export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now: number): DeskData {
   const positions = data.positions.map((p) => {
     const quote = snapshot.quotes[p.symbol];
-    if (!quote) return p;
-    if (!(quote.bid > 0 && quote.ask >= quote.bid)) return p;
+    if (!quote || snapshot.problems?.[p.symbol] || quoteProblem(fromFeed(quote), now)) return p;
     const mark = Number(quote[sideOf(p.direction === "long", false)].toFixed(6));
 
     // Already on market prices: just move the current price.
     if (p.markedToMarket && p.priceBasis !== "modelled") {
-      return { ...p, currentPrice: mark, priceBasis: "quote" as const };
+      return { ...p, currentPrice: mark, markedAt: quote.quotedAt, priceBasis: "quote" as const };
     }
 
     // First real price for this symbol. Slide the whole position onto current
@@ -1312,6 +1323,7 @@ export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now:
       stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
       takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
       currentPrice: mark,
+      markedAt: quote.quotedAt,
       markedToMarket: true,
       priceBasis: "quote" as const,
     };
@@ -1482,9 +1494,11 @@ export const UNMANAGED_NOTICE_MS = 60_000;
 /**
  * Keep track of positions the desk cannot price, and say so once.
  *
- * A quiet market can leave a quote stale for a few seconds, so the note waits.
- * It is written once per episode, against the account that holds the position,
- * with a second line when its stop and targets are being checked again.
+ * The position is flagged on the first step without a usable price, so the
+ * screen never shows a frozen mark as a current one. The journal waits, because
+ * a quiet market can leave a quote stale for a few seconds: one line per
+ * episode, against the account that holds the position, and a second when its
+ * stop and targets are being checked again.
  */
 function watchUnmanaged(
   positions: SimulatedPosition[],
@@ -1497,7 +1511,8 @@ function watchUnmanaged(
   let changed = false;
   const next = positions.map((p) => {
     const reason = reasons.get(p.id);
-    if (reason ? p.unmanaged : !p.unmanaged) return p;
+    const was = p.unmanaged;
+    if (!reason && !was) return p;
     const note = (message: string, severity: SimEvent["severity"], details: SimEvent["details"]) =>
       events.push({
         type: "connection.error",
@@ -1509,28 +1524,37 @@ function watchUnmanaged(
       });
     if (!reason) {
       changed = true;
-      note(
-        `Simulated position ${p.ticket} on ${p.symbol} has a price again. Its stop and targets are being checked.`,
-        "info",
-        { unmanagedMs: now - p.unmanaged!.since },
-      );
+      if (was!.told !== false) {
+        note(
+          `Simulated position ${p.ticket} on ${p.symbol} has a price again. Its stop and targets are being checked.`,
+          "info",
+          { unmanagedMs: now - was!.since },
+        );
+      }
       const { unmanaged: _, ...rest } = p;
       return rest;
     }
-    // The last price it could have used, or its own opening if that is later.
-    const since = Math.max(
-      feed.quotes[p.symbol]?.quotedAt ?? feed.fetchedAt ?? 0,
-      new Date(p.openedAt).getTime(),
-    );
-    if (!(now - since > UNMANAGED_NOTICE_MS)) return p;
+    // Timed from the last valid mark. The feed's own clock keeps moving while
+    // one symbol is missing or closed, so it would never come due.
+    const since = was?.since ?? p.markedAt ?? now;
+    const why = unpricedReason(feed, p.symbol, reason);
+    const told = was !== undefined && was.told !== false;
+    const due = !told && now - since > UNMANAGED_NOTICE_MS;
+    if (was && was.reason === why && !due) return p;
     changed = true;
-    const why = feed.status === "stale" ? "market-data-unavailable" : reason;
+    const flagged = { ...p, unmanaged: { reason: why, since, told: told || due } };
+    if (!due) return flagged;
     note(
       `Simulated position ${p.ticket} on ${p.symbol} is open and its stop and targets are not being checked: ${refusalText(why)}.`,
       "warning",
-      { reason: why, feedFailure: feed.failure, since: new Date(since).toISOString() },
+      {
+        reason: why,
+        feedFailure: feed.failure,
+        lastValidMark: p.currentPrice,
+        since: new Date(since).toISOString(),
+      },
     );
-    return { ...p, unmanaged: { reason, since } };
+    return flagged;
   });
   return { positions: next, events, changed };
 }
@@ -1750,6 +1774,7 @@ export function advance(
                 reason: signal.halt.reason,
                 accountId: signal.halt.accountId,
                 scope: "account",
+                ...frozenDetails(positions, account.id),
                 simulated: true,
                 realExecution: false,
               },
@@ -1758,8 +1783,12 @@ export function advance(
             });
           }
         } else if (signal.opened.length > 0) {
+          // The limits it passed counted any frozen mark at its last value.
+          const lastKnown = frozenDetails(positions, account.id);
           positions = [...signal.opened, ...positions];
-          simEvents.push(...signal.events);
+          simEvents.push(
+            ...signal.events.map((e) => ({ ...e, details: { ...e.details, ...lastKnown } })),
+          );
         }
       } catch (error) {
         next = withLoop(next, account.id, { botState: "Error" });
@@ -2009,6 +2038,7 @@ export function decideProposal(
             regime: record.regime,
             setupScore: record.setupScore,
             ...a.news,
+            ...frozenDetails(data.positions, a.accountId),
             positions: outcome.positionIds.length,
             simulated: true,
             realExecution: false,

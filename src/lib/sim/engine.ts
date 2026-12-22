@@ -253,7 +253,11 @@ export function runEngine({
     // Marked at what closing it now would fetch.
     const price = quote[sideOf(original.direction === "long", false)];
 
-    let p: SimulatedPosition = { ...original, currentPrice: Number(price.toFixed(6)) };
+    let p: SimulatedPosition = {
+      ...original,
+      currentPrice: Number(price.toFixed(6)),
+      ...(quote.basis === "quote" && quote.quotedAt !== null ? { markedAt: quote.quotedAt } : {}),
+    };
     if (p.currentPrice !== original.currentPrice) changed = true;
 
     const rules = rulesFor(p);

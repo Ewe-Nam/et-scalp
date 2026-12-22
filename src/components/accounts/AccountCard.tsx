@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/cn";
 import type { BrokerAccount } from "@/lib/types";
 import { maskAccountId, money, pct, timeAgo } from "@/lib/format";
@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/Card";
 import { Toggle } from "@/components/ui/Field";
 import { EditIcon, EyeIcon, EyeOffIcon, TrashIcon } from "@/components/shell/Icons";
 import { useDesk } from "@/lib/store/useDesk";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 import { AccountBadges } from "@/components/compliance/AccountBadges";
 
 const STATUS_TONE = {
@@ -98,7 +99,12 @@ export function AccountCard({
         <Metric label="Balance" value={money(account.balance, account.currency, 2)} />
         <Metric
           label="Equity"
-          value={money(account.equity, account.currency, 2)}
+          value={
+            <>
+              {money(account.equity, account.currency, 2)}
+              <FrozenTag accountId={account.id} />
+            </>
+          }
           tone={account.equity >= account.balance ? "long" : "short"}
         />
         <Metric label="Free margin" value={money(account.freeMargin, account.currency, 0)} />
@@ -192,7 +198,7 @@ function Metric({
   tone = "neutral",
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   tone?: "neutral" | "long" | "short";
 }) {
   return (

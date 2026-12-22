@@ -7,6 +7,7 @@ import { validateRules } from "../risk/validate";
 import { runPreflight, type PreflightCheck } from "../risk/preflight";
 import { buildReadiness, type Readiness } from "../risk/readiness";
 import { computeMetrics, type AccountMetrics } from "../metrics";
+import { frozenValuation } from "../valuation";
 import { evaluateCompliance } from "../compliance/engine";
 import { computeActivity, type ActivityStats } from "../compliance/activity";
 import type {
@@ -191,6 +192,7 @@ export function useAccountAlerts(now: number, accountId?: string): DeskAlert[] {
   const selected = useDesk((s) => s.selectedAccountId);
   const id = accountId ?? selected;
   const metrics = useAccountMetrics(now, id);
+  const positions = useDesk((s) => s.positions);
   const { rules } = useEffectiveRules(accountId ? { accountId } : undefined);
   const issues = useValidation();
 
@@ -219,6 +221,19 @@ export function useAccountAlerts(now: number, accountId?: string): DeskAlert[] {
         accountId: id,
         title: "Drawdown limit reached",
         message: `Simulated drawdown of ${metrics.maxDrawdownPct.toFixed(1)}% is at or past the ${rules.maxDrawdownPct}% limit for ${account.label}.`,
+        timestamp: new Date(now).toISOString(),
+        acknowledged: false,
+      });
+    }
+    const frozen = frozenValuation(positions, id);
+    if (frozen) {
+      derived.push({
+        id: `derived-frozen-${id}`,
+        kind: "stale-data",
+        severity: "warning",
+        accountId: id,
+        title: "Valuation is not current",
+        message: `${frozen.positions} open position(s) in ${frozen.symbols.join(", ")} on ${account.label} have no usable price. Equity, open P&L, exposure and daily loss count them at the last valid price, from ${Math.max(0, Math.round((now - frozen.since) / 1000))}s ago. Their stops and targets are not being checked.`,
         timestamp: new Date(now).toISOString(),
         acknowledged: false,
       });
@@ -293,5 +308,5 @@ export function useAccountAlerts(now: number, accountId?: string): DeskAlert[] {
       (a) => a.accountId === id && !derived.some((d) => d.kind === a.kind),
     );
     return [...derived, ...seeded].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [stored, accounts, id, metrics, rules, issues, now]);
+  }, [stored, accounts, id, metrics, positions, rules, issues, now]);
 }

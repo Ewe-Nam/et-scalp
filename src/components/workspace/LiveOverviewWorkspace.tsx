@@ -15,6 +15,7 @@ import { money, num, pct, signedMoney, timeAgo } from "@/lib/format";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 import { Stat, StatGroup } from "@/components/ui/Stat";
 import { InlineNote } from "@/components/ui/Misc";
 import { BotControls } from "@/components/bot/BotControls";
@@ -39,6 +40,13 @@ export function LiveOverviewWorkspace() {
   // requirements and the per-account opt-in together, so a start is permitted
   // only when the whole list passes.
   const currency = account?.currency ?? "USD";
+  /** A label for a figure that counts open positions at their marks. */
+  const marked = (label: string) => (
+    <>
+      {label}
+      {account ? <FrozenTag accountId={account.id} /> : null}
+    </>
+  );
   const spreadOk = metrics.avgSpreadPoints <= rules.maxSpreadPoints;
   const slipOk = metrics.maxSlippagePoints <= rules.maxSlippagePoints;
 
@@ -91,7 +99,7 @@ export function LiveOverviewWorkspace() {
           label="Primary risk and performance"
         >
           <Stat
-            label="Net P&L"
+            label={marked("Net P&L")}
             value={signedMoney(metrics.netPnl, currency)}
             tone={metrics.netPnl >= 0 ? "long" : "short"}
             emphasis="hero"
@@ -99,7 +107,7 @@ export function LiveOverviewWorkspace() {
             footnote="Realized plus unrealized, simulated"
           />
           <Stat
-            label="Daily loss remaining"
+            label={marked("Daily loss remaining")}
             value={money(metrics.dailyLossRemaining, currency, 0)}
             tone={
               metrics.dailyLossRemaining <= 0
@@ -113,7 +121,7 @@ export function LiveOverviewWorkspace() {
             footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)}, halts new entries`}
           />
           <Stat
-            label="Open exposure"
+            label={marked("Open exposure")}
             value={pct(metrics.openExposurePct)}
             tone={metrics.openExposurePct > rules.maxAccountExposurePct ? "short" : "accent"}
             emphasis="strong"
@@ -131,7 +139,7 @@ export function LiveOverviewWorkspace() {
             sub={`${metrics.trades} trades`}
           />
           <Stat
-            label="Unrealized P&L"
+            label={marked("Unrealized P&L")}
             value={signedMoney(metrics.unrealizedPnl, currency)}
             tone={metrics.unrealizedPnl >= 0 ? "long" : "short"}
             sub={`${metrics.openPositions} open`}

@@ -156,8 +156,9 @@ the historical replay. The model is `paper-exec-1`.
 - **A stop found crossed** fills at the market, not at its level.
 - **If a stop and a target are both reachable, the stop is taken.**
 - **No latency is added.** The age of the quote used is recorded on each fill.
-- **Without a usable quote nothing fills**, by hand or automatically. The
-  position stays open. After 60 seconds the journal says once that its stop and
+- **Without a usable quote nothing fills or is revalued**, by hand or
+  automatically. The position stays open at its last valid price and is tagged
+  Held; equity that counts it is tagged Last known. After 60 seconds the journal says once that its stop and
   targets are not being checked, and once more when they are again.
 - A position priced by the market is never filled on the desk's modelled prices.
 - Commission, swaps, partial fills and rejected orders are not modelled.

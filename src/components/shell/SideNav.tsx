@@ -13,6 +13,7 @@ import { useAccountAlerts } from "@/lib/store/selectors";
 import { money, pct } from "@/lib/format";
 import { positionExposure } from "@/lib/metrics";
 import { Button, IconButton } from "@/components/ui/Button";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 import { ConfirmDialog } from "@/components/ui/Modal";
 
 export function SideNav({
@@ -59,6 +60,7 @@ export function SideNav({
             <dt className="text-subtle">Equity</dt>
             <dd className="tabular text-right text-[12.5px] font-semibold leading-none text-fg">
               {money(account.equity, account.currency)}
+              <FrozenTag accountId={account.id} />
             </dd>
             <dt className="text-subtle">Free margin</dt>
             <dd className="tabular text-right text-muted">{money(account.freeMargin, account.currency, 0)}</dd>

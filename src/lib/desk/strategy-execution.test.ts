@@ -460,6 +460,25 @@ describe("which candles a tick asks for", () => {
   });
 });
 
+describe("entering while another position's price is frozen", () => {
+  it("still enters, and the journal says the limits used a last known value", async () => {
+    const data = await desk([{ symbols: ["EURUSD"] }, { symbols: ["EURUSD"] }]);
+    const held = {
+      id: "g", ticket: "G", accountId: "acc-1", strategyId: "str-1", symbol: "XAUUSD", direction: "long",
+      lots: 0.01, initialLots: 0.01, entryPrice: 3750, currentPrice: 3749, markedAt: NOW - 30_000, stopLoss: 3700,
+      takeProfits: [], pipSize: 0.1, pipValue: 10, openedAt: new Date(NOW - 7_200_000).toISOString(), status: "Open",
+      orderType: "Market", spreadPoints: 20, slippagePoints: 5, markedToMarket: true, priceBasis: "quote",
+    } as SimulatedPosition;
+    const { XAUUSD: _, ...quotes } = data.feed.quotes;
+    const r = step({ ...data, positions: [held], feed: { ...data.feed, quotes } }, inputs(live("pullback", { symbol: "EURUSD", price: 1.1 })));
+    const filled = r.events.filter((e) => e.type === "order.filled");
+    expect(filled.map((e) => [e.accountId, e.details?.["valuation.lastKnown"]])).toEqual([
+      ["acc-1", "XAUUSD"], ["acc-2", undefined],
+    ]);
+    expect(filled[0].details?.["valuation.since"]).toBe(new Date(NOW - 30_000).toISOString());
+  });
+});
+
 /**
  * The smallest honest backtest: the real tick, replayed over fixture history
  * one bar at a time, seeing only bars that had closed by then. It checks that

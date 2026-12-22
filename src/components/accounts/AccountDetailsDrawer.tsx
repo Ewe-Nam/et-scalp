@@ -11,6 +11,7 @@ import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { SectionLabel } from "@/components/ui/Card";
 import { InlineNote, KeyValueGrid } from "@/components/ui/Misc";
 import { Toggle } from "@/components/ui/Field";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 import { AccountBadges } from "@/components/compliance/AccountBadges";
 import { ComplianceRuleList, ComplianceSummary } from "@/components/compliance/ComplianceDetails";
 
@@ -103,7 +104,13 @@ export function AccountDetailsDrawer({
                 ["Connection", account.status],
                 ["Currency", account.currency],
                 ["Balance", money(account.balance, account.currency)],
-                ["Equity", money(account.equity, account.currency)],
+                [
+                  "Equity",
+                  <>
+                    {money(account.equity, account.currency)}
+                    <FrozenTag accountId={account.id} />
+                  </>,
+                ],
                 ["Free margin", money(account.freeMargin, account.currency)],
                 ["Leverage", `1:${account.leverage}`],
                 ["Last update", timeAgo(account.lastUpdate, now)],

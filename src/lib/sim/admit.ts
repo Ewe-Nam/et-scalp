@@ -503,6 +503,9 @@ export function buildPositions(input: BuildInput): SimulatedPosition[] {
       initialLots: input.lots,
       entryPrice: input.fill.price,
       currentPrice: input.quote[sideOf(input.long, false)],
+      ...(input.quote.basis === "quote" && input.quote.quotedAt !== null
+        ? { markedAt: input.quote.quotedAt }
+        : {}),
       stopLoss: input.stop,
       stopSource: "initial",
       takeProfits: input.takeProfits,

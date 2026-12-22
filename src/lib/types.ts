@@ -714,10 +714,17 @@ export interface SimulatedPosition {
   /** The entry's price, and everything it was worked out from. */
   entryFill?: Fill;
   /**
-   * Set once the journal has said this position has no price it could be
-   * closed on, so its stop and targets are not being checked.
+   * When the venue made the price behind `currentPrice`, epoch ms. Absent for a
+   * modelled price, and on positions not marked since Master 04H.1.
    */
-  unmanaged?: { reason: QuoteProblem; since: number };
+  markedAt?: number;
+  /**
+   * Set while the position has no usable price. `currentPrice` is then its last
+   * valid mark, and its stop and targets are not being checked. `since` is when
+   * that mark was made; `told` is whether the journal has said so. Records from
+   * before 04H.1 lack `told` and were always journalled.
+   */
+  unmanaged?: { reason: QuoteProblem | "market-data-unavailable"; since: number; told?: boolean };
 }
 
 export interface ClosedTrade {

@@ -115,10 +115,21 @@ export function modelledQuote(symbol: string, price: number, points: number): Ex
 
 /** The same, read from a desk. */
 export const bookFor = (desk: {
-  feed: { status: FeedStatus; quotes: Readonly<Record<string, Quote>> };
+  feed: {
+    status: FeedStatus;
+    quotes: Readonly<Record<string, Quote>>;
+    problems?: Readonly<Record<string, QuoteProblem>>;
+  };
   simPrices: Readonly<Record<string, number>>;
 }): ExecutionBook =>
-  executionBook({ feed: desk.feed.status, quotes: desk.feed.quotes, modelled: desk.simPrices });
+  executionBook({
+    feed: desk.feed.status,
+    // A symbol whose price was refused has none, whatever came with it.
+    quotes: Object.fromEntries(
+      Object.entries(desk.feed.quotes).filter(([s]) => !desk.feed.problems?.[s]),
+    ),
+    modelled: desk.simPrices,
+  });
 
 /**
  * Every symbol the desk could trade on right now.

@@ -8,6 +8,7 @@ import { money } from "@/lib/format";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
+import { FrozenTag } from "@/components/ui/FrozenTag";
 import { EmptyState } from "@/components/ui/Misc";
 import { ConfirmDialog } from "@/components/ui/Modal";
 import { SegmentedControl } from "@/components/ui/Field";
@@ -63,6 +64,7 @@ export default function AccountsPage() {
             ) : null}
             <span className="tabular text-[11.5px] text-muted">
               Combined equity {money(totals.equity, "USD", 0)}
+              <FrozenTag />
             </span>
           </>
         }
@@ -258,7 +260,10 @@ function AccountRows({
                   </span>
                 </td>
                 <td className="tabular px-3 py-2.5 text-right text-fg">{money(a.balance, a.currency, 0)}</td>
-                <td className="tabular px-3 py-2.5 text-right text-fg">{money(a.equity, a.currency, 0)}</td>
+                <td className="tabular px-3 py-2.5 text-right text-fg">
+                  {money(a.equity, a.currency, 0)}
+                  <FrozenTag accountId={a.id} />
+                </td>
                 <td className="tabular px-3 py-2.5 text-right text-muted">1:{a.leverage}</td>
                 <td className="px-3 py-2.5 text-[10.5px] text-muted">
                   {a.symbolMap.map((m) => `${m.canonical}→${m.brokerSymbol}`).join(", ")}

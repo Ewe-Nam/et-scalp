@@ -164,6 +164,11 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
                         {p.direction === "long" ? "Buy" : "Sell"}
                       </span>
                       {p.symbol}
+                      {p.unmanaged ? (
+                        <span className="text-[10px] font-semibold text-warn" title="At its last valid price">
+                          Held
+                        </span>
+                      ) : null}
                     </p>
                     <p className="tabular text-[10.5px] text-subtle">
                       {p.lots.toFixed(2)} lots, {duration(p.openedAt, now)}

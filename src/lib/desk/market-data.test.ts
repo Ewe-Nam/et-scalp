@@ -24,7 +24,7 @@ const position = (over: Partial<SimulatedPosition> = {}): SimulatedPosition => (
   id: "g1", ticket: "G1", accountId: "acc-1", strategyId: "str-1", symbol: "XAUUSD", direction: "long",
   lots: 0.1, initialLots: 0.1, entryPrice: 4000.2, currentPrice: 3999.8, stopLoss: 3995, takeProfits: [],
   pipSize: 0.1, pipValue: 10, openedAt: new Date(NOW - 1_000).toISOString(), status: "Open", orderType: "Market",
-  spreadPoints: 40, slippagePoints: 0, markedToMarket: true, priceBasis: "quote", ...over,
+  spreadPoints: 40, slippagePoints: 0, markedToMarket: true, priceBasis: "quote", markedAt: NOW, ...over,
 });
 const euro = position({
   id: "e1", ticket: "E1", accountId: "acc-2", symbol: "EURUSD", entryPrice: 1.1, currentPrice: 1.1,
