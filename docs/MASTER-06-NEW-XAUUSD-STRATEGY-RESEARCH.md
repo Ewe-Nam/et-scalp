@@ -67,6 +67,13 @@ question for new data, not a candidate.
 exit on 40 other days within 60 days of it. The difference is what the rule
 itself adds, apart from gold's trend and the time of day.
 
+H5 has no condition except the time, so that control would compare it with itself.
+Its control is the same side for the same length of time, starting at a random
+time of day. (Corrected before any test was run.)
+
+Days with fewer than 60 of the usual 92 bars, such as holidays, are not used to
+measure D, averages or the previous day.
+
 ### Passing 2023 and 2024
 
 All of these, for exit A:
