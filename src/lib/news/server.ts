@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { workerCache } from "../quotes/instruments";
 import type { CalendarResult } from "./calendar";
-import { credentialsFrom, fxstreet } from "./fxstreet";
+import { apiKeyFrom, fmp } from "./fmp";
 import { calendarLoader } from "./provider";
 
 /**
@@ -14,8 +14,8 @@ let load: ReturnType<typeof calendarLoader> | null = null;
 
 export function loadCalendar(now: number): Promise<CalendarResult> {
   if (!load) {
-    const credentials = credentialsFrom(env);
-    load = calendarLoader(credentials ? fxstreet(credentials) : null, workerCache);
+    const key = apiKeyFrom(env);
+    load = calendarLoader(key ? fmp(key) : null, workerCache);
   }
   return load(now);
 }

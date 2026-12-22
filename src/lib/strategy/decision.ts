@@ -87,8 +87,8 @@ const TEXT: Record<EntryRefusal, string> = {
     "news blackout is on and the economic calendar is too old to rely on",
   "news-data-invalid":
     "news blackout is on and the economic calendar or its settings could not be read",
-  "news-coverage-missing":
-    "news blackout is on and the economic calendar held does not cover this time",
+  "news-coverage-incomplete":
+    "news blackout is on and the economic calendar does not cover this time, or has days missing",
   "news-event-blackout": "a scheduled economic event is inside its blackout window",
   "no-setup": "the entry conditions are not met",
   "ambiguous-setup": "the bars match a buy and a sell setup at once",
@@ -128,6 +128,13 @@ const QUIET: ReadonlySet<EntryRefusal> = new Set<EntryRefusal>([
 ]);
 
 /**
+ * Which event, and when. By the provider's id where there is one. FMP has
+ * none, so there it is what the event is called and the currency it moves.
+ */
+export const newsEventKey = (news: NewsDetails | undefined): string =>
+  `${news?.newsOccurrenceId ?? `${news?.newsTitle}|${news?.newsCurrency}`}@${news?.newsScheduledAt}`;
+
+/**
  * Should this refusal go to the journal, and under what key?
  *
  * The loop runs every few seconds and a journal row per tick would bury
@@ -144,7 +151,7 @@ export function journalKey(
   // An event is its own story, and so is the same event moved to a new time.
   const key =
     d.reason === "news-event-blackout"
-      ? `${d.reason}@${d.news?.newsOccurrenceId}@${d.news?.newsScheduledAt}`
+      ? `${d.reason}@${newsEventKey(d.news)}`
       : OF_A_SETUP.has(d.reason)
         ? `${d.reason}@${d.barClosedAt}`
         : d.reason;

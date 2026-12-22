@@ -93,12 +93,13 @@ affected by the answer.
 | `news-feed-unavailable` | No calendar: no credentials, refused, limited, timed out or unreachable. |
 | `news-feed-stale` | The last good calendar is more than 20 minutes old. |
 | `news-data-invalid` | The provider's answer, or the saved policy, is not usable. |
-| `news-coverage-missing` | The calendar does not reach across the window around now. |
+| `news-coverage-incomplete` | The calendar does not reach across the window around now, or a weekday in it has no events at all. |
 
 Which events matter is one policy for the whole desk, on the strategy page. The
-starting policy, `proposed-news-1`, is a **proposal that nobody has validated**:
+starting policy, `proposed-news-1`, is **approved for paper evaluation only and
+has not been validated** against past events:
 
-| Setting | Proposed |
+| Setting | Value |
 |---|---|
 | Impact | High. An event with no rating counts as well. |
 | Window | From 30 minutes before to 30 minutes after. Start included, end excluded. |
@@ -106,11 +107,17 @@ starting policy, `proposed-news-1`, is a **proposal that nobody has validated**:
 | Any other symbol | Every currency |
 | No confirmed time | The event's whole UTC day, plus the window on each side |
 
-The provider is FXStreet's calendar API, read only by the server. **No
-credentials are set, so blackout currently refuses every entry.** To connect
-it, get a key pair from FXStreet, add `FXSTREET_PUBLIC_KEY` and
-`FXSTREET_PRIVATE_KEY` to `secrets.required` in `cloudflare.config.ts`, and set
-them in `.dev.vars` locally and as Worker secrets when deployed.
+The provider is Financial Modeling Prep's Economic Data Releases Calendar, read
+only by the server. **No key is set, so blackout currently refuses every
+entry.** What access and licence it needs is in the
+[04G.4 report](MASTER-04G.4-FMP-ECONOMIC-CALENDAR-INTEGRATION-REPORT.md). To
+connect it, add `FMP_API_KEY` to `secrets.required` in `cloudflare.config.ts`,
+and set it in `.dev.vars` locally and as a Worker secret when deployed.
+
+FMP sends no identifier, cancellation, "time not confirmed" mark or update
+time. So a moved or withdrawn event is noticed only at the next refresh, at
+most five minutes later, and an impact other than Low, Medium or High counts as
+unrated.
 
 ## Data requirements
 
@@ -119,7 +126,7 @@ them in `.dev.vars` locally and as Worker secrets when deployed.
 | Price | OANDA practice quotes | missing, over 20 s old, or marked not tradeable |
 | Spread | The same quote | missing on a live feed |
 | Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule needs (up to 115); newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
-| News events | FXStreet calendar, not connected | blackout is on and the calendar is missing, stale, invalid or too short |
+| News events | FMP calendar, not connected | blackout is on and the calendar is missing, stale, invalid or incomplete |
 
 - The forming bar is never read.
 - Older gaps are counted and recorded, not filled. OANDA omits bars with no

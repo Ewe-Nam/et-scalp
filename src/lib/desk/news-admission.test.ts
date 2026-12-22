@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
-import { PROPOSED_NEWS_POLICY, type CalendarResult, type NewsPolicy } from "../news/calendar";
-import { calendarAt, eventAt, MINUTE } from "../news/fixtures";
+import { PROPOSED_NEWS_POLICY, type CalendarFailure, type CalendarResult, type NewsPolicy } from "../news/calendar";
+import { calendarAt, eventAt, fmpRow, fmpWeek, MINUTE } from "../news/fixtures";
+import { fmp } from "../news/fmp";
+import { calendarLoader } from "../news/provider";
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
 import { configFromStrategy } from "../strategy/assignment";
 import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";
@@ -15,7 +17,8 @@ import type { CommandContext, DeskData } from "./types";
  * Master 04G.2: scheduled news, enforced where the desk decides.
  *
  * The real `advance` and `decideProposal` with a calendar handed in. Reducer
- * tests, not Durable Object integration tests.
+ * tests, not Durable Object integration tests. Master 04G.4 adds calendars read
+ * by the FMP adapter, from invented rows and a stand-in for its server.
  */
 
 const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
@@ -100,7 +103,7 @@ const PATHS = {
   },
 };
 
-const failed = (failure: "not-configured" | "invalid" | "timeout"): CalendarResult => ({
+const failed = (failure: CalendarFailure): CalendarResult => ({
   ok: false, provider: "test", failure,
 });
 
@@ -119,13 +122,63 @@ describe.each(Object.entries(PATHS))("%s", (_, decide) => {
     ["a provider timeout", failed("timeout"), "news-feed-unavailable"],
     ["an invalid answer", failed("invalid"), "news-data-invalid"],
     ["a stale one", calendarAt(NOW - 21 * MINUTE, []), "news-feed-stale"],
-    ["one that does not reach", calendarAt(NOW, [], { to: NOW + MINUTE }), "news-coverage-missing"],
+    ["one that does not reach", calendarAt(NOW, [], { to: NOW + MINUTE }), "news-coverage-incomplete"],
+    ["one with days missing", failed("incomplete"), "news-coverage-incomplete"],
+    ["refused credentials", failed("unauthorized"), "news-feed-unavailable"],
+    ["a rate limit", failed("rate-limited"), "news-feed-unavailable"],
   ];
   it.each(CASES)("%s", (_name, calendar, reason) => {
     // The second account has blackout off, and is never held up by the first.
     const r = decide(desk([true, false]), calendar);
     expect(r.reason).toBe(reason);
     expect([...new Set(r.entered)].sort()).toEqual(reason === null ? ["acc-1", "acc-2"] : ["acc-2"]);
+  });
+
+  /** What the desk would be handed if FMP answered with these rows. */
+  const fromFmp = (rows: unknown[], status = 200) =>
+    calendarLoader(fmp("test-key", async () => new Response(JSON.stringify(rows), { status })))(NOW);
+  const filler = fmpWeek(Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 5));
+  const at = (minutes: number) => new Date(NOW + minutes * MINUTE).toISOString().slice(0, 19).replace("T", " ");
+
+  describe.each([["US", "USD"], ["JP", "JPY"], ["CN", "CNY"]])("through FMP, %s %s", (country, currency) => {
+    it.each([
+      [31, "High", null],
+      [30, "High", "news-event-blackout"],
+      [0, "High", "news-event-blackout"],
+      [-29, "High", "news-event-blackout"],
+      [-30, "High", null],
+      [0, "Medium", null],
+      [0, "Low", null],
+      [0, "None", "news-event-blackout"],
+      [0, null, "news-event-blackout"],
+    ])("%i minutes ahead, rated %s", async (minutes, impact, reason) => {
+      const calendar = await fromFmp([...filler, fmpRow({ date: at(minutes), country, currency, impact })]);
+      const r = decide(desk([true, false]), calendar);
+      expect(r.reason).toBe(reason);
+      expect([...new Set(r.entered)].sort()).toEqual(reason === null ? ["acc-1", "acc-2"] : ["acc-2"]);
+    });
+  });
+
+  it("through FMP, an answer that cannot be relied on refuses", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const [rows, status, reason] of [
+      [[], 200, "news-coverage-incomplete"],
+      [[...filler, fmpRow({ date: "soon" })], 200, "news-data-invalid"],
+      [filler, 401, "news-feed-unavailable"],
+      [filler, 429, "news-feed-unavailable"],
+    ] as const) {
+      expect(decide(desk([true]), await fromFmp([...rows], status)).reason).toBe(reason);
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("names the event in the journal when it has no id, and says when a refresh failed", () => {
+    const event = eventAt(NOW + 10 * MINUTE, { eventId: null, occurrenceId: null });
+    const calendar = { ...calendarAt(NOW, [event]), refreshFailure: "timeout" } as CalendarResult;
+    const row = decide(desk([true]), calendar).events.find((e) => e.type === "signal.rejected")!;
+    expect(row.details).toMatchObject({
+      newsOccurrenceId: null, newsTitle: "Invented release", newsCurrency: "USD", newsFailure: "timeout",
+    });
   });
 
   it("journals a refusal with the account, the event, its window and the feed", () => {
@@ -226,6 +279,14 @@ describe("the journal over time", () => {
     ]);
     const cleared = step(desk([true]), calendarAt(NOW, []));
     expect(cleared.data.positions.length).toBeGreaterThan(0);
+  });
+
+  it("tells events with no id apart by name, currency and time", () => {
+    const bare = (over = {}) => eventAt(NOW + 10 * MINUTE, { eventId: null, occurrenceId: null, ...over });
+    expect(run(10, (now) => calendarAt(now, [bare()]))).toHaveLength(1);
+    for (const next of [{ title: "Another" }, { currency: "JPY" }, { scheduledAt: NOW + 20 * MINUTE }]) {
+      expect(run(10, (now) => calendarAt(now, [bare(now < NOW + 5 * MINUTE ? {} : next)]))).toHaveLength(2);
+    }
   });
 
   it("tells an outage from a blackout", () => {

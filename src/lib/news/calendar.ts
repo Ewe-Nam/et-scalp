@@ -20,10 +20,10 @@ export type NewsImpact =
 
 export interface CalendarEvent {
   provider: string;
-  /** The recurring event, e.g. "US CPI". */
-  eventId: string;
-  /** This one occurrence of it. Unique within a provider. */
-  occurrenceId: string;
+  /** The recurring event, e.g. "US CPI". Null when the provider gives no id. */
+  eventId: string | null;
+  /** This one occurrence of it, unique within a provider, or null as above. */
+  occurrenceId: string | null;
   title: string;
   country: string | null;
   currency: string | null;
@@ -59,10 +59,17 @@ export type CalendarFailure =
   | "rate-limited"
   | "timeout"
   | "unavailable"
-  | "invalid";
+  | "invalid"
+  /** A readable answer with part of the requested range missing. */
+  | "incomplete";
 
 export type CalendarResult =
-  | { ok: true; snapshot: CalendarSnapshot }
+  | {
+      ok: true;
+      snapshot: CalendarSnapshot;
+      /** Why the latest refresh failed, when this is the answer before it. */
+      refreshFailure?: CalendarFailure;
+    }
   | { ok: false; provider: string | null; failure: CalendarFailure };
 
 /* ----------------------------------------------------------------- policy */
@@ -83,8 +90,10 @@ export interface NewsPolicy {
 }
 
 /**
- * Starting values for paper evaluation. **Proposed and unvalidated**: no
- * historical calendar was available to test them against.
+ * The starting policy. High-impact USD, JPY and CNY events, half an hour each
+ * side, for gold: approved by the operator **for paper evaluation only** in
+ * Master 04G.4. Still unvalidated: no historical calendar was available to
+ * test it against. The version keeps the name it was first journalled under.
  *
  *  - High impact only, because a wider net would close most of the day.
  *  - Half an hour before: the shipped rules hold a trade for up to 45 minutes,
@@ -186,8 +195,8 @@ export type NewsRefusal =
   | "news-feed-stale"
   /** The provider answered with something that is not a usable calendar. */
   | "news-data-invalid"
-  /** The calendar held does not reach across the time in question. */
-  | "news-coverage-missing"
+  /** The calendar does not reach across this time, or has days missing. */
+  | "news-coverage-incomplete"
   /** A relevant event is inside its window. */
   | "news-event-blackout";
 
@@ -215,6 +224,10 @@ export interface NewsVerdict {
 
 const iso = (t: number | null) => (t === null || !Number.isFinite(t) ? null : new Date(t).toISOString());
 
+/** What went wrong last, whether or not an earlier answer is still in use. */
+const failureOf = (calendar: CalendarResult): CalendarFailure | null =>
+  calendar.ok ? (calendar.refreshFailure ?? null) : calendar.failure;
+
 /** Can this calendar be relied on at `now`, for windows this wide? */
 function feedProblem(
   calendar: CalendarResult | null,
@@ -223,14 +236,15 @@ function feedProblem(
 ): NewsRefusal | null {
   if (!calendar) return "news-feed-unavailable";
   if (!calendar.ok) {
-    return calendar.failure === "invalid" ? "news-data-invalid" : "news-feed-unavailable";
+    if (calendar.failure === "invalid") return "news-data-invalid";
+    return calendar.failure === "incomplete" ? "news-coverage-incomplete" : "news-feed-unavailable";
   }
   const { fetchedAt, from, to, events } = calendar.snapshot;
   if (![fetchedAt, from, to].every(Number.isFinite) || !Array.isArray(events)) return "news-data-invalid";
   if (fetchedAt > now + FUTURE_MS) return "news-data-invalid";
   if (now - fetchedAt > CALENDAR_MAX_AGE_MS) return "news-feed-stale";
   if (now - policy.afterMinutes * MINUTE < from || now + policy.beforeMinutes * MINUTE > to) {
-    return "news-coverage-missing";
+    return "news-coverage-incomplete";
   }
   return null;
 }
@@ -257,7 +271,7 @@ export function newsGuard(
     newsProvider: calendar?.ok ? calendar.snapshot.provider : (calendar?.provider ?? null),
     newsFetchedAt: iso(fetchedAt),
     newsAgeSeconds: fetchedAt === null ? null : Math.round((now - fetchedAt) / 1000),
-    newsFailure: calendar === null ? "not-loaded" : calendar.ok ? null : calendar.failure,
+    newsFailure: calendar === null ? "not-loaded" : failureOf(calendar),
     newsPolicy: policy?.version ?? null,
     newsDecidedAt: iso(now),
   };
@@ -329,7 +343,7 @@ export function newsStatus(input: NewsInput, symbols: readonly string[], now: nu
   return {
     provider: calendar?.ok ? calendar.snapshot.provider : (calendar?.provider ?? null),
     problem: reason as NewsStatus["problem"],
-    failure: calendar && !calendar.ok ? calendar.failure : null,
+    failure: calendar && failureOf(calendar),
     fetchedAt: calendar?.ok ? calendar.snapshot.fetchedAt : null,
     next: next ? { title: next.title, currency: next.currency, scheduledAt: next.scheduledAt } : null,
   };

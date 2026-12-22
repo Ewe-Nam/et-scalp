@@ -18,7 +18,7 @@ const PROBLEM: Record<NonNullable<NewsStatus["problem"]>, string> = {
   "news-feed-unavailable": "No economic calendar is available.",
   "news-feed-stale": "The economic calendar is out of date.",
   "news-data-invalid": "The calendar provider's answer, or the saved policy, could not be read.",
-  "news-coverage-missing": "The economic calendar does not cover the current time.",
+  "news-coverage-incomplete": "The economic calendar does not cover the current time, or has days missing.",
 };
 
 const FAILURE: Record<NonNullable<NewsStatus["failure"]>, string> = {
@@ -28,6 +28,7 @@ const FAILURE: Record<NonNullable<NewsStatus["failure"]>, string> = {
   timeout: "The provider did not answer in time.",
   unavailable: "The provider could not be reached.",
   invalid: "",
+  incomplete: "",
 };
 
 const utc = (t: number) => `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -62,6 +63,7 @@ function Status({ blackout, news }: { blackout: boolean; news: NewsStatus | null
       {news.next
         ? `Next event that matters: ${news.next.title}${news.next.currency ? ` (${news.next.currency})` : ""}, ${utc(news.next.scheduledAt)}.`
         : "No event that matters is ahead in the days it covers."}
+      {news.failure ? ` The latest refresh failed. ${FAILURE[news.failure]}` : ""}
     </InlineNote>
   );
 }
@@ -75,7 +77,7 @@ export function NewsPolicyCard({ symbols, blackout }: { symbols: string[]; black
       <CardHeader
         title="News blackout policy"
         subtitle="Which scheduled events stop new entries, and for how long. Shared by every account with news blackout on."
-        actions={stored ? undefined : <Badge tone="warn">Proposed, not validated</Badge>}
+        actions={stored ? undefined : <Badge tone="warn">Approved for paper, not validated</Badge>}
       />
       <CardBody className="space-y-3">
         <Status blackout={blackout} news={news} />

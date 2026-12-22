@@ -47,6 +47,7 @@ import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
   journalKey,
+  newsEventKey,
   refusalText,
   type EntryDecision,
   type RecordedDecision,
@@ -1405,8 +1406,7 @@ function recordDecisions(
       key === null &&
       last.reason === d.reason &&
       last.barClosedAt === d.barClosedAt &&
-      last.news?.newsOccurrenceId === d.news?.newsOccurrenceId &&
-      last.news?.newsScheduledAt === d.news?.newsScheduledAt &&
+      newsEventKey(last.news) === newsEventKey(d.news) &&
       last.strategyId === d.strategyId &&
       last.configFingerprint === d.configFingerprint &&
       last.parameters === d.parameters;

@@ -64,9 +64,10 @@ function readSnapshot(value: unknown, provider: string): CalendarSnapshot | null
  * withdrawn event stop applying: there is no merging, so nothing is left over.
  *
  * When the provider cannot be reached the last good calendar is still handed
- * back, with the time it was fetched, and the entry decision refuses it once
- * it is too old. When the provider answers but refuses us, or answers with
- * something unreadable, the old calendar is dropped at once: things may have
+ * back, with the time it was fetched and what went wrong since, and the entry
+ * decision refuses it once it is too old. When the provider answers but refuses
+ * us, or answers with something unreadable or with days missing, the old
+ * calendar is dropped at once: things may have
  * changed in a way we were just prevented from seeing.
  */
 export function calendarLoader(provider: CalendarProvider | null, cache?: () => Cache | undefined) {
@@ -109,9 +110,9 @@ export function calendarLoader(provider: CalendarProvider | null, cache?: () => 
       // The kind only. A provider's message can repeat what it was sent.
       console.warn(`[news] ${provider.id}: ${kind}`);
       until = now + Math.min(Math.max(known?.retryAfterMs ?? RETRY_MS, RETRY_MS), MAX_RETRY_MS);
-      if (kind === "invalid" || kind === "unauthorized") good = null;
+      if (kind === "invalid" || kind === "incomplete" || kind === "unauthorized") good = null;
       last = good
-        ? { ok: true, snapshot: good }
+        ? { ok: true, snapshot: good, refreshFailure: kind }
         : { ok: false, provider: provider.id, failure: kind };
       return last;
     }

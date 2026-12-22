@@ -126,9 +126,9 @@ describe("a calendar that cannot be vouched for refuses", () => {
   });
 
   it("not covering the window on either side", () => {
-    expect(reason(calendarAt(NOW, [], { to: NOW + 30 * MINUTE - 1 })).reason).toBe("news-coverage-missing");
+    expect(reason(calendarAt(NOW, [], { to: NOW + 30 * MINUTE - 1 })).reason).toBe("news-coverage-incomplete");
     expect(reason(calendarAt(NOW, [], { to: NOW + 30 * MINUTE })).reason).toBeNull();
-    expect(reason(calendarAt(NOW, [], { from: NOW - 30 * MINUTE + 1 })).reason).toBe("news-coverage-missing");
+    expect(reason(calendarAt(NOW, [], { from: NOW - 30 * MINUTE + 1 })).reason).toBe("news-coverage-incomplete");
   });
 
   it("switched off is recorded as no protection, whatever the calendar says", () => {
