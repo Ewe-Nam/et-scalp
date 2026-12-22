@@ -225,7 +225,7 @@ describe("backup retention", () => {
   it("counts only the ticks it is given, and nothing else", async () => {
     const store = withBackups(1);
     for (let i = 1; i <= 2; i += 1) {
-      const r = await countTick(store);
+      const r = await countTick(serialGate(), store, () => true);
       expect(r?.ticks).toBe(i);
       expect(r?.deleted).toEqual([]);
     }
@@ -234,10 +234,10 @@ describe("backup retention", () => {
   it("keeps the backup until three successful ticks have completed", async () => {
     const store = withBackups(1);
     for (let i = 1; i < RETENTION_TICKS; i += 1) {
-      await countTick(store);
+      await countTick(serialGate(), store, () => true);
       expect((await listBackups(store)).length).toBe(1);
     }
-    const final = await countTick(store);
+    const final = await countTick(serialGate(), store, () => true);
     expect(final?.ticks).toBe(RETENTION_TICKS);
     expect(final?.deleted.length).toBe(1);
     expect(await listBackups(store)).toEqual([]);
@@ -245,14 +245,14 @@ describe("backup retention", () => {
 
   it("does nothing on a desk with no backups, at no storage cost", async () => {
     const store = fakeStore();
-    expect(await countTick(store)).toBeNull();
+    expect(await countTick(serialGate(), store, () => true)).toBeNull();
     expect(store.ops.put).toBe(0);
     expect(store.ops.delete).toBe(0);
   });
 
   it("never retains more than two backups", async () => {
     const store = withBackups(5);
-    await countTick(store);
+    await countTick(serialGate(), store, () => true);
     expect((await listBackups(store)).length).toBeLessThanOrEqual(MAX_BACKUPS);
   });
 
@@ -282,7 +282,7 @@ describe("backup retention", () => {
       expect(collectDeletable(one, ticks)).toEqual([]);
 
       const store = withBackups(1, ticks);
-      await countTick(store);
+      await countTick(serialGate(), store, () => true);
       if (ticks + 1 < RETENTION_TICKS) expect((await listBackups(store)).length).toBe(1);
     }
   });

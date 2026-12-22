@@ -6,6 +6,11 @@
 **Date:** 2026-12-21
 **Status:** paper trading only. Nothing in this phase connects to a broker, submits an order, or creates a live execution path. Nothing was deployed and no production migration was run.
 
+> **Corrected by A4.1** (`MASTER-04F-A4.1-RETENTION-CONCURRENCY-REPORT.md`). Three statements in §8 were
+> wrong or incomplete as built: retention did not run inside the gate; a refused migration's backup was
+> deleted after three ticks rather than kept; and a rolled-back desk is migrated again on its next event.
+> A4.1 fixes the first two. The third is open.
+
 ---
 
 ## 1. Starting state verification (§2)

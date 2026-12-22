@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAllLoops, syncLoops } from "./loops";
 import { decideProposal, seedDeskData } from "./reduce";
 import {
@@ -37,6 +37,20 @@ import type {
  */
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
+
+/**
+ * Pin the system clock to `NOW` as well as the fixtures.
+ *
+ * `decideProposal` reads `Date.now()` itself to judge expiry and engine
+ * liveness, so fixed fixtures against a real clock would only be fixed on
+ * one side. Only `Date` is faked; timers and promises are left alone.
+ */
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const RULES: RiskRuleSet = { ...seedDeskData().defaults };
 
@@ -272,15 +286,14 @@ function desk(over: Partial<DeskData> = {}): DeskData {
       selectedAccountId: "acc-1",
       botState: "Running",
       simPrices: { XAUUSD: 3750 },
-      engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: Date.now() },
+      engine: { ...INITIAL_ENGINE_STATE, ...base.engine, bound: true, lastSeenAt: NOW },
       ...over,
     },
-    Date.now(),
+    NOW,
   );
 }
 
 function proposal(over: Partial<Proposal> = {}): Proposal {
-  const now = Date.now();
   return {
     proposalId: `prop-${Math.random().toString(36).slice(2, 10)}`,
     deskId: "desk-1",
@@ -293,8 +306,8 @@ function proposal(over: Partial<Proposal> = {}): Proposal {
     strategyId: "engine-strat",
     regime: "trend",
     setupScore: 0.8,
-    createdAt: now,
-    expiresAt: now + 60_000,
+    createdAt: NOW,
+    expiresAt: NOW + 60_000,
     ...over,
   };
 }
@@ -303,7 +316,7 @@ const send = (data: DeskData, p: Proposal) =>
   decideProposal(data, {
     type: "ingestProposal",
     proposal: p,
-    receivedAt: Date.now(),
+    receivedAt: NOW,
     deskId: "desk-1",
   });
 

@@ -135,8 +135,33 @@ export class DeskBot extends DurableObject<Env> {
   /** The recorded refusal, when this desk's migration would not go through. */
   private migrationFailure: MigrationFailure | null = null;
 
-  /** Whether any backup is on disk, so a quiet tick costs no `list`. */
-  private backupsPresent = false;
+  /**
+   * Whether a backup may be on disk, so a quiet tick costs no `list`.
+   *
+   * Starts true, meaning "not yet looked". An object evicted part-way
+   * through retention wakes on a desk that is already current, and starting
+   * from false would leave its backup uncounted and undeleted for good. The
+   * first tick looks, once, and turns this off if there is nothing there.
+   */
+  private backupsPresent = true;
+
+  /**
+   * How many times the desk's blob has been replaced under this instance, by
+   * a migration or a rollback. (A4.1.)
+   *
+   * A tick notes this while it holds the gate and presents it when it comes
+   * to be counted. If it has moved, that tick ran on a desk that no longer
+   * exists. In memory is enough: work in flight does not survive the
+   * instance, so there is never an old value to compare across a restart.
+   */
+  private lineage = 0;
+
+  /** Called inside the gate by `schema.ts` at the moment a blob is replaced. */
+  private replaced(data: DeskData): void {
+    this.cached = data;
+    this.lineage += 1;
+    this.backupsPresent = true;
+  }
 
   /** The storage interface `backup.ts` is written against. */
   private get backupStore(): BackupStore {
@@ -171,14 +196,14 @@ export class DeskBot extends DurableObject<Env> {
    * the check again.
    */
   private async migrateIfNeeded(): Promise<void> {
-    const outcome = await ensureSchema(this.gate, this.backupStore, systemNow);
+    const outcome = await ensureSchema(this.gate, this.backupStore, systemNow, (data) =>
+      this.replaced(data),
+    );
 
     switch (outcome.kind) {
       case "current":
         return;
       case "migrated":
-        this.cached = outcome.data;
-        this.backupsPresent = true;
         console.warn(
           `[desk] migrated schema ${outcome.from} to ${outcome.to}, backup ${outcome.backup}`,
         );
@@ -261,11 +286,19 @@ export class DeskBot extends DurableObject<Env> {
    * that the new schema was written. Skipped entirely when no backup is on
    * disk, which is every desk that has already been migrated and swept, so
    * an ordinary tick costs no extra storage operation.
+   *
+   * `countTick` takes the gate itself, so this must be called with none
+   * held. `lineage` is the value the tick saw when it stepped the desk.
    */
-  private async countTickForRetention(): Promise<void> {
+  private async countTickForRetention(lineage: number): Promise<void> {
     if (!this.backupsPresent) return;
-    const outcome = await countTick(this.backupStore);
-    if (outcome === null || outcome.remaining.length === 0) this.backupsPresent = false;
+    const isCurrent = () => this.lineage === lineage;
+    const outcome = await countTick(this.gate, this.backupStore, isCurrent);
+    // Re-checked, because the gate has been released: a migration since then
+    // wrote a backup this answer knows nothing about.
+    if (isCurrent() && (outcome === null || outcome.remaining.length === 0)) {
+      this.backupsPresent = false;
+    }
   }
 
   /**
@@ -275,18 +308,27 @@ export class DeskBot extends DurableObject<Env> {
    * belongs here is what only this object knows: that its cached copy and
    * its "schema already confirmed" flag are both now stale, because the
    * desk has just been moved back to an earlier shape and this instance has
-   * to do its schema work again from scratch.
+   * to do its schema work again from scratch. That is applied inside the
+   * gate, so a tick already queued behind this rollback steps the restored
+   * desk rather than saving the old cached one over it.
    */
   private async rollback(
     key: string,
     operatorId: string | null,
   ): Promise<{ ok: boolean; detail: string }> {
-    const outcome = await rollbackTo(this.gate, this.backupStore, key, operatorId, systemNow);
+    const outcome = await rollbackTo(
+      this.gate,
+      this.backupStore,
+      key,
+      operatorId,
+      systemNow,
+      (data) => {
+        this.replaced(data);
+        this.ready = false;
+        this.migrationFailure = null;
+      },
+    );
     if (!outcome.ok) return outcome;
-
-    this.cached = outcome.data;
-    this.ready = false;
-    this.migrationFailure = null;
     return { ok: true, detail: outcome.detail };
   }
 
@@ -382,7 +424,10 @@ export class DeskBot extends DurableObject<Env> {
     // answer for a desk whose owner was never recorded.
     const owner = await this.owner();
 
+    let lineage = this.lineage;
     const stepped = await mutateDesk(this.gate, this.store, (data) => {
+      // Read here, inside the gate: which desk this tick actually stepped.
+      lineage = this.lineage;
       const now = Date.now();
       const priced = quotes.ok
         ? applyQuoteSnapshot(data, quotes.snapshot, now)
@@ -395,7 +440,7 @@ export class DeskBot extends DurableObject<Env> {
     await this.appendJournal(stepped.events);
     // Only now, with the tick actually completed, does it count toward
     // backup retention. (Phase A4 — see `countTickForRetention`.)
-    await this.countTickForRetention();
+    await this.countTickForRetention(lineage);
     return stepped.data;
   }
 

@@ -22,6 +22,7 @@ import { countsOf, looksLikeDesk, migrate, SCHEMA_VERSION, validateV2, versionOf
 import {
   backupKey,
   collectDeletable,
+  excessBackups,
   listBackups,
   parseBackupKey,
   verifyBackup,
@@ -33,6 +34,17 @@ import {
 
 /** The state key. One blob, as it has always been. */
 export const STATE_KEY = "state";
+
+/**
+ * Told, **inside the gate**, that a different blob has just become the desk.
+ *
+ * Whoever holds a copy of the state, or is part-way through work that began
+ * on the old one, has to find out before any other event can run. Learning
+ * it from the returned promise is too late: the gate has been released by
+ * then, and a queued tick can load the stale copy and save it over the state
+ * that was just committed. Must be synchronous.
+ */
+export type OnReplaced = (data: DeskData) => void;
 
 export type SchemaOutcome =
   /** Already at the current version, or nothing stored yet. */
@@ -75,6 +87,7 @@ export async function ensureSchema(
   gate: Gate,
   store: BackupStore,
   now: () => number,
+  onReplaced: OnReplaced = () => {},
 ): Promise<SchemaOutcome> {
   // A refusal already on disk is not retried. A4 §8: "do not retry a
   // deterministic failure on every alarm" — and every refusal this function
@@ -134,13 +147,17 @@ export async function ensureSchema(
     // ledger already relies on. The counter starts at zero here so retention
     // measures ticks after *this* migration.
     await store.put({ [STATE_KEY]: result.data, [TICKS_KEY]: 0 });
+    onReplaced(result.data);
 
     return { kind: "migrated", from, to: SCHEMA_VERSION, backup: key, data: result.data };
   });
 }
 
 export interface RetentionOutcome {
+  /** The stored counter after this call. */
   ticks: number;
+  /** False when this tick was not entitled to count. See `countTick`. */
+  counted: boolean;
   deleted: string[];
   /** Backups still on disk afterwards. */
   remaining: string[];
@@ -155,20 +172,54 @@ export interface RetentionOutcome {
  * only after a tick has actually finished, and the arithmetic here counts
  * nothing else.
  *
- * A desk with no backups does nothing and reports nothing, so this is free
- * on the overwhelming majority of ticks.
+ * **The whole sequence runs inside the gate** (A4.1) — the same one
+ * migration and rollback take. List, read, increment, decide and delete are
+ * separate storage operations, and a rollback landing between any two of
+ * them would have its reset counter overwritten, or the backup it had just
+ * restored from deleted on the strength of a count taken before it. The
+ * caller must not already hold the gate; nothing here nests one.
+ *
+ * **The gate is necessary and not sufficient.** It orders retention against
+ * a rollback; it does not make a tick that ran *before* the rollback into
+ * evidence about the desk that exists after it. Such a tick can arrive here
+ * second, find a counter freshly reset to zero, and spend one of the
+ * restored desk's three ticks. `isCurrent` answers, inside the gate, whether
+ * the state that tick ran on is still the state the desk is running; if not,
+ * nothing is counted and nothing is deleted.
+ *
+ * **A refused migration holds its backups.** Retention counts ticks *after
+ * the migration*, and while a refusal is on record there has not been one.
+ * Only the two-backup ceiling still applies, and that can never return the
+ * last backup.
+ *
+ * A desk with no backups does nothing and reports nothing.
  */
-export async function countTick(store: BackupStore): Promise<RetentionOutcome | null> {
-  const keys = await listBackups(store);
-  if (keys.length === 0) return null;
+export async function countTick(
+  gate: Gate,
+  store: BackupStore,
+  isCurrent: () => boolean,
+): Promise<RetentionOutcome | null> {
+  return gate(async (): Promise<RetentionOutcome | null> => {
+    const keys = await listBackups(store);
+    if (keys.length === 0) return null;
 
-  const ticks = ((await store.get<number>(TICKS_KEY)) ?? 0) + 1;
-  await store.put({ [TICKS_KEY]: ticks });
+    const before = (await store.get<number>(TICKS_KEY)) ?? 0;
+    if (!isCurrent()) return { ticks: before, counted: false, deleted: [], remaining: keys };
 
-  const deleted = collectDeletable(keys, ticks);
-  if (deleted.length > 0) await store.delete(deleted);
+    const held = (await store.get<MigrationFailure>(FAILURE_KEY)) !== undefined;
+    const ticks = held ? before : before + 1;
+    if (!held) await store.put({ [TICKS_KEY]: ticks });
 
-  return { ticks, deleted, remaining: keys.filter((k) => !deleted.includes(k)) };
+    const deleted = held ? excessBackups(keys) : collectDeletable(keys, ticks);
+    if (deleted.length > 0) await store.delete(deleted);
+
+    return {
+      ticks,
+      counted: !held,
+      deleted,
+      remaining: keys.filter((k) => !deleted.includes(k)),
+    };
+  });
 }
 
 export type RollbackOutcome =
@@ -199,6 +250,7 @@ export async function rollbackTo(
   key: string,
   operatorId: string | null,
   now: () => number,
+  onReplaced: OnReplaced = () => {},
 ): Promise<RollbackOutcome> {
   if (operatorId === null) {
     return { ok: false, detail: "rollback requires an authenticated operator session" };
@@ -240,6 +292,7 @@ export async function rollbackTo(
     // A refusal recorded against the schema this desk has just left is no
     // longer about the state it is now in.
     await store.delete([FAILURE_KEY]);
+    onReplaced(restored);
 
     return {
       ok: true,
