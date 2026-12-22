@@ -1,3 +1,4 @@
+import { frozenValuation, type FrozenValuation } from "../valuation";
 import { computeMetrics } from "../metrics";
 import { symbolMeta } from "../mock/symbols";
 import { isSafe, resolveRules } from "../risk/resolve";
@@ -180,7 +181,12 @@ export type AdmissionBlock =
    * the looser number is always available to anyone who does not look at
    * `rejections`. Not looking was the defect.
    */
-  | "unsafe-risk-config";
+  | "unsafe-risk-config"
+  /**
+   * An open position on the account has no usable quote, so its equity,
+   * exposure and daily loss are not current. Added by Master 04H.2.
+   */
+  | "account-valuation-frozen";
 
 export type AccountGate =
   | { kind: "ok"; account: BrokerAccount; strategy: StrategyProfile; rules: RiskRuleSet; metrics: ReturnType<typeof computeMetrics> }
@@ -198,6 +204,8 @@ export type AccountGate =
       refusal?: AutomationRefusal;
       /** Operator-facing explanation, for the paths that report one. */
       detail?: string;
+      /** Which open positions have no current price, when that refused it. */
+      frozen?: FrozenValuation;
     };
 
 /**
@@ -342,6 +350,14 @@ export function accountGate(
       message: `${metrics.consecutiveLosses} simulated losses in a row on ${account.label}, at the ${rules.maxConsecutiveLosses} limit. New entries are halted.`,
     };
   }
+
+  /**
+   * Every limit below, and the sizing after it, would be worked out from a
+   * position nobody can price. (Master 04H.2.) After the halts, so a day that
+   * has already stopped still says so.
+   */
+  const frozen = frozenValuation(mine);
+  if (frozen) return { kind: "blocked", reason: "account-valuation-frozen", frozen };
 
   /* --- limits that stop this step ----------------------------------- */
 

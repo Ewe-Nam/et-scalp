@@ -51,7 +51,7 @@ import {
   type SimEvent,
 } from "../sim/engine";
 import { bookFor, fillDetails, fromFeed, mid, quoteProblem, sideOf, spreadPoints } from "../sim/execution";
-import { frozenDetails } from "../valuation";
+import { frozenDetails, UNMANAGED_NOTICE_MS } from "../valuation";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
@@ -72,7 +72,12 @@ import {
   type NewsRefusal,
 } from "../news/calendar";
 import { permittedNow } from "../strategy/sessions";
-import { INITIAL_ENGINE_STATE, type ProposalOutcome, type ProposalRecord } from "../engine/types";
+import {
+  INITIAL_ENGINE_STATE,
+  type ProposalAccountOutcome,
+  type ProposalOutcome,
+  type ProposalRecord,
+} from "../engine/types";
 import {
   DEGRADED_TEXT,
   admitProposal,
@@ -1031,19 +1036,24 @@ export function applyCommand(
     case "modifyPosition": {
       const p = data.positions.find((x) => x.id === command.id);
       if (!p) return none(data);
+      // The patch is whatever the client sent. Only these two are the
+      // operator's to change; the rest, `unmanaged` included, is the desk's.
+      const { stopLoss, lots } = command.patch;
+      const patch = {
+        ...(stopLoss !== undefined ? { stopLoss } : {}),
+        ...(lots !== undefined ? { lots } : {}),
+      };
       return {
         data: {
           ...data,
-          positions: data.positions.map((x) =>
-            x.id === command.id ? { ...x, ...command.patch } : x,
-          ),
+          positions: data.positions.map((x) => (x.id === command.id ? { ...x, ...patch } : x)),
         },
         events: [
           makeEvent(
             "stop.moved",
             "info",
             `Simulated ticket ${p.ticket} was modified by the operator.`,
-            { ...command.patch, simulated: true },
+            { ...patch, simulated: true },
             p.accountId,
             p.symbol,
           ),
@@ -1459,7 +1469,7 @@ function recordDecisions(
         severity: "info",
         message:
           `No simulated entry on ${account.label}${d.symbol ? ` for ${d.symbol}` : ""}: ` +
-          `${refusalText(d.reason)}.`,
+          `${refusalText(d.reason)}${d.reason === "account-valuation-frozen" ? ` (${d.conditions.frozenSymbols})` : ""}.`,
         details: { ...decisionDetails(d), simulated: true, realExecution: false },
         accountId: account.id,
         symbol: d.symbol,
@@ -1470,6 +1480,7 @@ function recordDecisions(
       key === null &&
       last.reason === d.reason &&
       last.barClosedAt === d.barClosedAt &&
+      last.conditions.frozenSymbols === d.conditions.frozenSymbols &&
       newsEventKey(last.news) === newsEventKey(d.news) &&
       last.strategyId === d.strategyId &&
       last.configFingerprint === d.configFingerprint &&
@@ -1487,9 +1498,6 @@ function recordDecisions(
     ? { data: withLoop(data, account.id, { decisions: after }), events }
     : { data, events };
 }
-
-/** How long a position may go without a usable price before the journal says so. */
-export const UNMANAGED_NOTICE_MS = 60_000;
 
 /**
  * Keep track of positions the desk cannot price, and say so once.
@@ -1783,12 +1791,8 @@ export function advance(
             });
           }
         } else if (signal.opened.length > 0) {
-          // The limits it passed counted any frozen mark at its last value.
-          const lastKnown = frozenDetails(positions, account.id);
           positions = [...signal.opened, ...positions];
-          simEvents.push(
-            ...signal.events.map((e) => ({ ...e, details: { ...e.details, ...lastKnown } })),
-          );
+          simEvents.push(...signal.events);
         }
       } catch (error) {
         next = withLoop(next, account.id, { botState: "Error" });
@@ -1934,6 +1938,37 @@ export function decideProposal(
       ];
     });
 
+    /**
+     * One line per account kept out by a frozen valuation, naming the account
+     * and the symbols, and not again while the same answer keeps coming back.
+     * It replaces the proposal's own line, which could name neither.
+     */
+    const frozenKey = (a: ProposalAccountOutcome) =>
+      a.outcome.kind === "rejected" && a.outcome.reason === "account-valuation-frozen"
+        ? `${a.accountId}:${a.outcome.control}`
+        : null;
+    const told = new Set((state.last?.accounts ?? []).map(frozenKey));
+    const frozenRefusals = (record.accounts ?? [])
+      .filter((a) => frozenKey(a) !== null && !told.has(frozenKey(a)))
+      .map((a) => {
+        const symbols = (a.outcome as { control?: string }).control ?? "";
+        const label = data.accounts.find((x) => x.id === a.accountId)?.label ?? a.accountId;
+        return makeEvent(
+          "signal.rejected",
+          "warning",
+          `Engine proposal not taken on ${label} for ${record.symbol}: ${refusalText("account-valuation-frozen")} (${symbols}).`,
+          {
+            proposalId: record.proposalId,
+            decision: "account-valuation-frozen",
+            "condition.frozenSymbols": symbols,
+            simulated: true,
+            realExecution: false,
+          },
+          a.accountId,
+          record.symbol,
+        );
+      });
+
     // Duplicates no longer reach this function at all. The Durable Object
     // takes a durable, atomic claim on the proposal id first and replays the
     // original decision without calling in here, so there is no "already
@@ -1979,7 +2014,7 @@ export function decideProposal(
         record,
         result: {
           data: { ...data, engine },
-          events: repeatOutage ? [] : [
+          events: repeatOutage ? [] : reason === "account-valuation-frozen" ? [...newsRefusals, ...frozenRefusals] : [
             makeEvent(
               "engine.proposal-rejected",
               "warning",
@@ -1997,6 +2032,7 @@ export function decideProposal(
               record.symbol,
             ),
             ...newsRefusals,
+            ...frozenRefusals,
           ],
         },
       };
@@ -2038,7 +2074,6 @@ export function decideProposal(
             regime: record.regime,
             setupScore: record.setupScore,
             ...a.news,
-            ...frozenDetails(data.positions, a.accountId),
             positions: outcome.positionIds.length,
             simulated: true,
             realExecution: false,
@@ -2056,7 +2091,7 @@ export function decideProposal(
           engine,
           positions: [...result.positions, ...data.positions],
         },
-        events: [...events, ...newsRefusals],
+        events: [...events, ...newsRefusals, ...frozenRefusals],
       },
     };
 }

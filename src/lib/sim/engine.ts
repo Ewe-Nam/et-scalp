@@ -238,6 +238,12 @@ export function runEngine({
   let changed = false;
   let seq = 0;
   const nextId = () => `ct-${now.toString(36)}-${(seq += 1)}`;
+  // Accounts holding an open position nobody can price. (Master 04H.2.)
+  const frozen = new Set(
+    positions
+      .filter((p) => p.status !== "Pending" && positionProblem(p, book[p.symbol], now))
+      .map((p) => p.accountId),
+  );
 
   for (const original of positions) {
     const quote = book[original.symbol];
@@ -276,7 +282,8 @@ export function runEngine({
           : p.orderType === "Sell Limit" || p.orderType === "Buy Stop"
             ? reached(opens, level, true)
             : true;
-      if (!fills) {
+      // A resting order filling is an entry too. It keeps waiting, uncancelled.
+      if (!fills || frozen.has(p.accountId)) {
         next.push(p);
         continue;
       }

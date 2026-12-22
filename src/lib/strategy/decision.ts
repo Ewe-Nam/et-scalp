@@ -10,6 +10,7 @@
 import type { AdmissionBlock } from "../sim/admit";
 import type { FeedStatus, QuoteProblem } from "../quotes/types";
 import type { StrategyKind, Timeframe } from "../types";
+import { UNMANAGED_NOTICE_MS } from "../valuation";
 import { TIMEFRAME_MS, type CandleRefusal } from "./market-data";
 import type { Conditions, RuleRefusal, Side } from "./rules";
 import type { NewsDetails, NewsRefusal } from "../news/calendar";
@@ -77,6 +78,8 @@ const TEXT: Record<EntryRefusal, string> = {
   "exposure-cap": "the exposure limit would be exceeded",
   "automation-not-permitted": "the account is not permitted to be automated",
   "unsafe-risk-config": "the risk configuration could not be resolved safely",
+  "account-valuation-frozen":
+    "risk admission is unavailable because the account's valuation is not current; an open position has no usable price",
   "config-incomplete": "the strategy configuration is incomplete",
   "no-trading-hours": "no session or custom window is selected",
   "outside-session": "none of the selected sessions is open",
@@ -155,13 +158,19 @@ export function journalKey(
   now: number,
 ): string | null {
   if (d.reason === null || QUIET.has(d.reason)) return null;
+  const frozen = d.reason === "account-valuation-frozen";
+  // The block is immediate. The line waits as long as the position's own does,
+  // or a quiet market would write one at every short gap.
+  if (frozen && !(now - Date.parse(String(d.conditions.frozenSince)) > UNMANAGED_NOTICE_MS)) return null;
   // An event is its own story, and so is the same event moved to a new time.
   const key =
     d.reason === "news-event-blackout"
       ? `${d.reason}@${newsEventKey(d.news)}`
       : OF_A_SETUP.has(d.reason)
         ? `${d.reason}@${d.barClosedAt}`
-        : d.reason;
+        : frozen
+          ? `${d.reason}@${d.conditions.frozenSymbols}`
+          : d.reason;
   if (last?.key === key) return null;
   const interval = TIMEFRAME_MS[d.timeframe] ?? TIMEFRAME_MS["1m"];
   if (last && now - last.at < interval) return null;

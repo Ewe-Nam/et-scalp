@@ -226,7 +226,26 @@ export function generateSignals(input: SignalInput): SignalResult {
     decisions: [{ ...base, reason }],
   });
 
-  if (gate.kind === "blocked") return refuse(gate.reason);
+  if (gate.kind === "blocked") {
+    if (!gate.frozen) return refuse(gate.reason);
+    const conditions = {
+      frozenSymbols: gate.frozen.symbols.join(", "),
+      frozenSince: new Date(gate.frozen.since).toISOString(),
+    };
+    // With the whole feed down, that is the reason worth giving.
+    return {
+      ...none,
+      decisions: [
+        feed === "stale"
+          ? {
+              ...base,
+              reason: "market-data-unavailable",
+              conditions: { ...conditions, feedFailure: input.feedFailure ?? null },
+            }
+          : { ...base, reason: gate.reason, conditions },
+      ],
+    };
+  }
 
   /* --- what needs no market data -------------------------------------- */
 

@@ -434,6 +434,12 @@ export type DeskRejection =
    * no trustworthy set of limits to admit against.
    */
   | "unsafe-risk-config"
+  /**
+   * An open position on the account has no usable quote, so there is no current
+   * valuation to judge a new entry against. `control` names the symbols and
+   * stays on the desk. Added by Master 04H.2.
+   */
+  | "account-valuation-frozen"
   | "bot-not-running";
 
 /**

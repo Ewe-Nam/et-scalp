@@ -8,6 +8,9 @@
 
 import type { SimulatedPosition } from "./types";
 
+/** How long a freeze lasts before the journal mentions it. Short gaps are common. */
+export const UNMANAGED_NOTICE_MS = 60_000;
+
 export interface FrozenValuation {
   /** Symbols held at their last valid price, sorted. */
   symbols: string[];

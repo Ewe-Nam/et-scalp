@@ -1,3 +1,4 @@
+import { positionProblem } from "../sim/engine";
 import {
   ENGINE_STALE_SECONDS,
   INITIAL_ENGINE_STATE,
@@ -187,6 +188,8 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "unsafe-risk-config":
     "The effective risk configuration could not be resolved safely, so the desk has no " +
     "trustworthy limits to open against.",
+  "account-valuation-frozen":
+    "Risk admission is unavailable on the account because its valuation is not current.",
   "bot-not-running": "The bot is not running, so the desk is not opening entries.",
 };
 
@@ -427,6 +430,7 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
    * what the accounts before it in the order just opened. The order is the
    * desk's own stored account order, so this is deterministic.
    */
+  const held = withFrozen(data, now);
   const perAccount: ProposalAccountOutcome[] = [];
   const opened: SimulatedPosition[] = [];
 
@@ -437,7 +441,7 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
       // `accountIds` narrowed to this one account. The gate's eligibility
       // predicate therefore has no other account it could reach.
       strategies: [effectiveStrategy(route)],
-      positions: [...opened, ...data.positions],
+      positions: [...opened, ...held],
       closedTrades: data.closedTrades,
       defaults: data.defaults,
       overrides: data.overrides,
@@ -470,6 +474,21 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
   }
 
   return rollup(proposal, receivedAt, perAccount, opened);
+}
+
+/**
+ * The book, with every position that cannot be priced *now* flagged.
+ *
+ * The stored flag is as old as the last tick, and a proposal can land after a
+ * quote has aged out. Judged from the desk's own quotes, for this decision
+ * only: nothing here is stored.
+ */
+function withFrozen(data: DeskData, now: number): SimulatedPosition[] {
+  const book = bookFor(data);
+  return data.positions.map((p) => {
+    const reason = p.unmanaged ? null : positionProblem(p, book[p.symbol], now);
+    return reason ? { ...p, unmanaged: { reason, since: p.markedAt ?? now, told: false } } : p;
+  });
 }
 
 interface RouteDecision {
@@ -515,6 +534,7 @@ function admitOnRoute(
       return refuse("automation-not-permitted", gate.refusal ?? gate.reason);
     }
     if (gate.reason === "unsafe-risk-config") return refuse("unsafe-risk-config", gate.reason);
+    if (gate.frozen) return refuse("account-valuation-frozen", gate.frozen.symbols.join(", "));
     return refuse("risk-blocked", gate.reason);
   }
 

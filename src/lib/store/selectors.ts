@@ -233,7 +233,7 @@ export function useAccountAlerts(now: number, accountId?: string): DeskAlert[] {
         severity: "warning",
         accountId: id,
         title: "Valuation is not current",
-        message: `${frozen.positions} open position(s) in ${frozen.symbols.join(", ")} on ${account.label} have no usable price. Equity, open P&L, exposure and daily loss count them at the last valid price, from ${Math.max(0, Math.round((now - frozen.since) / 1000))}s ago. Their stops and targets are not being checked.`,
+        message: `${frozen.positions} open position(s) in ${frozen.symbols.join(", ")} on ${account.label} have no usable price. Equity, open P&L, exposure and daily loss count them at the last valid price, from ${Math.max(0, Math.round((now - frozen.since) / 1000))}s ago. Their stops and targets are not being checked, and this account opens nothing new until they have a price.`,
         timestamp: new Date(now).toISOString(),
         acknowledged: false,
       });
