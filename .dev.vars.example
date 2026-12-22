@@ -22,7 +22,7 @@ OANDA_API_TOKEN=
 OANDA_ACCOUNT_ID=
 
 # Optional. Economic calendar for news blackout, from FXStreet's Calendar API.
-# A paid product: FXStreet's sales team issues the key pair, at
+# FXStreet's sales team issues the key pair, at
 #   https://www.fxstreet.com/info/contact-us
 # Both are required together, and both names must also be added to
 # `secrets.required` in cloudflare.config.ts or the local server ignores them.
