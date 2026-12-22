@@ -2,19 +2,23 @@
 
 What the built-in strategies do, what each configuration field means, and what
 data they need. **Paper trading only.** Nothing here reaches a broker, and
-nothing here is a claim that a rule is profitable: the thresholds have not been
-fitted to, or tested against, historical results.
+nothing here is a claim that a rule is profitable. The thresholds were not
+fitted to any data. What they did on historical gold prices is in the
+[04G.1 report](MASTER-04G.1-PAPER-PARAMETERS-AND-HISTORICAL-VALIDATION-REPORT.md).
 
 Code: `src/lib/strategy/` (`rules.ts`, `parameters.ts`, `sessions.ts`,
 `market-data.ts`, `decision.ts`), called from `src/lib/sim/signals.ts`.
 
 ## Status of the thresholds
 
-The repository described each strategy in a sentence and gave no numbers. The
-numbers below are a **proposal awaiting the operator's approval**.
-`ACTIVE_PARAMETERS` in `parameters.ts` is `null`, and while it is, every
-built-in entry is refused with `parameters-not-approved`. Approving means
-setting it to `PROPOSED_PARAMETERS`, or to edited values under a new `version`.
+The operator approved the numbers below on 2026-12-22, **for paper-trading
+evaluation only**, as `approved-paper-1`. `ACTIVE_PARAMETERS` in `parameters.ts`
+points at them, and every decision and journal record carries that name. The
+approval does not cover live trading.
+
+A changed number is a new specification: it needs a new `version` and its own
+approval. If `ACTIVE_PARAMETERS` were `null`, every built-in entry would be
+refused with `parameters-not-approved`.
 
 ## The three rules
 
@@ -45,7 +49,7 @@ If the bars satisfy the buy and the sell at once, no entry is taken.
 | `volatilityFilter` | 14-bar ATR over 50-bar ATR must lie between **0.5** and **2.0**. |
 | `spreadLimitPoints` | The tighter of this and the resolved risk rule. On a live feed a missing spread refuses. |
 | `cooldownSeconds` | Time since this account's last entry, on any symbol, open or closed. Read from the stored book, so it survives a restart. |
-| `newsBlackout` | While on, **no automated entry is taken**, because no news source exists. |
+| `newsBlackout` | While on, **no automated entry is taken**, because no news source exists. While off, **entries have no protection from news**; each one is recorded with `newsBlackout: false` and `newsProtection: none`. |
 | `entrySensitivity` | Moves the graded thresholds above. Raising it can only loosen the strategy's own entry conditions. |
 
 One entry per account, strategy and symbol for each completed bar.

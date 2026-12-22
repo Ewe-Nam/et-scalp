@@ -12,7 +12,7 @@ import type { FeedStatus } from "../quotes/types";
 import type { StrategyKind, Timeframe } from "../types";
 import { TIMEFRAME_MS, type CandleRefusal } from "./market-data";
 import type { Conditions, RuleRefusal, Side } from "./rules";
-import type { PermissionRefusal } from "./sessions";
+import { NEWS_PROTECTION, type PermissionRefusal } from "./sessions";
 
 export type EntryRefusal =
   | AdmissionBlock
@@ -36,6 +36,8 @@ export interface EntryDecision {
   configFingerprint: string | null;
   /** Which parameter set was applied; null when none was. */
   parameters: string | null;
+  /** The account's blackout switch. Off means nothing guards against news. */
+  newsBlackout: boolean;
   /** Null when the account was refused before a symbol was considered. */
   symbol: string | null;
   side: Side | null;
@@ -147,6 +149,8 @@ export function decisionDetails(d: EntryDecision): Conditions {
     assignmentId: d.assignmentId,
     configFingerprint: d.configFingerprint,
     parameters: d.parameters,
+    newsBlackout: d.newsBlackout,
+    newsProtection: NEWS_PROTECTION,
     side: d.side,
     decision: d.reason ?? "entry",
     priceFeed: d.feed,

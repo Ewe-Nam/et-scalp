@@ -97,6 +97,12 @@ export function windowOpen(window: TimeWindow, now: number): boolean {
  */
 export const NEWS_SOURCE: null = null;
 
+/**
+ * What guards an entry against scheduled news: nothing. Written on every
+ * entry, so one taken with blackout switched off cannot be read as protected.
+ */
+export const NEWS_PROTECTION = "none";
+
 export type PermissionConfig = Pick<
   StrategyProfile,
   "direction" | "sessions" | "customWindow" | "newsBlackout"

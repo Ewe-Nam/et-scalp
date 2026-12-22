@@ -9,13 +9,17 @@
  *
  * So the proposal and the approval are separate values:
  *
- *  - `PROPOSED_PARAMETERS` is complete, tested, and **not in force**.
- *  - `ACTIVE_PARAMETERS` is what the desk runs. It is `null`, and while it is
- *    the built-in strategies refuse every entry with `parameters-not-approved`.
+ *  - `PROPOSED_PARAMETERS` is the 04G proposal, kept for comparison.
+ *  - `APPROVED_PAPER_PARAMETERS` is what the operator approved in Master
+ *    04G.1, **for paper-trading evaluation only**. It is written out in full
+ *    rather than derived, so editing the proposal cannot move the approval.
+ *  - `ACTIVE_PARAMETERS` is what the desk runs. Were it `null`, the built-in
+ *    strategies would refuse every entry with `parameters-not-approved`.
  *
- * Approving the proposal is changing `null` to `PROPOSED_PARAMETERS` here.
- * None of these values has been fitted to, or checked against, historical
- * results, and nothing about them implies a return.
+ * A changed value is a new specification: give it a new `version` and have it
+ * approved. The approval is not for live trading, and nothing about these
+ * values implies a return. What they did on historical data is in
+ * `docs/MASTER-04G.1-PAPER-PARAMETERS-AND-HISTORICAL-VALIDATION-REPORT.md`.
  */
 
 import type { Timeframe } from "../types";
@@ -96,8 +100,29 @@ export const PROPOSED_PARAMETERS: StrategyParameters = {
   },
 };
 
-/** What the desk runs. `null` until the operator approves a specification. */
-export const ACTIVE_PARAMETERS: StrategyParameters | null = null;
+/** Approved by the operator for paper evaluation. (Master 04G.1 §3.) */
+export const APPROVED_PAPER_PARAMETERS: StrategyParameters = {
+  version: "approved-paper-1",
+  atrBars: 14,
+  trend: { factor: { "1m": 5, "5m": 3, "15m": 4 }, averageBars: 20 },
+  volatility: { baselineBars: 50, min: 0.5, max: 2 },
+  momentumPullback: {
+    lookbackBars: 20,
+    minLegAtr: { selective: 4, permissive: 2 },
+    minRetrace: 0.2,
+    maxRetrace: { selective: 0.382, permissive: 0.618 },
+  },
+  meanReversion: { averageBars: 20, minDeviations: { selective: 2.5, permissive: 1.5 } },
+  breakout: {
+    rangeBars: 20,
+    minExpansion: { selective: 2, permissive: 1.2 },
+    retestBars: 5,
+    retestAtr: 0.25,
+  },
+};
+
+/** What the desk runs. Simulated entries only: no path here reaches a broker. */
+export const ACTIVE_PARAMETERS: StrategyParameters | null = APPROVED_PAPER_PARAMETERS;
 
 /** A graded threshold at this sensitivity, 1 to 10. */
 export function graded(g: Graded, sensitivity: number): number {

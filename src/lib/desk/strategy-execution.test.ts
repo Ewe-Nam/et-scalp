@@ -83,7 +83,7 @@ const live = (shape: Shape, o: Partial<Parameters<typeof series>[1]> = {}): Cand
   series(shape, { now: NOW, mode: "live", ...o });
 const inputs = (...all: CandleSeries[]): EntryInputs => ({
   candles: book(...all),
-  parameters: PROPOSED_PARAMETERS,
+  parameters: ACTIVE_PARAMETERS,
 });
 /** On a live feed nothing in a tick may consult the dice. */
 const noDice = () => {
@@ -128,17 +128,20 @@ describe("determinism", () => {
 });
 
 describe("approval of the thresholds", () => {
-  it("is still outstanding, and the desk takes no built-in entry without it", async () => {
-    expect(ACTIVE_PARAMETERS).toBeNull();
-    const market = { candles: book(live("pullback")), parameters: ACTIVE_PARAMETERS };
+  it("is required: the desk takes no built-in entry without it", async () => {
+    const market = { candles: book(live("pullback")), parameters: null };
     const r = step(await desk([{}]), market);
     expect(r.data.positions).toHaveLength(0);
     expect(decided(r.data, "acc-1", "*")?.reason).toBe("parameters-not-approved");
   });
 
-  it("is what a caller that says nothing gets", async () => {
+  it("a caller that says nothing gets the approved set, and no candles", async () => {
     const r = advance(await desk([{}]), NOW, noDice, TEST_OPERATOR);
     expect(r.data.positions).toHaveLength(0);
+    expect(decided(r.data)).toMatchObject({
+      reason: "candles-unavailable",
+      parameters: "approved-paper-1",
+    });
   });
 });
 
@@ -378,7 +381,10 @@ describe("what is recorded", () => {
       strategyKind: "momentum-pullback",
       assignmentId: "asg-1",
       configFingerprint: data.assignments![0].configFingerprint,
-      parameters: "proposed-1",
+      parameters: "approved-paper-1",
+      // Blackout is off here, and the record says what that means.
+      newsBlackout: false,
+      newsProtection: "none",
       decision: "entry",
       side: "long",
       priceFeed: "live",

@@ -2,7 +2,7 @@
  * The Durable Object class handing candles to its own tick. (Master 04G.)
  *
  * Runs the real `DeskBot` under vitest against in-memory storage, with the
- * feed, the candle loader and the approval mocked. It shows the wiring and
+ * feed and the candle loader mocked, on the build's own active parameters. It shows the wiring and
  * where the I/O sits. It is not a workerd integration test.
  */
 
@@ -20,11 +20,6 @@ vi.mock("cloudflare:workers", () => ({
 const io = vi.hoisted(() => ({ quotes: vi.fn(), candles: vi.fn() }));
 vi.mock("../quotes/server", () => ({ loadQuotes: io.quotes }));
 vi.mock("../quotes/candles", () => ({ loadCandleBook: io.candles }));
-// Stands in for the operator's approval, which the build does not have.
-vi.mock("../strategy/parameters", async (original) => {
-  const real = await original<typeof import("../strategy/parameters")>();
-  return { ...real, ACTIVE_PARAMETERS: real.PROPOSED_PARAMETERS };
-});
 
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
 import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";

@@ -190,6 +190,7 @@ export function generateSignals(input: SignalInput): SignalResult {
     assignmentId: input.assignment?.id ?? null,
     configFingerprint: input.assignment?.configFingerprint ?? null,
     parameters: parameters?.version ?? null,
+    newsBlackout: strategy.newsBlackout,
     symbol: null,
     side: null,
     reason: null,

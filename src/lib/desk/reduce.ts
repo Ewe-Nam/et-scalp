@@ -53,7 +53,7 @@ import {
 } from "../strategy/decision";
 import { candleKey, type CandleBook } from "../strategy/market-data";
 import { ACTIVE_PARAMETERS, type StrategyParameters } from "../strategy/parameters";
-import { permittedNow } from "../strategy/sessions";
+import { NEWS_PROTECTION, permittedNow } from "../strategy/sessions";
 import { INITIAL_ENGINE_STATE, type ProposalOutcome, type ProposalRecord } from "../engine/types";
 import {
   DEGRADED_TEXT,
@@ -1754,6 +1754,7 @@ export function decideProposal(
             engineStrategy: record.strategyId,
             regime: record.regime,
             setupScore: record.setupScore,
+            newsProtection: NEWS_PROTECTION,
             positions: outcome.positionIds.length,
             simulated: true,
             realExecution: false,

@@ -35,3 +35,7 @@ engine/.pytest_cache/
 engine/.ruff_cache/
 engine/*.egg-info/
 engine/src/*.egg-info/
+
+# Downloaded market history and backtest output. The data belongs to its
+# publisher; docs record each file by SHA-256 instead.
+/data/
