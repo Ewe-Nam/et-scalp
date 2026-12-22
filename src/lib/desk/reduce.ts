@@ -51,7 +51,7 @@ import {
   type SimEvent,
 } from "../sim/engine";
 import { bookFor, fillDetails, fromFeed, mid, quoteProblem, sideOf, spreadPoints } from "../sim/execution";
-import { frozenDetails, UNMANAGED_NOTICE_MS } from "../valuation";
+import { frozenDetails, frozenValuation, UNMANAGED_NOTICE_MS } from "../valuation";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
@@ -84,6 +84,7 @@ import {
   degradedReason,
   engineState,
   withEngine,
+  withFrozen,
 } from "./engine";
 import type {
   CommandContext,
@@ -295,6 +296,49 @@ function closeOut(data: DeskData, p: SimulatedPosition, now: number) {
     return { reason: unpricedReason(data.feed, p.symbol, problem) };
   }
   return closeAtMarket(p, quote, "Manual close", now, newId("ct"));
+}
+
+/**
+ * Refuses more size on an account whose valuation is not current, or null.
+ *
+ * Any position the account holds counts, not only the one being edited, and
+ * each is judged on the desk's own quotes now. `lots` is whatever the client
+ * sent, so anything that is not plainly the same size or smaller is refused: a
+ * negative size, or text a later edit would compare against, is not a reduction.
+ */
+function refuseIncrease(
+  data: DeskData,
+  p: SimulatedPosition,
+  lots: unknown,
+  now: number,
+): CommandResult | null {
+  if (typeof lots === "number" && lots >= 0 && lots <= p.lots) return null;
+  const frozen = frozenValuation(withFrozen(data, now), p.accountId);
+  if (!frozen) return null;
+
+  const symbols = frozen.symbols.join(", ");
+  const freeze = `${symbols}@${frozen.since}`;
+  if (loopFor(data, p.accountId)?.sizeRefusalTold === freeze) return none(data);
+  const label = data.accounts.find((a) => a.id === p.accountId)?.label ?? p.accountId;
+  return {
+    data: withLoop(data, p.accountId, { sizeRefusalTold: freeze }),
+    events: [
+      makeEvent(
+        "connection.error",
+        "warning",
+        `The size of simulated ticket ${p.ticket} on ${p.symbol} was not changed. Size increases on ${label} are blocked because the account's valuation is not current: no usable price for ${symbols}. Reductions are still accepted.`,
+        {
+          ticket: p.ticket,
+          reason: "account-valuation-frozen",
+          "condition.frozenSymbols": symbols,
+          "condition.frozenSince": new Date(frozen.since).toISOString(),
+          simulated: true,
+        },
+        p.accountId,
+        p.symbol,
+      ),
+    ],
+  };
 }
 
 /* ------------------------------------------------ restriction evidence */
@@ -1039,16 +1083,21 @@ export function applyCommand(
       // The patch is whatever the client sent. Only these two are the
       // operator's to change; the rest, `unmanaged` included, is the desk's.
       const { stopLoss, lots } = command.patch;
+      const refused = lots === undefined ? null : refuseIncrease(data, p, lots, Date.now());
+      // The dialog always sends both, so a stop moved from a size that has since
+      // been part-closed arrives as an increase. Only the size is refused.
+      if (refused && (stopLoss === undefined || stopLoss === p.stopLoss)) return refused;
       const patch = {
         ...(stopLoss !== undefined ? { stopLoss } : {}),
-        ...(lots !== undefined ? { lots } : {}),
+        ...(lots !== undefined && !refused ? { lots } : {}),
       };
       return {
         data: {
-          ...data,
-          positions: data.positions.map((x) => (x.id === command.id ? { ...x, ...patch } : x)),
+          ...(refused?.data ?? data),
+          positions: data.positions.map((x) => (x === p ? { ...x, ...patch } : x)),
         },
         events: [
+          ...(refused?.events ?? []),
           makeEvent(
             "stop.moved",
             "info",

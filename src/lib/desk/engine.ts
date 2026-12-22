@@ -479,11 +479,11 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
 /**
  * The book, with every position that cannot be priced *now* flagged.
  *
- * The stored flag is as old as the last tick, and a proposal can land after a
- * quote has aged out. Judged from the desk's own quotes, for this decision
- * only: nothing here is stored.
+ * The stored flag is as old as the last tick, and a proposal or an operator's
+ * edit can land after a quote has aged out. Judged from the desk's own quotes,
+ * for this decision only: nothing here is stored.
  */
-function withFrozen(data: DeskData, now: number): SimulatedPosition[] {
+export function withFrozen(data: DeskData, now: number): SimulatedPosition[] {
   const book = bookFor(data);
   return data.positions.map((p) => {
     const reason = p.unmanaged ? null : positionProblem(p, book[p.symbol], now);

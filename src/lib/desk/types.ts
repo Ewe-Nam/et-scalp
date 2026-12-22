@@ -117,6 +117,11 @@ export interface AccountLoopState {
    * it needs no migration.
    */
   decisions?: Record<string, RecordedDecision>;
+  /**
+   * The freeze a refused size increase was last journalled for, so repeating
+   * the edit does not repeat the line. Nothing reads it to decide an edit.
+   */
+  sizeRefusalTold?: string;
 }
 
 /**
