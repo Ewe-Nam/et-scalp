@@ -542,7 +542,7 @@ export function StrategyWorkspace() {
                 checked={strategy.newsBlackout}
                 onCheckedChange={(newsBlackout) => patch({ newsBlackout })}
                 label="News blackout"
-                description="Pause new entries around scheduled high-impact events (simulated calendar)."
+                description="Pause new entries around scheduled high-impact events. No event source is connected yet, so while this is on the desk takes no automated entries."
               />
             </div>
           </CardBody>
@@ -576,7 +576,7 @@ export function StrategyWorkspace() {
               patch({ customWindow: { ...strategy.customWindow, enabled } })
             }
             label="Custom time window"
-            description="Restrict entries to a specific window, in addition to the sessions above."
+            description="Restrict entries to a specific window, in addition to the sessions above. Times are UTC."
           />
 
           {strategy.customWindow.enabled ? (

@@ -12,6 +12,8 @@ import {
   type ProposalRecord,
 } from "../engine/types";
 import { symbolMeta } from "../mock/symbols";
+import { QUOTE_STALE_MS } from "../quotes/types";
+import { permittedNow, sideAllowed } from "../strategy/sessions";
 import {
   accountGate,
   buildPositions,
@@ -155,6 +157,9 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "no-eligible-account":
     "The desk's selected account is not eligible for automation, so the proposal has nowhere to go.",
   "account-not-connected": "The selected account is not connected.",
+  "strategy-config-blocked":
+    "The account's strategy configuration does not permit this entry: its direction, trading " +
+    "hours or news blackout refused it.",
   "no-quote": "The desk holds no usable price for that symbol.",
   "stale-quote": "The desk's price for that symbol is too old to open against.",
   "untradeable-quote": "The venue reports that symbol as not tradeable right now.",
@@ -172,8 +177,7 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
   "bot-not-running": "The bot is not running, so the desk is not opening entries.",
 };
 
-/** How old a live quote may be before the desk refuses to open against it. */
-export const QUOTE_STALE_MS = 20_000;
+export { QUOTE_STALE_MS };
 
 export interface EntryPrice {
   price: number;
@@ -484,6 +488,19 @@ function admitOnRoute(
   // strategy's. Two accounts running the same strategy with different symbol
   // lists each answer for themselves.
   if (!gate.strategy.symbols.includes(proposal.symbol)) return refuse("symbol-not-in-strategy");
+
+  /**
+   * The rest of what the operator set for this account that needs no market
+   * reading: direction, sessions, custom window and news blackout.
+   * (Master 04G.) They are limits on the account, not opinions about a setup,
+   * so an engine's proposal is held to them exactly as the built-in
+   * strategies are. The trend and volatility filters are not applied here:
+   * they qualify the built-in strategies' own signals.
+   */
+  const notPermitted =
+    permittedNow(gate.strategy, now) ??
+    (sideAllowed(gate.strategy.direction, proposal.direction) ? null : "direction-not-allowed");
+  if (notPermitted) return refuse("strategy-config-blocked", notPermitted);
 
   const resolved = resolveEntryPrice(data, proposal, prices, now);
   if ("rejection" in resolved) return refuse(resolved.rejection);

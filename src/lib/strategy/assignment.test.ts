@@ -717,9 +717,13 @@ describe("A3 does not widen what A2 refuses", () => {
       now: NOW,
       providers: data.providers,
       operatorId: TEST_OPERATOR,
-      random: () => 0,
+      feed: "simulated",
+      candles: {},
+      parameters: null,
     });
     expect(r.opened).toHaveLength(0);
+    // By that gate, and not for want of candles.
+    expect(r.decisions.map((d) => d.reason)).toEqual(["automation-not-permitted"]);
   });
 
   it("an assignment to one account cannot authorise another", async () => {

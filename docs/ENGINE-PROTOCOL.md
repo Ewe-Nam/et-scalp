@@ -402,7 +402,9 @@ field named. The detail never echoes the submitted value.
 Past the edge, the desk decides, and its refusals are 422 with a `reason` from
 its own list: `desk-not-bound`, `engine-not-connected`, `wrong-desk`,
 `expired`, `bot-not-running`, `no-strategy`, `symbol-not-in-strategy`,
-`no-eligible-account`, `account-not-connected`, `no-quote`, `stale-quote`,
+`no-eligible-account`, `account-not-connected`, `strategy-config-blocked`
+(Master 04G: the account's direction, sessions, custom window or news blackout;
+which one is on the desk's record as `outcome.control`), `no-quote`, `stale-quote`,
 `untradeable-quote`, `stop-on-wrong-side`, `invalid-take-profit`,
 `risk-blocked`, `limit-halt`. A repeated id is `duplicate` (200, replaying the
 original decision) or `idempotency-conflict` (422).
@@ -564,7 +566,7 @@ ways.
 A bound desk stops using the built-in signal generator entirely. It does not
 call it and discard the answer: that would still consume the cooldowns and
 frequency counters, so a proposal arriving a moment later would be refused by a
-limit a coin flip had just spent.
+limit a signal nobody used had just spent.
 
 ### Idempotency
 

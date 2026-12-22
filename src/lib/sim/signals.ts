@@ -9,6 +9,12 @@ import type {
   ProviderPolicy,
   StrategyProfile,
 } from "../types";
+import { candleKey, checkSeries, type CandleBook } from "../strategy/market-data";
+import type { StrategyParameters } from "../strategy/parameters";
+import { assess, barsNeeded, rulesConfigured } from "../strategy/rules";
+import { permittedNow } from "../strategy/sessions";
+import { decisionDetails, type EntryDecision, type EntryRefusal } from "../strategy/decision";
+import { QUOTE_STALE_MS, type FeedStatus, type Quote } from "../quotes/types";
 import type { PriceMap, SimEvent } from "./engine";
 import { accountGate, buildPositions, symbolGate, targetsFor, type HaltReason } from "./admit";
 
@@ -23,10 +29,10 @@ export type { HaltReason };
  * gate below is a rule the operator configured somewhere in the risk editor
  * finally being read at the moment it applies.
  *
- * The entry decision itself is deliberately shallow: a sensitivity-weighted
- * coin flip on a priced symbol. It is NOT a strategy, carries no edge, and
- * must never be described as one. What it produces is a stream of simulated
- * orders realistic enough to exercise stops, targets, exposure caps and halts.
+ * The entry decision is a deterministic rule over completed candles, read from
+ * the account's own configuration (`src/lib/strategy/rules.ts`). There is no
+ * randomness anywhere in this file: the same desk, configuration and market
+ * data give the same answer. It carries no claim of profitability.
  */
 
 export interface SignalInput {
@@ -55,8 +61,16 @@ export interface SignalInput {
    * the stack.
    */
   operatorId: string | null;
-  /** Injected so the decision is reproducible under test. */
-  random?: () => number;
+  /** What the desk is pricing from. Candles must come from the same place. */
+  feed: FeedStatus;
+  /** The feed's own quotes, for their age and tradeability. Live desks only. */
+  quotes?: Readonly<Record<string, Pick<Quote, "quotedAt" | "tradeable">>>;
+  /** Completed-bar history, loaded before the decision began. */
+  candles: CandleBook;
+  /** The approved thresholds, or null: no approval, no entries. */
+  parameters: StrategyParameters | null;
+  /** Which assignment supplied the configuration, for the record only. */
+  assignment?: { id: string; configFingerprint: string } | null;
 }
 
 export interface SignalResult {
@@ -65,6 +79,8 @@ export interface SignalResult {
   events: SimEvent[];
   /** Set when a limit blocked entries, so the caller can pause and say why. */
   halt: { accountId: string; reason: Exclude<HaltReason, null>; message: string } | null;
+  /** Why, for each symbol looked at. One with no symbol if none was. */
+  decisions: EntryDecision[];
 }
 
 /**
@@ -114,8 +130,8 @@ export function describeEntryBlock(
 /**
  * Decides whether to open a setup, for one account, this step.
  *
- * Every `return { opened: [], ... }` below is a configured limit doing its job.
- * The ones that stop the day rather than this step come back as a `halt`.
+ * Every refusal below is recorded in `decisions` with its reason. The ones that
+ * stop the day rather than this step come back as a `halt`.
  */
 export function generateSignals(input: SignalInput): SignalResult {
   const {
@@ -132,10 +148,11 @@ export function generateSignals(input: SignalInput): SignalResult {
     now,
     providers,
     operatorId,
-    random = Math.random,
+    feed,
+    parameters,
   } = input;
 
-  const none: SignalResult = { opened: [], events: [], halt: null };
+  const none: SignalResult = { opened: [], events: [], halt: null, decisions: [] };
 
   // Every gate below this line is shared with the engine-proposal path, so a
   // limit the operator configured binds whichever source proposed the entry.
@@ -161,38 +178,141 @@ export function generateSignals(input: SignalInput): SignalResult {
   if (gate.kind === "halt") {
     return { ...none, halt: { accountId: gate.accountId, reason: gate.reason, message: gate.message } };
   }
-  if (gate.kind === "blocked") return none;
 
-  /* --- pick a symbol ------------------------------------------------- */
+  const strategy =
+    gate.kind === "ok" ? gate.strategy : strategies.find((s) => s.id === activeStrategyId);
+  if (!strategy) return none;
 
-  // Only symbols the desk can actually price. Opening against a modelled price
-  // while a live feed is up would put an invented entry beside real ones with
-  // nothing on screen to tell them apart.
-  const candidates = strategy_symbols(gate).filter(
-    (s) => prices[s] !== undefined && Number.isFinite(prices[s]),
-  );
-  if (candidates.length === 0) return none;
+  const base: EntryDecision = {
+    strategyId: strategy.id,
+    kind: strategy.kind,
+    timeframe: strategy.timeframe,
+    assignmentId: input.assignment?.id ?? null,
+    configFingerprint: input.assignment?.configFingerprint ?? null,
+    parameters: parameters?.version ?? null,
+    symbol: null,
+    side: null,
+    reason: null,
+    feed,
+    candleSource: null,
+    candleMode: null,
+    barClosedAt: null,
+    conditions: {},
+  };
+  const refuse = (reason: EntryRefusal): SignalResult => ({
+    ...none,
+    decisions: [{ ...base, reason }],
+  });
 
-  const symbol = candidates[Math.floor(random() * candidates.length) % candidates.length];
+  if (gate.kind === "blocked") return refuse(gate.reason);
 
-  const sym = symbolGate(ctx, gate, symbol);
-  if (sym.kind === "blocked") return none;
+  /* --- what needs no market data -------------------------------------- */
 
-  /* --- the entry decision -------------------------------------------- */
+  const notPermitted = permittedNow(strategy, now);
+  if (notPermitted) return refuse(notPermitted);
+  if (!rulesConfigured(strategy)) return refuse("config-incomplete");
+  if (!parameters) return refuse("parameters-not-approved");
 
-  // Sensitivity 1..10 scaled to a per-step chance. At the top of the range a
-  // setup appears every few steps; at the bottom it is rare. This is a
-  // frequency dial, not a signal.
-  const chance = (gate.strategy.entrySensitivity / 10) * 0.08;
-  if (random() > chance) return none;
+  /* --- each symbol, until one gives an entry -------------------------- */
 
-  const long =
-    gate.strategy.direction === "long"
-      ? true
-      : gate.strategy.direction === "short"
-        ? false
-        : random() < 0.5;
+  // Sorted, not in stored order: the configuration fingerprint treats symbols
+  // as a set, so two configurations it calls identical must decide alike.
+  const decisions: EntryDecision[] = [];
+  const minBars = barsNeeded(strategy, parameters);
 
+  for (const symbol of [...new Set(strategy.symbols)].sort()) {
+    const series = input.candles[candleKey(symbol, strategy.timeframe)];
+    const seen: EntryDecision = {
+      ...base,
+      symbol,
+      candleSource: series?.source ?? null,
+      candleMode: series?.mode ?? null,
+    };
+    const skip = (reason: EntryRefusal, more: Partial<EntryDecision> = {}) =>
+      decisions.push({ ...seen, ...more, reason });
+
+    // Only symbols the desk can actually price, at a price that is current.
+    if (!Number.isFinite(prices[symbol])) {
+      skip("symbol-not-priced");
+      continue;
+    }
+    if (feed === "live") {
+      const quote = input.quotes?.[symbol];
+      if (!quote || !(now - quote.quotedAt <= QUOTE_STALE_MS)) {
+        skip("quote-stale");
+        continue;
+      }
+      if (!quote.tradeable) {
+        skip("quote-untradeable");
+        continue;
+      }
+      // The modelled typical spread is a stand-in for a modelled desk. On a
+      // live one it would be an invented number passing a real limit.
+      if (!Number.isFinite(spreads[symbol])) {
+        skip("spread-unavailable");
+        continue;
+      }
+    }
+
+    const checked = checkSeries(series, {
+      symbol,
+      timeframe: strategy.timeframe,
+      feed,
+      minBars,
+      now,
+    });
+    if (!checked.ok) {
+      skip(checked.reason, { barClosedAt: checked.closedAt });
+      continue;
+    }
+
+    const found = assess(strategy, checked.bars, parameters);
+    const facts: Partial<EntryDecision> = {
+      side: found.side,
+      barClosedAt: checked.closedAt,
+      conditions: { ...found.conditions, candleGaps: checked.gaps },
+    };
+    if (found.side === null) {
+      skip(found.reason ?? "no-setup", facts);
+      continue;
+    }
+
+    // One entry per completed bar. The bar keeps matching until the next one
+    // closes, and with no cooldown set that would be an entry every tick.
+    // Read from the stored book, so it holds across a restart.
+    const used = (t: { accountId: string; symbol: string; strategyId: string; openedAt: string }) =>
+      t.accountId === gate.account.id &&
+      t.symbol === symbol &&
+      t.strategyId === strategy.id &&
+      new Date(t.openedAt).getTime() >= checked.closedAt;
+    if (positions.some(used) || closedTrades.some(used)) {
+      skip("signal-already-used", facts);
+      continue;
+    }
+
+    const sym = symbolGate(ctx, gate, symbol);
+    if (sym.kind === "blocked") {
+      skip(sym.reason, facts);
+      continue;
+    }
+
+    const taken: EntryDecision = { ...seen, ...facts };
+    return open(gate, sym, symbol, found.side === "long", taken, [...decisions, taken], now);
+  }
+
+  return { ...none, decisions };
+}
+
+/** Builds the simulated orders for an entry every gate has passed. */
+function open(
+  gate: Extract<ReturnType<typeof accountGate>, { kind: "ok" }>,
+  sym: Extract<ReturnType<typeof symbolGate>, { kind: "ok" }>,
+  symbol: string,
+  long: boolean,
+  decision: EntryDecision,
+  decisions: EntryDecision[],
+  now: number,
+): SignalResult {
   const meta = symbolMeta(symbol);
   const dir = long ? 1 : -1;
   const entry = Number(sym.price.toFixed(6));
@@ -219,6 +339,7 @@ export function generateSignals(input: SignalInput): SignalResult {
   return {
     opened,
     halt: null,
+    decisions,
     events: [
       {
         type: "order.filled",
@@ -230,6 +351,7 @@ export function generateSignals(input: SignalInput): SignalResult {
           entry,
           stopLoss: stop,
           strategy: gate.strategy.name,
+          ...decisionDetails(decision),
           simulated: true,
           realExecution: false,
         },
@@ -238,11 +360,6 @@ export function generateSignals(input: SignalInput): SignalResult {
       },
     ],
   };
-}
-
-/** The symbols the gated strategy trades. Narrowing helper, nothing more. */
-function strategy_symbols(gate: { strategy: StrategyProfile }): string[] {
-  return gate.strategy.symbols;
 }
 
 export { positionExposure };

@@ -54,11 +54,9 @@ export const FINGERPRINT_VERSION = "a3.1";
  * What is here and what is not:
  *
  *  - **Here**: every field an operator sets that governs whether and how an
- *    entry is taken. Some of them — `sessions`, `timeframe`, `customWindow`,
- *    `trendFilter`, `volatilityFilter`, `newsBlackout` — are not yet read by
- *    the simulated loop. They are included anyway, because a fingerprint that
- *    ignored them would report two visibly different configurations as the
- *    same, which is worse than not having one.
+ *    entry is taken. All of them are read by the entry decision since Master
+ *    04G; a fingerprint that ignored one would report two configurations that
+ *    trade differently as the same.
  *  - **Not here**: `id`, `name`, `preset` and `updatedAt`. Identity, display
  *    and volatile metadata. Two assignments whose parameters match are the
  *    same configuration whatever they are called or which preset they were

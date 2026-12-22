@@ -400,6 +400,12 @@ export type DeskRejection =
   | "symbol-not-in-strategy"
   | "no-eligible-account"
   | "account-not-connected"
+  /**
+   * The destination account's own configuration does not permit the entry: its
+   * direction, sessions, custom window or news blackout. `control` says which.
+   * Added by Master 04G.
+   */
+  | "strategy-config-blocked"
   | "no-quote"
   | "stale-quote"
   | "untradeable-quote"

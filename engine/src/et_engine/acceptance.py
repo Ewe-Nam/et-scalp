@@ -53,6 +53,8 @@ UNRELATED_REJECTIONS = frozenset(
         "symbol-not-in-strategy",
         "no-eligible-account",
         "account-not-connected",
+        # Master 04G. The account's direction, hours or news blackout.
+        "strategy-config-blocked",
         "no-quote",
         "stale-quote",
         "untradeable-quote",

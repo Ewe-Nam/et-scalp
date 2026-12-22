@@ -23,6 +23,8 @@ import {
   TEST_OPERATOR,
 } from "./admission-fixtures";
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
+import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";
+import { PROPOSED_PARAMETERS } from "../strategy/parameters";
 import type { DeskData } from "../desk/types";
 import type {
   BrokerAccount,
@@ -60,10 +62,11 @@ const BASE: BrokerAccount = {
 };
 
 const STRATEGY: StrategyProfile = {
-  ...seedDeskData().strategies[0],
+  ...OPEN_CONFIG,
   id: "str-1",
+  name: "Test Strategy",
   accountIds: ["acc-1"],
-  symbols: ["XAUUSD"],
+  updatedAt: new Date(NOW).toISOString(),
 };
 
 const { account: ELIGIBLE, providers: PROVIDERS } = eligibleAccount(BASE);
@@ -408,7 +411,9 @@ describe("risk override safety", () => {
       now: NOW,
       providers: PROVIDERS,
       operatorId: TEST_OPERATOR,
-      random: ALWAYS,
+      feed: "simulated",
+      candles: book(series("pullback", { now: NOW })),
+      parameters: PROPOSED_PARAMETERS,
     });
     expect(signals.opened).toHaveLength(0);
   });
@@ -503,7 +508,9 @@ describe("both entry paths enforce the same decision", () => {
       now: NOW,
       providers: PROVIDERS,
       operatorId: TEST_OPERATOR,
-      random: ALWAYS,
+      feed: "simulated",
+      candles: book(series("pullback", { now: NOW })),
+      parameters: PROPOSED_PARAMETERS,
     });
 
   it("the signal generator cannot bypass eligibility", () => {
@@ -547,7 +554,9 @@ describe("both entry paths enforce the same decision", () => {
       now: NOW,
       providers: PROVIDERS,
       operatorId: TEST_OPERATOR,
-      random: ALWAYS,
+      feed: "simulated",
+      candles: book(series("pullback", { now: NOW })),
+      parameters: PROPOSED_PARAMETERS,
     });
     // acc-2 is eligible and assigned, and must NOT be used as a substitute
     // for the account the operator actually selected.
@@ -660,7 +669,9 @@ describe("regression", () => {
       now: NOW,
       providers: PROVIDERS,
       operatorId: TEST_OPERATOR,
-      random: ALWAYS,
+      feed: "simulated",
+      candles: book(series("pullback", { now: NOW })),
+      parameters: PROPOSED_PARAMETERS,
     });
     expect(r.opened.length).toBeGreaterThan(0);
     expect(r.opened[0].accountId).toBe("acc-1");

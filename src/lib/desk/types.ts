@@ -26,6 +26,7 @@ import type {
 } from "../types";
 import type { FeedStatus, Quote, QuoteFailureKind } from "../quotes/types";
 import type { DeskEngineState, Proposal } from "../engine/types";
+import type { RecordedDecision } from "../strategy/decision";
 
 /**
  * The desk's view of its price feed.
@@ -104,6 +105,15 @@ export interface AccountLoopState {
    * without inventing day-boundary behaviour that has not been specified.
    */
   dailyAnchor: number;
+  /**
+   * The latest entry decision per symbol, or under `*` when the account was
+   * refused before any symbol was looked at. (Master 04G.)
+   *
+   * Diagnostic only: nothing reads it to decide an entry. Optional because
+   * desks stored before 04G do not carry it, and absent means "none yet", so
+   * it needs no migration.
+   */
+  decisions?: Record<string, RecordedDecision>;
 }
 
 /**

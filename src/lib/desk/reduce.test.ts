@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { setAllLoops, syncLoops } from "./loops";
 import { advance as advanceWith, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
+import { book, series, type Shape } from "../strategy/candle-fixtures";
+import { PROPOSED_PARAMETERS } from "../strategy/parameters";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -14,8 +16,20 @@ const applyCommand = (data: DeskData, command: DeskCommand): CommandResult =>
   applyCommandWith(data, command, { ...TEST_CTX, now: Date.now() });
 
 /** Master 04D: the tick now runs as the operator who owns the desk. */
-const advance = (data: DeskData, now: number, random?: () => number): CommandResult =>
-  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR);
+const advance = (
+  data: DeskData,
+  now: number,
+  random?: () => number,
+  shape: Shape = "pullback",
+): CommandResult =>
+  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR, {
+    // Master 04G: entries come from candles, so the tick is given some. They
+    // carry the mode of the desk's own feed, as the loader's would.
+    candles: book(
+      series(shape, { now, mode: data.feed.status === "live" ? "live" : "simulated" }),
+    ),
+    parameters: PROPOSED_PARAMETERS,
+  });
 
 import type { DeskData } from "./types";
 import type {

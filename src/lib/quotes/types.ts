@@ -52,6 +52,9 @@ export type QuoteFailureKind =
  */
 export type FeedStatus = "live" | "stale" | "simulated";
 
+/** How old a live quote may be before the desk refuses to open against it. */
+export const QUOTE_STALE_MS = 20_000;
+
 export interface QuoteSnapshot {
   quotes: Record<string, Quote>;
   /** Canonical symbols the configured feed cannot price. */

@@ -19,7 +19,7 @@ import type { PriceMap } from "./engine";
  * The gates every new position passes, whoever proposed it.
  *
  * This file exists because Master 03 gave the desk a second source of entries.
- * The coin-flip generator had the account resolution, the circuit breakers,
+ * The built-in generator had the account resolution, the circuit breakers,
  * the frequency caps, the cooldown, the spread cap and the exposure ceiling
  * written inline, which was fine while it was the only way in. An engine
  * proposal that reached the book by any other route would be an entry that
@@ -438,7 +438,8 @@ export function symbolGate(ctx: AdmissionContext, gate: Extract<AccountGate, { k
     gate.strategy.spreadLimitPoints > 0 ? gate.strategy.spreadLimitPoints : Infinity,
     symbolRules.maxSpreadPoints > 0 ? symbolRules.maxSpreadPoints : Infinity,
   );
-  if (spread > spreadCap) return { kind: "blocked", reason: "spread-too-wide" };
+  // Written this way round so a spread that is not a number is refused.
+  if (!(spread <= spreadCap)) return { kind: "blocked", reason: "spread-too-wide" };
 
   const lots = sizeFor(symbolRules, gate.account, symbol);
   const projected =

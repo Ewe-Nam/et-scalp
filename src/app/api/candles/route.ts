@@ -1,16 +1,9 @@
-import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
 import { getAuth } from "@/lib/auth";
 import { SYMBOL_BY_NAME } from "@/lib/mock/symbols";
-import {
-  cacheScope,
-  cachedInstruments,
-  instrumentsKey,
-  workerCache,
-} from "@/lib/quotes/instruments";
-import { fetchCandles } from "@/lib/quotes/providers/oanda";
+import { cacheSecondsFor, FETCH_BARS, loadCandles } from "@/lib/quotes/candles";
 import { QuoteFeedError } from "@/lib/quotes/types";
-import type { Candle, Timeframe } from "@/lib/types";
+import type { Timeframe } from "@/lib/types";
 
 /**
  * Real OHLC bars for the chart, from the same feed the desk marks against.
@@ -35,31 +28,7 @@ export const dynamic = "force-dynamic";
 
 const TIMEFRAMES: readonly Timeframe[] = ["1m", "5m", "15m"];
 const DEFAULT_LIMIT = 140;
-const MAX_LIMIT = 400;
-
-/**
- * Every upstream request asks for this many bars, whatever the caller wanted.
- *
- * It keeps `limit` out of the cache key. `limit` is caller-supplied, so
- * including it would let a caller walk the range and miss the cache on every
- * request, turning each one into an upstream call. The full window is cached
- * once and sliced per request instead.
- */
-const FETCH_BARS = MAX_LIMIT;
-
-/**
- * Cache lifetime per timeframe - roughly half a bar, so the forming bar stays
- * reasonably fresh without re-requesting on every render.
- */
-const CACHE_SECONDS: Record<Timeframe, number> = { "1m": 30, "5m": 90, "15m": 240 };
-
-interface CandlePayload {
-  symbol: string;
-  vendorSymbol: string;
-  timeframe: Timeframe;
-  candles: Candle[];
-  fetchedAt: number;
-}
+const MAX_LIMIT = FETCH_BARS;
 
 function json(body: unknown, status: number, cacheSeconds?: number): Response {
   return new Response(JSON.stringify(body), {
@@ -120,78 +89,18 @@ export async function GET(request: Request) {
     ? Math.min(MAX_LIMIT, Math.max(10, Math.trunc(limitParam)))
     : DEFAULT_LIMIT;
 
-  const token = env.OANDA_API_TOKEN;
-  const accountId = env.OANDA_ACCOUNT_ID;
-  if (!token || !accountId) {
-    // Not an error state. No credentials simply means the desk stays on the
-    // simulated series, and the chart says so.
-    return json({ error: "not-configured" }, 503);
-  }
-
-  const creds = { token, accountId, signal: request.signal };
-  const cache = workerCache();
-  const cacheSeconds = CACHE_SECONDS[timeframe];
-
-  /** The most recent `limit` bars of a full window. */
-  const windowed = (payload: CandlePayload) => ({
-    ...payload,
-    candles: payload.candles.slice(-limit),
-  });
-
   try {
-    const scope = await cacheScope(accountId);
-    const instruments = await cachedInstruments(cache, instrumentsKey(scope), creds);
-    const instrument = instruments[symbol];
-
-    // A symbol this account cannot trade is not an outage. An FCA account has
-    // no crypto derivatives, a US one has no CFDs at all, and the chart has a
-    // state for exactly this.
-    if (!instrument) {
-      return json({ error: "symbol-unsupported", symbol }, 501);
-    }
-
-    // Keyed on account scope, symbol and timeframe. The account belongs in the
-    // key for the same reason it belongs in the instrument key: a different
-    // division is a different product, not the same bars.
-    const cacheKey = new Request(
-      `https://candles.internal/oanda/${scope}/${encodeURIComponent(symbol)}/${timeframe}`,
-      { method: "GET" },
+    const payload = await loadCandles(symbol, timeframe, request.signal);
+    return json(
+      { ...payload, candles: payload.candles.slice(-limit) },
+      200,
+      cacheSecondsFor(timeframe, Date.now()),
     );
-
-    const cached = await cache?.match(cacheKey);
-    if (cached) {
-      const payload = (await cached.json().catch(() => null)) as CandlePayload | null;
-      if (payload?.candles) {
-        return json(windowed(payload), 200, cacheSeconds);
-      }
-    }
-
-    const candles = await fetchCandles({
-      ...creds,
-      instrument,
-      timeframe,
-      count: FETCH_BARS,
-    });
-
-    const payload: CandlePayload = {
-      symbol,
-      vendorSymbol: instrument,
-      timeframe,
-      candles,
-      fetchedAt: Date.now(),
-    };
-
-    // The cache holds the full window; the operator gets the slice they asked
-    // for. Stored with a shared max-age so the Worker cache honours the TTL,
-    // while the returned copy keeps the `private` header from `json`.
-    const stored = json(payload, 200);
-    stored.headers.set("cache-control", `max-age=${cacheSeconds}`);
-    await cache?.put(cacheKey, stored);
-
-    return json(windowed(payload), 200, cacheSeconds);
   } catch (error) {
     if (error instanceof QuoteFeedError) {
       const { reason, status } = fallbackFor(error.kind);
+      // No credentials is a desk on simulated prices, not a fault to log.
+      if (error.kind === "not-configured") return json({ error: reason }, status);
       // The upstream message can name the account, so it is logged for the
       // operator's own Worker tail but never returned in the body.
       console.warn(`[candles] ${symbol} ${timeframe}: ${error.kind} - ${error.message}`);

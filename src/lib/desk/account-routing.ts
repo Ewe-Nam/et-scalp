@@ -150,15 +150,9 @@ export function primaryRoute(data: DeskData, accountId: string): AccountRoute | 
  * `id` and `name` are kept, so strategy-scope risk overrides still resolve
  * against the real strategy and operator-facing messages still name it.
  *
- * **On the six unsimulated fields.** `sessions`, `timeframe`, `customWindow`,
- * `trendFilter`, `volatilityFilter` and `newsBlackout` are carried here
- * exactly as stored. They are carried, not interpreted: the simulator does
- * not read them today and A4 §10 forbids inventing semantics for them. What
- * this function demonstrates is that the account-loop architecture *can*
- * carry assignment-specific configuration into the simulator — the three
- * fields the simulator does read (`symbols`, `direction`,
- * `entrySensitivity`) now come from the assignment — without implementing
- * behaviour for the six it does not.
+ * All twelve fields are read by the entry decision since Master 04G, so what
+ * is carried here is what this account trades. They are carried exactly as
+ * stored; their meaning lives in `src/lib/strategy/`.
  */
 export function effectiveStrategy(route: AccountRoute): StrategyProfile {
   const c = route.config;

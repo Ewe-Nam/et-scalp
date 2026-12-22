@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { JournalEvent } from "../types";
+import { loadCandleBook } from "../quotes/candles";
 import { loadQuotes } from "../quotes/server";
+import { ACTIVE_PARAMETERS } from "../strategy/parameters";
 import {
   advance,
+  wantedSeries,
   applyCommand,
   applyQuoteSnapshot,
   decideProposal,
@@ -417,6 +420,15 @@ export class DeskBot extends DurableObject<Env> {
     // then loads -- rather than being buried under a copy read before it.
     const quotes = await loadQuotes();
 
+    // Candle history, out here for the same reason. The desk is read once to
+    // see which series its running accounts could use; the decision below
+    // resolves everything again from the state it holds inside the gate.
+    // Only beside live quotes: a desk on modelled prices has no history, and
+    // is not lent a real one.
+    const candles = quotes.ok
+      ? await loadCandleBook(wantedSeries(await this.load(), ACTIVE_PARAMETERS, Date.now()))
+      : {};
+
     // Who this desk belongs to, read from storage rather than a request:
     // an alarm has none. Written once from the authenticated session that
     // created the desk, so it is the server's own answer and not a claim.
@@ -432,7 +444,10 @@ export class DeskBot extends DurableObject<Env> {
       const priced = quotes.ok
         ? applyQuoteSnapshot(data, quotes.snapshot, now)
         : markFeedFailure(data, quotes.kind, now);
-      return advance(priced, now, Math.random, owner);
+      return advance(priced, now, Math.random, owner, {
+        candles,
+        parameters: ACTIVE_PARAMETERS,
+      });
     });
 
     // State first, journal after: the same ordering, and the same reason, as

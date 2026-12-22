@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAllLoops, syncLoops } from "./loops";
 import {
   advance as advanceWith,
@@ -7,6 +7,8 @@ import {
   seedDeskData,
 } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
+import { book, series, type Shape } from "../strategy/candle-fixtures";
+import { PROPOSED_PARAMETERS } from "../strategy/parameters";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -22,8 +24,20 @@ const applyCommand = (data: DeskData, command: DeskCommand): CommandResult =>
  * Master 04D gave `advance` the operator who owns the desk. These suites run
  * as that operator, which is what lets their eligible account open anything.
  */
-const advance = (data: DeskData, now: number, random?: () => number): CommandResult =>
-  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR);
+const advance = (
+  data: DeskData,
+  now: number,
+  random?: () => number,
+  shape: Shape = "pullback",
+): CommandResult =>
+  advanceWith(data, now, random ?? Math.random, TEST_OPERATOR, {
+    // Master 04G: entries come from candles, so the tick is given some. They
+    // carry the mode of the desk's own feed, as the loader's would.
+    candles: book(
+      series(shape, { now, mode: data.feed.status === "live" ? "live" : "simulated" }),
+    ),
+    parameters: PROPOSED_PARAMETERS,
+  });
 
 import { connectivity, degradedReason, engineFresh, engineState } from "./engine";
 import { deskExists } from "../engine/desks";
@@ -58,6 +72,19 @@ import type {
  */
 
 const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
+
+/**
+ * Pin the clock `decideProposal` reads to the fixtures' own moment.
+ *
+ * Since Master 04G a proposal is held to the account's trading sessions, so
+ * against the real clock these suites would pass or fail by time of day.
+ */
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 const ALWAYS = () => 0;
 const NEVER = () => 1;
 
@@ -712,8 +739,8 @@ describe("the advance loop", () => {
     expect(stepped.data.positions[0]!.origin).toBeUndefined();
   });
 
-  it("A: an unbound desk still declines when its own gates say no", () => {
-    const stepped = advance(desk(), NOW, NEVER);
+  it("A: an unbound desk still declines when there is no setup", () => {
+    const stepped = advance(desk(), NOW, NEVER, "flat");
     expect(stepped.data.positions).toHaveLength(0);
   });
 
@@ -723,9 +750,9 @@ describe("the advance loop", () => {
     expect(result.data.positions[0]!.origin!.kind).toBe("engine-proposal");
   });
 
-  it("C: a bound desk opens nothing on a tick, however lucky the dice", () => {
-    // ALWAYS makes the coin flip certain. A bound desk must still open
-    // nothing, because it must not reach the coin flip at all.
+  it("C: a bound desk opens nothing on a tick, whatever the candles say", () => {
+    // The tick is given a genuine setup. A bound desk must still open
+    // nothing, because it must not reach the entry rules at all.
     const stepped = advance(bound(), NOW, ALWAYS);
     expect(stepped.data.positions).toHaveLength(0);
   });
@@ -734,7 +761,7 @@ describe("the advance loop", () => {
     // Not merely discarding the generator's answer. If a bound desk called it
     // and threw the result away, the frequency counters and cooldown would
     // still have been spent, and a proposal arriving a moment later would be
-    // refused by a limit a coin flip had just used up.
+    // refused by a limit an unused signal had just spent.
     const data = bound();
     const stepped = advance(data, NOW, ALWAYS);
     const { record } = send(stepped.data, proposal());
@@ -829,7 +856,7 @@ describe("the advance loop", () => {
 
   it("G: an unbound desk's positions are managed identically", () => {
     const data = desk({ positions: [{ ...POSITION, stopLoss: 3749 }], simPrices: { XAUUSD: 3740 } });
-    const stepped = advance(data, NOW, NEVER);
+    const stepped = advance(data, NOW, NEVER, "flat");
     expect(stepped.data.positions).toHaveLength(0);
   });
 

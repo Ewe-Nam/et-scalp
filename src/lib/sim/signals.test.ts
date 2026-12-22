@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { describeEntryBlock, generateSignals } from "./signals";
 import { eligibleAccount, TEST_OPERATOR } from "./admission-fixtures";
+import { book, series } from "../strategy/candle-fixtures";
+import type { CandleBook } from "../strategy/market-data";
+import { PROPOSED_PARAMETERS } from "../strategy/parameters";
 import type {
   ProviderPolicy,
   BrokerAccount,
@@ -19,16 +22,22 @@ import type {
  * worse than one that was never built - the figure is still on the card, so
  * the desk looks protected. These tests exist to notice that.
  *
- * The entry roll is a coin flip, so each case drives `random` directly: the
- * point is never whether a setup appears, it is which gate decided.
+ * Each case is given candles that hold a genuine setup (Master 04G replaced the
+ * coin flip these used to rig), so the point is never whether a setup appears,
+ * it is which gate decided. The entry rules themselves are tested in
+ * `src/lib/strategy/`.
  */
 
 const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
 
-/** Always passes the symbol pick and the entry roll, so only gates can refuse. */
-const ALWAYS = () => 0;
-/** Never passes the entry roll. */
-const NEVER = () => 1;
+/** Candles holding a setup on both symbols these cases use. */
+const setup = (side: "long" | "short" = "long"): CandleBook =>
+  book(
+    series("pullback", { now: NOW, side }),
+    series("pullback", { now: NOW, side, symbol: "EURUSD", price: 1.1 }),
+  );
+/** Candles with nothing in them to trade. */
+const FLAT = book(series("flat", { now: NOW }));
 
 const RULES: RiskRuleSet = {
   sizingMode: "fixed-lot",
@@ -121,7 +130,7 @@ interface Over {
   overrides?: RiskOverrideMap;
   prices?: Record<string, number>;
   spreads?: Record<string, number>;
-  random?: () => number;
+  candles?: CandleBook;
   now?: number;
   providers?: ProviderPolicy[];
   operatorId?: string | null;
@@ -142,7 +151,9 @@ function signal(over: Over = {}) {
     now: over.now ?? NOW,
     providers: over.providers ?? PROVIDERS,
     operatorId: over.operatorId === undefined ? TEST_OPERATOR : over.operatorId,
-    random: over.random ?? ALWAYS,
+    feed: "simulated",
+    candles: over.candles ?? setup(),
+    parameters: PROPOSED_PARAMETERS,
   });
 }
 
@@ -196,15 +207,16 @@ function open(over: Partial<SimulatedPosition> = {}): SimulatedPosition {
 }
 
 describe("the baseline", () => {
-  it("opens a setup when every gate is open and the roll passes", () => {
+  it("opens a setup when every gate is open and the candles hold one", () => {
     const r = signal();
     expect(r.opened).toHaveLength(1);
     expect(r.opened[0].symbol).toBe("XAUUSD");
     expect(r.halt).toBeNull();
   });
 
-  it("opens nothing when the roll fails, and does not call it a limit", () => {
-    const r = signal({ random: NEVER });
+  it("opens nothing when there is no setup, and does not call it a limit", () => {
+    const r = signal({ candles: FLAT });
+    expect(r.decisions.map((d) => d.reason)).toEqual(["no-setup"]);
     expect(r.opened).toHaveLength(0);
     expect(r.halt).toBeNull();
   });
@@ -472,37 +484,27 @@ describe("choosing the symbol", () => {
   });
 
   it("respects a long-only strategy", () => {
-    // The rolls are consumed in order: symbol, entry, direction. The last one
-    // is high enough to choose short, so a "both" strategy must go short on
-    // exactly these rolls and a long-only one must not. Asserting that pair is
-    // the test - an earlier version of this passed a flat 0.99, which failed
-    // the entry roll, opened nothing, and asserted over an empty array.
-    const rolls = () => {
-      const seq = [0, 0, 0.99];
-      let i = 0;
-      return () => seq[i++] ?? 0.5;
-    };
+    // Two halves, because either alone could pass for the wrong reason: the
+    // sell setup must be real (a "both" strategy takes it) and long-only must
+    // still be able to trade (it takes the buy).
+    const longOnly = [{ ...STRATEGY, direction: "long" as const }];
 
-    const both = signal({ random: rolls() });
+    const both = signal({ candles: setup("short") });
     expect(both.opened).toHaveLength(1);
     expect(both.opened[0].direction).toBe("short");
 
-    const longOnly = signal({
-      strategies: [{ ...STRATEGY, direction: "long" as const }],
-      random: rolls(),
-    });
-    expect(longOnly.opened).toHaveLength(1);
-    expect(longOnly.opened[0].direction).toBe("long");
+    const refused = signal({ candles: setup("short"), strategies: longOnly });
+    expect(refused.opened).toHaveLength(0);
+    expect(refused.decisions[0].reason).toBe("direction-not-allowed");
+
+    const taken = signal({ strategies: longOnly });
+    expect(taken.opened).toHaveLength(1);
+    expect(taken.opened[0].direction).toBe("long");
   });
 
   it("puts a long's stop below the entry and a short's above", () => {
-    const rolls = (last: number) => {
-      const seq = [0, 0, last];
-      let i = 0;
-      return () => seq[i++] ?? 0.5;
-    };
-    const long = signal({ random: rolls(0.1) }).opened[0];
-    const short = signal({ random: rolls(0.9) }).opened[0];
+    const long = signal().opened[0];
+    const short = signal({ candles: setup("short") }).opened[0];
 
     expect(long.direction).toBe("long");
     expect(long.stopLoss!).toBeLessThan(long.entryPrice);

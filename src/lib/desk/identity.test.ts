@@ -24,6 +24,7 @@ import {
 import { advance, applyCommand, seedDeskData } from "./reduce";
 import { admitProposal } from "./engine";
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
+import { OPEN_CONFIG } from "../strategy/candle-fixtures";
 import { eligibleAccount, evidenceFor, TEST_OPERATOR } from "../sim/admission-fixtures";
 import type { BrokerAccount, StrategyProfile } from "../types";
 import type { DeskData } from "./types";
@@ -166,10 +167,11 @@ const BASE: BrokerAccount = {
 };
 
 const STRATEGY: StrategyProfile = {
-  ...seedDeskData().strategies[0],
+  ...OPEN_CONFIG,
   id: "str-1",
+  name: "Test Strategy",
   accountIds: ["acc-1"],
-  symbols: ["XAUUSD"],
+  updatedAt: new Date(NOW).toISOString(),
 };
 
 const { account: ELIGIBLE, providers: PROVIDERS } = eligibleAccount(BASE);

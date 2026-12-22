@@ -252,6 +252,7 @@ export async function fetchCandles({
   )) as {
     candles?: Array<{
       time?: string;
+      complete?: boolean;
       volume?: number;
       mid?: { o?: string; h?: string; l?: string; c?: string };
     }>;
@@ -271,7 +272,7 @@ export async function fetchCandles({
     const time = Number(raw.time) * 1000;
     if (![open, high, low, close, time].every(Number.isFinite)) continue;
 
-    candles.push({ time, open, high, low, close, volume: raw.volume ?? 0 });
+    candles.push({ time, open, high, low, close, volume: raw.volume ?? 0, complete: raw.complete === true });
   }
 
   if (candles.length === 0) {

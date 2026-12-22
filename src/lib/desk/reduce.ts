@@ -7,6 +7,7 @@ import type {
   RestrictionEvidence,
   Severity,
   SimulatedPosition,
+  Timeframe,
 } from "../types";
 import type { FeedStatus, QuoteFailureKind, QuoteSnapshot } from "../quotes/types";
 import {
@@ -30,6 +31,7 @@ import {
   accountLoops,
   freshLoop,
   haltLoop,
+  loopFor,
   loopRunning,
   rollupBotState,
   setAllLoops,
@@ -42,6 +44,16 @@ import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
 import { runEngine, type PriceMap, type SimEvent } from "../sim/engine";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
+import {
+  decisionDetails,
+  journalKey,
+  refusalText,
+  type EntryDecision,
+  type RecordedDecision,
+} from "../strategy/decision";
+import { candleKey, type CandleBook } from "../strategy/market-data";
+import { ACTIVE_PARAMETERS, type StrategyParameters } from "../strategy/parameters";
+import { permittedNow } from "../strategy/sessions";
 import { INITIAL_ENGINE_STATE, type ProposalOutcome, type ProposalRecord } from "../engine/types";
 import {
   DEGRADED_TEXT,
@@ -1205,6 +1217,97 @@ export function markFeedFailure(data: DeskData, kind: QuoteFailureKind, now: num
   };
 }
 
+/** What the entry rules need that the desk does not store. */
+export interface EntryInputs {
+  /** Candle history, loaded before the critical section. */
+  candles: CandleBook;
+  /** The approved thresholds, or null, which refuses every built-in entry. */
+  parameters: StrategyParameters | null;
+}
+
+/**
+ * The candle series this desk's next step could use.
+ *
+ * Read before the critical section to decide what to fetch, so it is a hint:
+ * the step resolves every route again from the state it holds, and a series
+ * that turns out to be missing refuses that entry.
+ */
+export function wantedSeries(
+  data: DeskData,
+  parameters: StrategyParameters | null,
+  now: number,
+): Array<{ symbol: string; timeframe: Timeframe }> {
+  if (!parameters || engineState(data).bound) return [];
+  const wanted = new Map<string, { symbol: string; timeframe: Timeframe }>();
+  for (const { account, loop } of accountLoops(data)) {
+    const route = loopRunning(loop) ? primaryRoute(data, account.id) : null;
+    if (!route) continue;
+    const strategy = effectiveStrategy(route);
+    if (permittedNow(strategy, now)) continue;
+    for (const symbol of strategy.symbols) {
+      wanted.set(candleKey(symbol, strategy.timeframe), { symbol, timeframe: strategy.timeframe });
+    }
+  }
+  return [...wanted.values()];
+}
+
+/**
+ * Keep an account's latest decisions, and journal the ones worth a line.
+ *
+ * Written only when something changed, so a quiet desk is not rewriting the
+ * same answer every tick.
+ */
+function recordDecisions(
+  data: DeskData,
+  account: BrokerAccount,
+  symbols: readonly string[],
+  decisions: readonly EntryDecision[],
+  now: number,
+): { data: DeskData; events: SimEvent[] } {
+  const before = loopFor(data, account.id)?.decisions ?? {};
+  const events: SimEvent[] = [];
+  const after: Record<string, RecordedDecision> = {};
+  for (const symbol of symbols) if (before[symbol]) after[symbol] = before[symbol];
+  let changed = false;
+
+  for (const d of decisions) {
+    const slot = d.symbol ?? "*";
+    const last = before[slot];
+    const key = journalKey(d, last?.journalled ?? null, now);
+    if (key !== null && d.reason !== null) {
+      events.push({
+        type: "signal.rejected",
+        severity: "info",
+        message:
+          `No simulated entry on ${account.label}${d.symbol ? ` for ${d.symbol}` : ""}: ` +
+          `${refusalText(d.reason)}.`,
+        details: { ...decisionDetails(d), simulated: true, realExecution: false },
+        accountId: account.id,
+        symbol: d.symbol,
+      });
+    }
+    const same =
+      last !== undefined &&
+      key === null &&
+      last.reason === d.reason &&
+      last.barClosedAt === d.barClosedAt &&
+      last.strategyId === d.strategyId &&
+      last.configFingerprint === d.configFingerprint &&
+      last.parameters === d.parameters;
+    after[slot] = same
+      ? last
+      : { ...d, at: now, journalled: key ? { key, at: now } : (last?.journalled ?? null) };
+    if (!same) changed = true;
+  }
+  // A symbol dropped from the configuration, or an account-level refusal
+  // that has cleared.
+  if (Object.keys(after).length !== Object.keys(before).length) changed = true;
+
+  return changed
+    ? { data: withLoop(data, account.id, { decisions: after }), events }
+    : { data, events };
+}
+
 /**
  * One step of the desk: prices, then the order lifecycle, then entries.
  *
@@ -1217,7 +1320,8 @@ export function markFeedFailure(data: DeskData, kind: QuoteFailureKind, now: num
  *               which is the only honest answer when the desk cannot see the
  *               market.
  *
- * `random` is injectable so a test can drive the simulated walk.
+ * `random` drives the simulated price walk and nothing else. No entry decision
+ * reads it.
  */
 export function advance(
   data: DeskData,
@@ -1237,6 +1341,7 @@ export function advance(
    * supplies it.
    */
   operatorId: string | null = null,
+  entry: EntryInputs = { candles: {}, parameters: ACTIVE_PARAMETERS },
 ): CommandResult {
   /* --- 1. prices ------------------------------------------------- */
   let simPrices = data.simPrices;
@@ -1289,7 +1394,7 @@ export function advance(
   // binding, and it has to be a branch rather than a filter: a bound desk that
   // called `generateSignals` and discarded the result would still consume its
   // cooldowns and frequency counters, so an engine proposal arriving a moment
-  // later would be refused by limits a coin flip had just spent.
+  // later would be refused by limits an unused signal had just spent.
   //
   // An unbound desk runs each *running* account's own loop, against that
   // account's own route and that route's own configuration. Three things
@@ -1366,13 +1471,14 @@ export function advance(
       try {
         const route = primaryRoute(next, account.id);
         if (!route) continue;
+        const strategy = effectiveStrategy(route);
 
         const signal = generateSignals({
           accounts: next.accounts,
           // This account's route only. `effectiveStrategy` narrows
           // `accountIds` to one entry, so the admission gate has no other
           // account it could possibly fall back to.
-          strategies: [effectiveStrategy(route)],
+          strategies: [strategy],
           positions,
           closedTrades: [...closed, ...next.closedTrades],
           defaults: next.defaults,
@@ -1384,10 +1490,16 @@ export function advance(
           now,
           providers: next.providers,
           operatorId,
-          // Threaded through rather than left to default, so a test can decide
-          // whether an entry appears and pin which gate refused it.
-          random,
+          feed: next.feed.status,
+          quotes: next.feed.quotes,
+          candles: entry.candles,
+          parameters: entry.parameters,
+          assignment: route.assignment,
         });
+
+        const recorded = recordDecisions(next, account, strategy.symbols, signal.decisions, now);
+        next = recorded.data;
+        simEvents.push(...recorded.events);
 
         if (signal.halt) {
           /**

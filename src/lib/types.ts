@@ -454,7 +454,10 @@ export type ProfilePreset = "Conservative" | "Balanced" | "Custom";
 
 export interface TimeWindow {
   enabled: boolean;
-  /** HH:mm, desk-local display time. */
+  /**
+   * HH:mm, read as UTC. The configuration carries no time zone and the server
+   * has no display to take one from; see `src/lib/strategy/sessions.ts`.
+   */
   start: string;
   end: string;
 }
@@ -837,6 +840,11 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  /**
+   * Whether the venue says this bar has finished. Absent on simulated bars and
+   * on anything that did not say, and read as "not finished" by the strategies.
+   */
+  complete?: boolean;
 }
 
 export interface ChartMarker {
