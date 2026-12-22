@@ -2,14 +2,14 @@ import { symbolMeta } from "../mock/symbols";
 import type { SessionName, StrategyProfile } from "../types";
 
 /**
- * The session a new profile looks for entries in: the whole Tokyo day, 09:00
- * to 18:00 in `Asia/Tokyo`. (Master 04G.2.)
+ * The sessions a new profile looks for entries in: Tokyo, London and New York.
+ * Any one of them being open is enough. (Master 04G.3.)
  *
  * Used when a profile is created and nowhere else. A stored profile or
  * assignment always carries its own sessions, and an empty list there is the
  * operator's choice, not a gap to fill.
  */
-export const DEFAULT_SESSIONS: readonly SessionName[] = ["Tokyo"];
+export const DEFAULT_SESSIONS: readonly SessionName[] = ["Tokyo", "London", "New York"];
 
 /**
  * The narrowest spread limit that still lets these symbols trade.

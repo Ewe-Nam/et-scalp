@@ -32,7 +32,7 @@ import type {
 } from "@/lib/strategy/assignment";
 import { duplicateFingerprints } from "@/lib/strategy/assignments-view";
 import { blankProfile, spreadFloorFor } from "@/lib/strategy/defaults";
-import { SESSION_HOURS } from "@/lib/strategy/sessions";
+import { SESSION_HOURS, toggleSession } from "@/lib/strategy/sessions";
 import { NewsPolicyCard } from "@/components/workspace/NewsPolicyCard";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "@/components/shell/Icons";
@@ -542,13 +542,7 @@ export function StrategyWorkspace() {
                 key={s}
                 label={`${s} ${SESSION_HOURS[s].open}–${SESSION_HOURS[s].close}`}
                 checked={strategy.sessions.includes(s)}
-                onCheckedChange={(on) =>
-                  patch({
-                    sessions: on
-                      ? [...new Set([...strategy.sessions, s])]
-                      : strategy.sessions.filter((x) => x !== s),
-                  })
-                }
+                onCheckedChange={(on) => patch({ sessions: toggleSession(strategy.sessions, s, on) })}
               />
             ))}
           </div>

@@ -34,8 +34,9 @@ const PERIODS = chronological([
 
 /**
  * What the strategy editor gave a new gold strategy at 04G.1, with news
- * blackout off because there is no historical calendar to replay. Since
- * 04G.2 the default session is Tokyo; the `tokyo` variants run that.
+ * blackout off because there is no historical calendar to replay. The `tokyo`
+ * variants run Tokyo alone. The default since 04G.3 is all three sessions,
+ * which no variant runs.
  */
 const CONFIG: StrategyAssignmentConfig = {
   kind: "momentum-pullback",

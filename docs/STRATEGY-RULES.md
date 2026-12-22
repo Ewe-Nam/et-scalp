@@ -72,8 +72,10 @@ Friday, local date.
 | London | 08:00–17:00 | Europe/London |
 | New York | 08:00–17:00 | America/New_York |
 
-A new strategy profile starts with **Tokyo**. That is 00:00–09:00 UTC all year,
-because Japan has no daylight saving. The default applies when a profile is
+A new strategy profile starts with **Tokyo, London and New York**. An entry may
+be considered while any selected session is open, so by default that is 00:00 to
+22:00 UTC in winter and 00:00 to 21:00 in summer, Monday to Friday. Each session
+can be added or removed on its own. The default applies when a profile is
 created; stored profiles and assignments keep the sessions they have.
 
 Sessions control new entries only. A position already open is managed, and

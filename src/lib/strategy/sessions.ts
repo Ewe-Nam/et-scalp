@@ -84,6 +84,15 @@ export function windowOpen(window: TimeWindow, now: number): boolean {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
+/** Select or clear one session, leaving the others as they are. */
+export function toggleSession(
+  sessions: readonly SessionName[],
+  session: SessionName,
+  on: boolean,
+): SessionName[] {
+  return on ? [...new Set([...sessions, session])] : sessions.filter((s) => s !== session);
+}
+
 export type PermissionConfig = Pick<
   StrategyProfile,
   "direction" | "sessions" | "customWindow" | "newsBlackout"
