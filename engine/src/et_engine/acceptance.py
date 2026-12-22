@@ -50,6 +50,9 @@ UNRELATED_REJECTIONS = frozenset(
         "expired",
         "bot-not-running",
         "no-strategy",
+        # Master 05.1. The account's strategy type may not open positions.
+        "strategy-retired",
+        "strategy-not-approved",
         "symbol-not-in-strategy",
         "no-eligible-account",
         "account-not-connected",

@@ -713,6 +713,8 @@ export interface SimulatedPosition {
   priceBasis?: "quote" | "modelled";
   /** The entry's price, and everything it was worked out from. */
   entryFill?: Fill;
+  /** Why this resting order may not fill, set by the desk. It is kept, not executed. */
+  entryBlocked?: { reason: "strategy-retired" | "strategy-not-approved"; since: number };
   /** Which built-in rules opened it. Absent before Master 05 and on engine proposals. */
   rules?: RulesUsed;
   /** The stop it opened with, which is what its result is measured against. Absent before Master 05. */

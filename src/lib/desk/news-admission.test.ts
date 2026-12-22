@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { PROPOSED_NEWS_POLICY, type CalendarFailure, type CalendarResult, type NewsPolicy } from "../news/calendar";
 import { calendarAt, eventAt, fmpRow, fmpWeek, MINUTE } from "../news/fixtures";

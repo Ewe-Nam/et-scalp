@@ -165,6 +165,10 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
     "This proposal id was already used for a different proposal. Nothing was opened.",
   expired: "The proposal had expired before the desk could act on it.",
   "no-strategy": "No strategy is active, so there is nothing to trade the proposal with.",
+  "strategy-retired":
+    "The account's strategy type is retired, so it may not open new positions, whoever proposes them.",
+  "strategy-not-approved":
+    "The account's strategy type has not been approved on the server, so it may not open positions.",
   "symbol-not-in-strategy": "The active strategy does not trade that symbol.",
   "no-eligible-account":
     "The desk's selected account is not eligible for automation, so the proposal has nowhere to go.",
@@ -525,6 +529,9 @@ function admitOnRoute(
   if (gate.kind === "halt") return refuse("limit-halt");
   if (gate.kind === "blocked") {
     if (gate.reason === "no-strategy") return refuse("no-strategy");
+    if (gate.reason === "strategy-retired" || gate.reason === "strategy-not-approved") {
+      return refuse(gate.reason);
+    }
     if (gate.reason === "no-eligible-account") return refuse("no-eligible-account");
     if (gate.reason === "account-not-connected") return refuse("account-not-connected");
     // Named rather than folded into `risk-blocked`: these are not limits an

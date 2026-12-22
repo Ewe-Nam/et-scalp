@@ -36,6 +36,7 @@ import {
 import { generateSignals } from "../sim/signals";
 import type { EntryDecision, EntryRefusal } from "../strategy/decision";
 import { candleKey, TIMEFRAME_MS } from "../strategy/market-data";
+import type { StrategyApprovals } from "../strategy/approvals";
 import type { StrategyParameters } from "../strategy/parameters";
 import { resolveRules } from "../risk/resolve";
 import type {
@@ -49,6 +50,12 @@ import type {
   StrategyProfile,
 } from "../types";
 import { candles, DatasetError, indexAt, type Dataset, type Period } from "./dataset";
+
+/** Lets the replay run the retired rules, so past results stay reproducible. It opens nothing on a desk. */
+const RESEARCH: StrategyApprovals = {
+  approved: ["momentum-pullback", "mean-reversion", "breakout"],
+  retired: [],
+};
 
 /** Completed bars the live loader hands a tick: 400 fetched, one forming. */
 export const HISTORY_BARS = 399;
@@ -223,6 +230,8 @@ export function replay(input: ReplayInput): ReplayResult {
         positions: mine,
         book: { [symbol]: quoteAt(j, mirrored && !long ? 3 - k : k, now) },
         rulesFor,
+        // The replay holds no resting orders.
+        mayFill: () => null,
         now,
         assume,
         // Between bars the price can jump past a stop. Within one it is walked,
@@ -343,6 +352,7 @@ export function replay(input: ReplayInput): ReplayResult {
         now: t,
         providers: input.providers,
         operatorId: input.operatorId,
+        approvals: RESEARCH,
         feed: "live",
         quotes: { [symbol]: { bid: quote.bid, ask: quote.ask, quotedAt: t, tradeable: true } },
         assume,

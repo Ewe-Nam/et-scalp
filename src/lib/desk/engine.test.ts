@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+
 import { setAllLoops, syncLoops } from "./loops";
 import {
   advance as advanceWith,

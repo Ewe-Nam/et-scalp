@@ -10,6 +10,12 @@ Code: `src/lib/strategy/` (`rules.ts`, `parameters.ts`, `sessions.ts`,
 `market-data.ts`, `decision.ts`, `defaults.ts`), called from
 `src/lib/sim/signals.ts`. The economic calendar is in `src/lib/news/`.
 
+> **Retired (Master 05.1).** Momentum pullback, mean reversion and breakout may
+> not open positions on the desk. The rules below are kept for research and the
+> replay. Approval lives only in `src/lib/strategy/approvals.ts`, which approves
+> nothing. See the
+> [05.1 report](MASTER-05.1-STRATEGY-RETIREMENT-ENFORCEMENT-REPORT.md).
+
 ## Status of the thresholds
 
 The operator approved the numbers below on 2026-12-22, **for paper-trading

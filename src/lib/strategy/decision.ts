@@ -66,6 +66,8 @@ export interface RecordedDecision extends EntryDecision {
 
 const TEXT: Record<EntryRefusal, string> = {
   "no-strategy": "no strategy is assigned",
+  "strategy-retired": "its strategy type is retired and may not open new positions",
+  "strategy-not-approved": "no approved strategy type can be tied to it",
   "no-eligible-account": "the account is not enabled for the simulated bot",
   "account-not-connected": "the account is not connected",
   "max-open-positions": "the open-position limit is reached",

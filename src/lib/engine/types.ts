@@ -397,6 +397,12 @@ export type DeskRejection =
   | "idempotency-conflict"
   | "expired"
   | "no-strategy"
+  /**
+   * The account's strategy type may not open positions: retired, or never
+   * approved in the desk's own policy. Added by Master 05.1.
+   */
+  | "strategy-retired"
+  | "strategy-not-approved"
   | "symbol-not-in-strategy"
   | "no-eligible-account"
   | "account-not-connected"

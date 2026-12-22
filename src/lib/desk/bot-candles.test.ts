@@ -9,6 +9,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+const policy = vi.hoisted(() => ({ real: false }));
+vi.mock("../strategy/approvals", async (original) => {
+  const real = await original<typeof import("../strategy/approvals")>();
+  const open = await import("../strategy/approvals-fixture");
+  return { get STRATEGY_APPROVALS() { return (policy.real ? real : open).STRATEGY_APPROVALS; } };
+});
+
 vi.mock("cloudflare:workers", () => ({
   env: {},
   DurableObject: class {
@@ -109,6 +118,21 @@ it("loads the candles its accounts need outside the gate, and trades on them", a
   const after = (await store.get<DeskData>(STATE_KEY))!;
   expect(after.positions.length).toBeGreaterThan(0);
   expect(after.positions.every((p) => p.accountId === "acc-1" && p.direction === "long")).toBe(true);
+});
+
+it("opens nothing on the real policy, and stores why", async () => {
+  policy.real = true;
+  try {
+    const { bot, store } = boot();
+    io.quotes.mockResolvedValue(quotes);
+    io.candles.mockResolvedValue(book(series("pullback", { now: NOW, mode: "live" })));
+    await bot.alarm();
+    const after = (await store.get<DeskData>(STATE_KEY))!;
+    expect(after.positions).toHaveLength(0);
+    expect(after.accountLoops?.["acc-1"]?.decisions?.["*"]?.reason).toBe("strategy-retired");
+  } finally {
+    policy.real = false;
+  }
 });
 
 it("asks for no candles when the feed is not live", async () => {

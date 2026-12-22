@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { QUOTE_STALE_MS, type Quote } from "../quotes/types";
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
@@ -162,7 +167,8 @@ describe("an engine proposal", () => {
 
 describe("other ways in", () => {
   const pending = (accountId: string) =>
-    goldPosition({ id: `p-${accountId}`, accountId, status: "Pending", orderType: "Buy Limit", entryPrice: 3760, takeProfits: [], stopLoss: 3700 });
+    goldPosition({ id: `p-${accountId}`, accountId, status: "Pending", orderType: "Buy Limit", entryPrice: 3760, takeProfits: [], stopLoss: 3700,
+      rules: { kind: "breakout", parameters: "approved-paper-1", configFingerprint: null } });
 
   it("a resting order waits on that account, uncancelled, and fills on the other", () => {
     const d = { ...desk([euroPosition(), pending("acc-1"), pending("acc-2")]), strategies: [] };

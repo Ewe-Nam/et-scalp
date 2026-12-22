@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
 import { fingerprintConfig, type StrategyAssignmentConfig } from "../strategy/assignment";

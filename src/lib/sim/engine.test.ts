@@ -82,6 +82,7 @@ const run = (positions: SimulatedPosition[], prices: Record<string, number>, rul
       ]),
     ),
     rulesFor: () => rules,
+    mayFill: () => null,
     now: NOW,
     assume: { version: "test", slippagePoints: 0 },
   });

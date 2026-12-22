@@ -1,5 +1,7 @@
 import { unrealizedPnl } from "../metrics";
 import type { QuoteProblem } from "../quotes/types";
+import { refusalText } from "../strategy/decision";
+import type { StrategyRefusal } from "../strategy/entry-policy";
 import type {
   ClosedTrade,
   JournalEventType,
@@ -85,6 +87,8 @@ export interface SimInput {
   walked?: boolean;
   /** Effective rules for one position, already resolved through the scope chain. */
   rulesFor: (p: SimulatedPosition) => RiskRuleSet;
+  /** Why a resting order may not fill, or null. Required, so no caller can forget it. */
+  mayFill: (p: SimulatedPosition) => StrategyRefusal | null;
   now: number;
 }
 
@@ -229,6 +233,7 @@ export function runEngine({
   positions,
   book,
   rulesFor,
+  mayFill,
   now,
   assume = PAPER_EXECUTION,
   walked = false,
@@ -247,7 +252,35 @@ export function runEngine({
       .map((p) => p.accountId),
   );
 
-  for (const original of positions) {
+  for (const stored of positions) {
+    // A resting order whose strategy may not enter stays on the book, marked
+    // and journalled once, and cannot fill. Open positions are never asked.
+    const refusal = stored.status === "Pending" ? mayFill(stored) : null;
+    let original = stored;
+    if (stored.status === "Pending" && (stored.entryBlocked?.reason ?? null) !== refusal) {
+      const { entryBlocked: _cleared, ...rest } = stored;
+      original = refusal ? { ...rest, entryBlocked: { reason: refusal, since: now } } : rest;
+      changed = true;
+      if (refusal) {
+        events.push({
+          type: "signal.rejected",
+          severity: "warning",
+          message:
+            `Simulated ${stored.orderType} ${stored.ticket} on ${stored.symbol} will not fill: ` +
+            `${refusalText(refusal)}. It stays on the book until it is cancelled.`,
+          details: {
+            ticket: stored.ticket,
+            decision: refusal,
+            strategyId: stored.strategyId,
+            strategyKind: stored.rules?.kind ?? null,
+            simulated: true,
+            realExecution: false,
+          },
+          accountId: stored.accountId,
+          symbol: stored.symbol,
+        });
+      }
+    }
     const quote = book[original.symbol];
 
     // No quote it could trade on: left exactly as it is, and named. A stop is
@@ -285,7 +318,7 @@ export function runEngine({
             ? reached(opens, level, true)
             : true;
       // A resting order filling is an entry too. It keeps waiting, uncancelled.
-      if (!fills || frozen.has(p.accountId)) {
+      if (!fills || refusal || frozen.has(p.accountId)) {
         next.push(p);
         continue;
       }

@@ -63,6 +63,7 @@ import {
   type RecordedDecision,
 } from "../strategy/decision";
 import { candleKey, type CandleBook } from "../strategy/market-data";
+import { pendingRefusal } from "../strategy/entry-policy";
 import { ACTIVE_PARAMETERS, type StrategyParameters } from "../strategy/parameters";
 import {
   newsGuard,
@@ -1710,7 +1711,8 @@ export function advance(
       strategies: data.strategies,
     }).rules;
 
-  const result = runEngine({ positions: data.positions, book, rulesFor, now });
+  const mayFill = (p: SimulatedPosition) => pendingRefusal(p, data.strategies);
+  const result = runEngine({ positions: data.positions, book, rulesFor, mayFill, now });
   const watched = watchUnmanaged(result.positions, result.held, data.feed, now);
   let positions = watched.positions;
   const closed = result.closed;

@@ -44,7 +44,7 @@ function opened(long: boolean, quote: ExecutableQuote, assume = NONE, over: Part
   } satisfies SimulatedPosition as SimulatedPosition;
 }
 const step = (p: SimulatedPosition, quote: ExecutableQuote | undefined, assume = NONE, rules = RULES, walked = false) =>
-  runEngine({ positions: [p], book: quote ? { XAUUSD: quote } : {}, rulesFor: () => rules, now: NOW, assume, walked });
+  runEngine({ positions: [p], book: quote ? { XAUUSD: quote } : {}, rulesFor: () => rules, mayFill: () => null, now: NOW, assume, walked });
 
 describe("which side an order trades on", () => {
   it.each([

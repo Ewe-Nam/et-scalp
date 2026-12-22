@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
+// About other controls, so entries are let through to reach them. The real
+// policy is tested in `strategy/retirement.test.ts`.
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+
 vi.mock("cloudflare:workers", () => ({ env: {} }));
 
 import { accountFixture, PROVIDER, strategyFixture } from "../desk/a4-fixtures";

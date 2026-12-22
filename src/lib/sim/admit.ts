@@ -16,6 +16,8 @@ import type {
   TakeProfitTarget,
 } from "../types";
 import type { PriceMap } from "./engine";
+import type { StrategyApprovals } from "../strategy/approvals";
+import { strategyRefusal, type StrategyRefusal } from "../strategy/entry-policy";
 import { sideOf, type ExecutableQuote, type Fill } from "./execution";
 
 /**
@@ -143,6 +145,8 @@ export interface AdmissionContext {
    * operator reading it is not evidence.
    */
   operatorId: string | null;
+  /** The offline replay only. Absent, the desk's own approvals decide. */
+  approvals?: StrategyApprovals;
 }
 
 /** Why the day stopped, rather than this step. */
@@ -157,6 +161,8 @@ export type HaltReason = "daily-loss" | "max-drawdown" | "consecutive-losses" | 
  * refused.
  */
 export type AdmissionBlock =
+  /** The strategy type is retired, or was never approved. (Master 05.1.) */
+  | StrategyRefusal
   | "no-strategy"
   | "no-eligible-account"
   | "account-not-connected"
@@ -351,6 +357,15 @@ export function accountGate(
       message: `${metrics.consecutiveLosses} simulated losses in a row on ${account.label}, at the ${rules.maxConsecutiveLosses} limit. New entries are halted.`,
     };
   }
+
+  /**
+   * May this strategy type open anything? (Master 05.1.)
+   *
+   * Every new position passes here, whoever proposed it. After the halts, so
+   * retiring a strategy does not stop a loss limit from being noticed.
+   */
+  const refusal = strategyRefusal(strategy.kind, ctx.approvals);
+  if (refusal) return { kind: "blocked", reason: refusal };
 
   /**
    * Every limit below, and the sizing after it, would be worked out from a
