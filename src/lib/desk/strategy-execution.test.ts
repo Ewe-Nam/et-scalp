@@ -187,6 +187,22 @@ describe("each account trades its own configuration", () => {
     }
   });
 
+  it("stamps the rules, the parameter version and the opening stop on each position", async () => {
+    const data = await desk([{ kind: "breakout" }, { kind: "mean-reversion" }]);
+    const opened = step(data, inputs(live("spike"))).data.positions;
+    expect(opened).toHaveLength(2);
+    for (const p of opened) {
+      const a = data.assignments!.find((x) => x.accountId === p.accountId)!;
+      expect(p.rules).toEqual({
+        kind: a.config.kind,
+        parameters: ACTIVE_PARAMETERS!.version,
+        configFingerprint: a.configFingerprint,
+      });
+      expect(p.initialStop).toBe(p.stopLoss);
+      expect(p.initialStop).not.toBeNull();
+    }
+  });
+
   it("the timeframe picks the candles", async () => {
     const market = inputs(live("flat", { timeframe: "1m" }), live("pullback", { timeframe: "15m" }));
     const r = step(await desk([{ timeframe: "1m" }, { timeframe: "15m" }]), market);

@@ -7,6 +7,7 @@ import type {
   BrokerAccount,
   ClosedTrade,
   PositionOrigin,
+  RulesUsed,
   RiskOverrideMap,
   RiskRuleSet,
   SimulatedPosition,
@@ -492,6 +493,8 @@ export interface BuildInput {
   now: number;
   /** Present only when an engine proposed this entry. */
   origin?: PositionOrigin;
+  /** Present only when a built-in strategy decided this entry. */
+  rulesUsed?: RulesUsed;
   /** Distinguishes one setup's orders from another's at the same instant. */
   idSuffix?: string;
 }
@@ -523,6 +526,7 @@ export function buildPositions(input: BuildInput): SimulatedPosition[] {
         ? { markedAt: input.quote.quotedAt }
         : {}),
       stopLoss: input.stop,
+      initialStop: input.stop,
       stopSource: "initial",
       takeProfits: input.takeProfits,
       openedAt: new Date(input.now).toISOString(),
@@ -538,6 +542,7 @@ export function buildPositions(input: BuildInput): SimulatedPosition[] {
       // Opened at a current price, so there is nothing to re-anchor.
       markedToMarket: true,
       ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.rulesUsed ? { rules: input.rulesUsed } : {}),
     });
   }
 

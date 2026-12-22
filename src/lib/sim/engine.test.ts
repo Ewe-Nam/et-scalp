@@ -122,6 +122,23 @@ describe("stop loss", () => {
     expect(result.closed[0].rMultiple).toBe(-1);
   });
 
+  it("keeps reporting R against the opening stop once the stop has moved", () => {
+    // Risked 35 pips, trailed to +20, closed there: 20 / 35, not 20 / 20.
+    const trailed = position({ initialStop: 1.0965, stopLoss: 1.102, stopSource: "trailing" });
+    expect(run([trailed], { EURUSD: 1.102 }).closed[0].rMultiple).toBe(0.57);
+  });
+
+  it("reports no R for a position that opened without a stop and was given one", () => {
+    const given = position({ initialStop: null, stopLoss: 1.0965 });
+    expect(run([given], { EURUSD: 1.0965 }).closed[0].rMultiple).toBe(0);
+  });
+
+  it("carries the rules that opened a position onto its closed trade", () => {
+    const rules = { kind: "breakout" as const, parameters: "test-1", configFingerprint: "abc" };
+    expect(run([position({ rules, stopLoss: 1.0965 })], { EURUSD: 1.0965 }).closed[0].rules).toEqual(rules);
+    expect(run([position({ stopLoss: 1.0965 })], { EURUSD: 1.0965 }).closed[0]).not.toHaveProperty("rules");
+  });
+
   it("reports R as 0 rather than inventing a denominator with no stop", () => {
     const held = position({
       stopLoss: null,

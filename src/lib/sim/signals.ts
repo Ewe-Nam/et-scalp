@@ -406,6 +406,11 @@ function open(
     spread: sym.spread,
     pipSize: meta.pipSize,
     now,
+    rulesUsed: {
+      kind: decision.kind,
+      parameters: decision.parameters,
+      configFingerprint: decision.configFingerprint,
+    },
   });
 
   return {

@@ -713,6 +713,10 @@ export interface SimulatedPosition {
   priceBasis?: "quote" | "modelled";
   /** The entry's price, and everything it was worked out from. */
   entryFill?: Fill;
+  /** Which built-in rules opened it. Absent before Master 05 and on engine proposals. */
+  rules?: RulesUsed;
+  /** The stop it opened with, which is what its result is measured against. Absent before Master 05. */
+  initialStop?: number | null;
   /**
    * When the venue made the price behind `currentPrice`, epoch ms. Absent for a
    * modelled price, and on positions not marked since Master 04H.1.
@@ -753,6 +757,17 @@ export interface ClosedTrade {
    * where the entry predates Master 04H and its quote was not kept.
    */
   costs?: { spread: number; slippage: number };
+  /** Carried over from the position. */
+  rules?: RulesUsed;
+}
+
+/** The exact rules behind a trade, so results of different versions are never pooled by mistake. */
+export interface RulesUsed {
+  kind: StrategyKind;
+  /** The approved parameter set, by version. */
+  parameters: string | null;
+  /** The assignment's configuration, by fingerprint. Null on a legacy route. */
+  configFingerprint: string | null;
 }
 
 /* ------------------------------------------------------------------- journal */

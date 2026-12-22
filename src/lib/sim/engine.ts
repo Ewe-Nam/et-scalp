@@ -132,8 +132,10 @@ function closedTrade(
   now: number,
   id: string,
 ): ClosedTrade {
-  const stopDistance =
-    p.stopLoss === null ? 0 : Math.abs(p.entryPrice - p.stopLoss) / p.pipSize;
+  // The stop it opened with. Break-even and trailing move `stopLoss`, and a
+  // result over the moved stop's distance is not a multiple of what was risked.
+  const risked = p.initialStop === undefined ? p.stopLoss : p.initialStop;
+  const stopDistance = risked === null ? 0 : Math.abs(p.entryPrice - risked) / p.pipSize;
   const { price } = fill;
   const pips = pipsMoved(p, price);
   return {
@@ -148,13 +150,13 @@ function closedTrade(
     openedAt: p.openedAt,
     closedAt: new Date(now).toISOString(),
     pnl: pnlFor(p, price, lots),
-    // R is measured against the stop the position actually carried. With no
-    // stop there is no R to speak of, and reporting one would invent a
-    // denominator.
+    // With no stop there is no R to speak of, and reporting one would invent
+    // a denominator.
     rMultiple: stopDistance > 0 ? Number((pips / stopDistance).toFixed(2)) : 0,
     strategyId: p.strategyId,
     exitReason: reason,
     ...(p.entryFill ? { costs: fillCosts(p, p.entryFill, fill, lots) } : {}),
+    ...(p.rules ? { rules: p.rules } : {}),
   };
 }
 
