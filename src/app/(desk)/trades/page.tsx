@@ -13,9 +13,10 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { EmptyState, InlineNote } from "@/components/ui/Misc";
-import { ConfirmDialog, Modal } from "@/components/ui/Modal";
-import { NumberField, SegmentedControl, SelectField } from "@/components/ui/Field";
+import { EmptyState } from "@/components/ui/Misc";
+import { ConfirmDialog } from "@/components/ui/Modal";
+import { SegmentedControl, SelectField } from "@/components/ui/Field";
+import { ModifyDialog } from "@/components/trades/ModifyDialog";
 
 /**
  * How this one position's price is being produced, right now.
@@ -518,106 +519,5 @@ function Cell({
         {value}
       </p>
     </div>
-  );
-}
-
-function ModifyDialog({
-  position,
-  onClose,
-  onSave,
-}: {
-  position: SimulatedPosition | null;
-  onClose: () => void;
-  onSave: (patch: { stopLoss?: number; lots?: number }) => void;
-}) {
-  const [stopLoss, setStopLoss] = useState(0);
-  const [lots, setLots] = useState(0);
-  const [confirming, setConfirming] = useState(false);
-
-  const open = !!position;
-  const digits = position ? (symbolMeta(position.symbol).digits > 3 ? 4 : 2) : 2;
-
-  useEffect(() => {
-    if (!position) return;
-    setStopLoss(position.stopLoss ?? position.entryPrice);
-    setLots(position.lots);
-    setConfirming(false);
-  }, [position]);
-
-  const invalidStop =
-    !!position &&
-    ((position.direction === "long" && stopLoss >= position.currentPrice) ||
-      (position.direction === "short" && stopLoss <= position.currentPrice));
-
-  const reset = () => {
-    setStopLoss(0);
-    setLots(0);
-    setConfirming(false);
-    onClose();
-  };
-
-  return (
-    <>
-      <Modal
-        open={open && !confirming}
-        onClose={reset}
-        width="sm"
-        title="Modify simulated position"
-        description={
-          position
-            ? `Ticket ${position.ticket} — ${position.symbol}, ${position.unmanaged ? "last valid price" : "currently"} ${price(position.currentPrice, digits)}.`
-            : ""
-        }
-        footer={
-          <>
-            <Button onClick={reset}>Cancel</Button>
-            <Button variant="primary" disabled={invalidStop} onClick={() => setConfirming(true)}>
-              Review change
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <NumberField
-            label="Stop loss"
-            value={stopLoss}
-            onValueChange={setStopLoss}
-            step={Math.pow(10, -digits)}
-            error={invalidStop ? "The stop must sit on the losing side of the current price." : undefined}
-          />
-          <NumberField
-            label="Size"
-            value={lots}
-            onValueChange={setLots}
-            min={0.01}
-            max={position?.lots}
-            step={0.01}
-            suffix="lots"
-            hint="Reducing size simulates a partial close."
-          />
-          <InlineNote tone="paper">
-            Modifying a position here only changes local simulated state.
-          </InlineNote>
-        </div>
-      </Modal>
-
-      <ConfirmDialog
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        onConfirm={() => {
-          onSave({ stopLoss, lots });
-          reset();
-        }}
-        title="Apply this modification?"
-        description={
-          position
-            ? `Stop loss ${price(position.stopLoss ?? 0, digits)} → ${price(stopLoss, digits)}, size ${position.lots.toFixed(2)} → ${lots.toFixed(2)} lots.`
-            : ""
-        }
-        confirmLabel="Apply change"
-        tone="warn"
-        details="Recorded in the journal as an operator modification. Simulated only."
-      />
-    </>
   );
 }

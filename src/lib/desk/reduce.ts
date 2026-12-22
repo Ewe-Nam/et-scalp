@@ -39,6 +39,7 @@ import {
   syncLoops,
   withLoop,
 } from "./loops";
+import { MIN_POSITION_LOTS, positionSizeProblem } from "./position-size";
 import { SCHEMA_VERSION } from "./migrate";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
@@ -296,6 +297,36 @@ function closeOut(data: DeskData, p: SimulatedPosition, now: number) {
     return { reason: unpricedReason(data.feed, p.symbol, problem) };
   }
   return closeAtMarket(p, quote, "Manual close", now, newId("ct"));
+}
+
+/** Refuses anything that is not a position size, frozen or not, or null. */
+function refuseInvalidSize(
+  data: DeskData,
+  p: SimulatedPosition,
+  lots: unknown,
+): CommandResult | null {
+  const problem = positionSizeProblem(lots);
+  if (!problem) return null;
+  return {
+    data,
+    events: [
+      makeEvent(
+        "position.size-rejected",
+        "warning",
+        `The size of simulated ticket ${p.ticket} on ${p.symbol} was not changed. A size must be a number of at least ${MIN_POSITION_LOTS} lots.`,
+        // The problem and not the value: what was sent can be anything at all.
+        {
+          ticket: p.ticket,
+          reason: "position-size-invalid",
+          "condition.problem": problem,
+          "condition.minimumLots": MIN_POSITION_LOTS,
+          simulated: true,
+        },
+        p.accountId,
+        p.symbol,
+      ),
+    ],
+  };
 }
 
 /**
@@ -1083,13 +1114,16 @@ export function applyCommand(
       // The patch is whatever the client sent. Only these two are the
       // operator's to change; the rest, `unmanaged` included, is the desk's.
       const { stopLoss, lots } = command.patch;
-      const refused = lots === undefined ? null : refuseIncrease(data, p, lots, Date.now());
-      // The dialog always sends both, so a stop moved from a size that has since
-      // been part-closed arrives as an increase. Only the size is refused.
+      // Naming the size is asking for one, whatever it was named as.
+      const resize = Object.hasOwn(command.patch, "lots");
+      const refused = resize
+        ? (refuseInvalidSize(data, p, lots) ?? refuseIncrease(data, p, lots, Date.now()))
+        : null;
+      // A stop sent with a size that is refused is still the operator's stop.
       if (refused && (stopLoss === undefined || stopLoss === p.stopLoss)) return refused;
       const patch = {
         ...(stopLoss !== undefined ? { stopLoss } : {}),
-        ...(lots !== undefined && !refused ? { lots } : {}),
+        ...(resize && !refused ? { lots } : {}),
       };
       return {
         data: {

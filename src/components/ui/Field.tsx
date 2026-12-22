@@ -63,6 +63,17 @@ export interface NumberFieldProps
   max?: number;
   step?: number;
   className?: string;
+  /**
+   * Keeps what was typed and reports NaN unless all of it is a number. Without
+   * it the odd character is dropped, which turns a typed "0,5" into 5.
+   */
+  strict?: boolean;
+}
+
+/** The number `text` spells in plain digits, or NaN. Nothing is dropped. */
+export function strictNumber(text: string): number {
+  const t = text.trim();
+  return /^-?(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : NaN;
 }
 
 /**
@@ -133,6 +144,7 @@ export function NumberField({
   max,
   step = 1,
   className,
+  strict,
   ...rest
 }: NumberFieldProps) {
   const id = useId();
@@ -168,6 +180,11 @@ export function NumberField({
           value={text}
           aria-invalid={invalid || undefined}
           onChange={(e) => {
+            if (strict) {
+              setText(e.target.value);
+              onValueChange(strictNumber(e.target.value));
+              return;
+            }
             // Digits, one leading minus and one decimal point. Anything else
             // is not part of a number, so it is dropped rather than parsed.
             const cleaned = e.target.value
@@ -179,7 +196,8 @@ export function NumberField({
           }}
           onBlur={(e) => {
             // Settles what is left over: "1." becomes "1", "" stays empty.
-            setText(asText(value));
+            // A strict field leaves what it could not read for the operator to fix.
+            if (!strict || Number.isFinite(value)) setText(asText(value));
             rest.onBlur?.(e);
           }}
           className={cn(

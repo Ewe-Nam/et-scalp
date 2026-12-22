@@ -773,6 +773,8 @@ export type JournalEventType =
   | "order.closed"
   | "order.partial-tp"
   | "stop.moved"
+  /** The operator asked for a position size that is not a valid one. */
+  | "position.size-rejected"
   | "stop.loss-hit"
   | "risk.circuit-breaker"
   | "connection.error"
