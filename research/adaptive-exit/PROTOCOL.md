@@ -3,6 +3,8 @@
 Written 23 December 2026, before any trade was simulated. Committed first so that git shows the order.
 Rules are for a buy. Sells are the exact mirror. Paper research only.
 
+**Amended before any result:** the stop was first measured from the fill. With a wide spread it could then sit above the bid and be hit at once, so it is now measured from the bid.
+
 ## Data
 
 | Set | Use | Status |
@@ -25,7 +27,7 @@ Bars are built from midpoints. A decision at time T uses only bars that closed a
 4. **Resumption:** the last bar closed up, and above the high of the bar before it.
 5. **Tick confirmation:** within 30 seconds, the midpoint trades above the last bar's high.
 6. **Fill:** the ask in force 1 second after confirmation, plus $0.05 assumed slippage. No trade if that quote is over 3 seconds old.
-7. **Stop:** the lower of the pullback low and 1 ATR below the fill. No trade if it is over 4 ATR away. This distance is 1 R.
+7. **Stop:** the lower of the pullback low and 1 ATR below the **bid** at the fill. No trade if it is over 4 ATR below that bid. The distance from the fill to the stop is 1 R.
 
 On OANDA, step 5 uses five-second bars and the fill is the close of the confirming bar.
 
