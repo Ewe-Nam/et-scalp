@@ -123,7 +123,7 @@ describe("determinism", () => {
   it("has no source of randomness in the decision path", () => {
     for (const file of [
       "../sim/signals.ts", "../sim/admit.ts", "../strategy/rules.ts",
-      "../news/calendar.ts", "../strategy/sessions.ts", "../strategy/market-data.ts", "../strategy/parameters.ts",
+      "../strategy/sessions.ts", "../strategy/market-data.ts", "../strategy/parameters.ts",
     ]) {
       const code = readFileSync(new URL(file, import.meta.url), "utf8")
         .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -168,7 +168,6 @@ describe("each account trades its own configuration", () => {
       [{ direction: "short" }, "XAUUSD", "direction-not-allowed"],
       [{ sessions: ["Tokyo"] }, "*", "outside-session"],
       [{ customWindow: { enabled: true, start: "13:00", end: "14:00" } }, "*", "outside-custom-window"],
-      [{ newsBlackout: true }, "*", "news-feed-unavailable"],
       [{ spreadLimitPoints: 19 }, "XAUUSD", "spread-too-wide"],
       [{ kind: "breakout" }, "XAUUSD", "no-setup"],
       [{ timeframe: "1m" }, "XAUUSD", "candles-unavailable"],
@@ -340,7 +339,7 @@ describe("a signal is a request, not permission", () => {
   it("open positions are managed whatever the entry rules say", async () => {
     const opened = step(await desk([{}]), inputs(live("pullback"))).data;
     const held: SimulatedPosition = { ...opened.positions[0], stopLoss: 3749 };
-    for (const change of [{ newsBlackout: true }, { sessions: [] }, { direction: "short" }] as Config[]) {
+    for (const change of [{ sessions: [] }, { direction: "short" }] as Config[]) {
       const later = NOW + 200_000;
       const data = await desk([change], { positions: [held], feed: feedAt(later, {}, 3740) });
       const r = step(data, { candles: {}, parameters: null }, later);
@@ -367,13 +366,12 @@ describe("engine proposals are held to the account's own configuration", () => {
       receivedAt: NOW, now: NOW,
     });
 
-  it("refuses by direction, hours and news, account by account", async () => {
+  it("refuses by direction and hours, account by account", async () => {
     const r = send(await desk([
       {},
       { direction: "short" },
       { sessions: ["Tokyo"] },
       { customWindow: { enabled: true, start: "01:00", end: "02:00" } },
-      { newsBlackout: true },
     ]));
     expect(r.positions.map((p) => p.accountId)).toEqual(["acc-1"]);
     const control = Object.fromEntries(
@@ -387,7 +385,6 @@ describe("engine proposals are held to the account's own configuration", () => {
       "acc-2": ["strategy-config-blocked", "direction-not-allowed"],
       "acc-3": ["strategy-config-blocked", "outside-session"],
       "acc-4": ["strategy-config-blocked", "outside-custom-window"],
-      "acc-5": ["strategy-config-blocked", "news-feed-unavailable"],
     });
   });
 });
@@ -404,9 +401,6 @@ describe("what is recorded", () => {
       assignmentId: "asg-1",
       configFingerprint: data.assignments![0].configFingerprint,
       parameters: "approved-paper-1",
-      // Blackout is off here, and the record says what that means.
-      newsBlackout: false,
-      newsProtection: "none",
       decision: "entry",
       side: "long",
       priceFeed: "live",
@@ -418,11 +412,11 @@ describe("what is recorded", () => {
       simulated: true,
       realExecution: false,
     });
-    expect(data.assignments![0].configFingerprint).toMatch(/^a3\.1:/);
+    expect(data.assignments![0].configFingerprint).toMatch(/^a3\.2:/);
   });
 
   it("a standing refusal is journalled once, not every tick", async () => {
-    let data = await desk([{ newsBlackout: true }]);
+    let data = await desk([{ sessions: ["Tokyo"] }]);
     const rows: string[] = [];
     for (let i = 0; i < 400; i += 1) {
       const r = step(data, inputs(), NOW + i * TICK);
@@ -469,7 +463,7 @@ describe("which candles a tick asks for", () => {
       {},
       {},
       { timeframe: "1m", symbols: ["EURUSD"] },
-      { newsBlackout: true, timeframe: "15m" },
+      { sessions: ["Tokyo"], timeframe: "15m" },
     ]);
     expect(wantedSeries(data, APPROVED_PAPER_PARAMETERS, NOW)).toEqual([
       { symbol: "XAUUSD", timeframe: "5m" },

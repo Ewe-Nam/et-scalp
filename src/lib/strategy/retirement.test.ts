@@ -304,7 +304,7 @@ describe("everything else on the desk", () => {
     const d = desk();
     const before = quoted(d, T0, 3749.9);
     const after = tick(d, "pullback").data;
-    for (const key of ["accounts", "strategies", "assignments", "defaults", "overrides", "providers", "positions", "closedTrades", "botState", "newsPolicy"] as const) {
+    for (const key of ["accounts", "strategies", "assignments", "defaults", "overrides", "providers", "positions", "closedTrades", "botState"] as const) {
       expect(after[key], key).toEqual(before[key]);
     }
     expect(loopFor(after, "acc-1")?.botState).toBe("Running");

@@ -38,8 +38,10 @@ import type {
  *
  * History:
  *   a3.1 — Master 04E (Phase A3). Initial version.
+ *   a3.2 — News blackout removed. An assignment stamped by a3.1 takes no
+ *          entries until the operator saves it again.
  */
-export const FINGERPRINT_VERSION = "a3.1";
+export const FINGERPRINT_VERSION = "a3.2";
 
 /* ------------------------------------------------------------------ model */
 
@@ -75,7 +77,6 @@ export interface StrategyAssignmentConfig {
   volatilityFilter: boolean;
   spreadLimitPoints: number;
   cooldownSeconds: number;
-  newsBlackout: boolean;
   entrySensitivity: number;
 }
 
@@ -149,7 +150,6 @@ const CONFIG_FIELDS = [
   "volatilityFilter",
   "spreadLimitPoints",
   "cooldownSeconds",
-  "newsBlackout",
   "entrySensitivity",
 ] as const;
 
@@ -210,7 +210,7 @@ export function canonicalizeConfig(config: unknown): ConfigCheck {
     issues.push("sessions must be an array of known session names.");
   }
 
-  for (const flag of ["trendFilter", "volatilityFilter", "newsBlackout"] as const) {
+  for (const flag of ["trendFilter", "volatilityFilter"] as const) {
     if (typeof c[flag] !== "boolean") issues.push(`${flag} must be a boolean.`);
   }
 
@@ -254,7 +254,6 @@ export function canonicalizeConfig(config: unknown): ConfigCheck {
     ["volatilityFilter", c.volatilityFilter],
     ["spreadLimitPoints", spread],
     ["cooldownSeconds", cooldown],
-    ["newsBlackout", c.newsBlackout],
     ["entrySensitivity", sensitivity],
   ]);
 
@@ -297,11 +296,13 @@ export async function verifyFingerprint(
   config: unknown,
   stored: string,
 ): Promise<FingerprintVerdict> {
-  const expected = await fingerprintConfig(config);
-  if (expected === null) return "malformed";
+  // Another version's fingerprint covers another version's fields, so it is
+  // asked about first: its configuration is old, not malformed.
   if (typeof stored !== "string" || !stored.startsWith(`${FINGERPRINT_VERSION}:`)) {
     return "version";
   }
+  const expected = await fingerprintConfig(config);
+  if (expected === null) return "malformed";
   return stored === expected ? "valid" : "mismatch";
 }
 
@@ -329,15 +330,20 @@ export function configFromStrategy(strategy: StrategyProfile): StrategyAssignmen
     volatilityFilter: strategy.volatilityFilter,
     spreadLimitPoints: strategy.spreadLimitPoints,
     cooldownSeconds: strategy.cooldownSeconds,
-    newsBlackout: strategy.newsBlackout,
     entrySensitivity: strategy.entrySensitivity,
   };
 }
 
-/** A deep copy, so two assignments never share a mutable object or array. */
+/**
+ * A deep copy, so two assignments never share a mutable object or array.
+ *
+ * The field an earlier version stored is left behind, which is what lets an
+ * old assignment be saved again.
+ */
 export function cloneConfig(config: StrategyAssignmentConfig): StrategyAssignmentConfig {
+  const { newsBlackout: _retired, ...rest } = config as StrategyAssignmentConfig & { newsBlackout?: unknown };
   return {
-    ...config,
+    ...rest,
     symbols: [...config.symbols],
     sessions: [...config.sessions],
     customWindow: { ...config.customWindow },

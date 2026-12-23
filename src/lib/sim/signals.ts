@@ -13,7 +13,6 @@ import { candleKey, checkSeries, type CandleBook } from "../strategy/market-data
 import { strategyRefusal } from "../strategy/entry-policy";
 import type { StrategyParameters } from "../strategy/parameters";
 import { assess, barsNeeded, rulesConfigured } from "../strategy/rules";
-import { newsGuard, type NewsInput } from "../news/calendar";
 import { permittedNow } from "../strategy/sessions";
 import { decisionDetails, type EntryDecision, type EntryRefusal } from "../strategy/decision";
 import type { FeedStatus, Quote, QuoteFailureKind, QuoteProblem } from "../quotes/types";
@@ -87,8 +86,6 @@ export interface SignalInput {
   candles: CandleBook;
   /** The approved thresholds, or null: no approval, no entries. */
   parameters: StrategyParameters | null;
-  /** The economic calendar and the desk's policy for it. Absent refuses under blackout. */
-  news?: NewsInput;
   /** Which assignment supplied the configuration, for the record only. */
   assignment?: { id: string; configFingerprint: string } | null;
 }
@@ -213,7 +210,6 @@ export function generateSignals(input: SignalInput): SignalResult {
     gate.kind === "ok" ? gate.strategy : strategies.find((s) => s.id === activeStrategyId);
   if (!strategy) return none;
 
-  const feedNews = newsGuard(strategy.newsBlackout, input.news, null, now);
   const base: EntryDecision = {
     strategyId: strategy.id,
     kind: strategy.kind,
@@ -221,8 +217,6 @@ export function generateSignals(input: SignalInput): SignalResult {
     assignmentId: input.assignment?.id ?? null,
     configFingerprint: input.assignment?.configFingerprint ?? null,
     parameters: parameters?.version ?? null,
-    newsBlackout: strategy.newsBlackout,
-    news: feedNews.details,
     symbol: null,
     side: null,
     reason: null,
@@ -262,7 +256,6 @@ export function generateSignals(input: SignalInput): SignalResult {
 
   const notPermitted = permittedNow(strategy, now);
   if (notPermitted) return refuse(notPermitted);
-  if (feedNews.reason) return refuse(feedNews.reason);
   if (!rulesConfigured(strategy)) return refuse("config-incomplete");
   if (!parameters) return refuse("parameters-not-approved");
   if (feed === "stale") {
@@ -305,11 +298,6 @@ export function generateSignals(input: SignalInput): SignalResult {
       continue;
     }
 
-    const near = newsGuard(strategy.newsBlackout, input.news, symbol, now);
-    if (near.reason) {
-      skip(near.reason, { news: near.details });
-      continue;
-    }
     let quote: ExecutableQuote | undefined;
     if (feed === "live") {
       const sent = input.quotes?.[symbol];

@@ -1,6 +1,5 @@
 /**
- * The Durable Object class handing candles, and since 04G.2 the economic
- * calendar, to its own decisions. (Master 04G.)
+ * The Durable Object class handing candles to its own decisions. (Master 04G.)
  *
  * Runs the real `DeskBot` under vitest against in-memory storage, with the
  * feed and the candle loader mocked, on the build's own active parameters. It shows the wiring and
@@ -28,13 +27,11 @@ vi.mock("cloudflare:workers", () => ({
     ) {}
   },
 }));
-const io = vi.hoisted(() => ({ quotes: vi.fn(), candles: vi.fn(), calendar: vi.fn() }));
+const io = vi.hoisted(() => ({ quotes: vi.fn(), candles: vi.fn() }));
 vi.mock("../quotes/server", () => ({ loadQuotes: io.quotes }));
 vi.mock("../quotes/candles", () => ({ loadCandleBook: io.candles }));
-vi.mock("../news/server", () => ({ loadCalendar: io.calendar }));
 
 import { INITIAL_ENGINE_STATE } from "../engine/types";
-import { calendarAt, eventAt } from "../news/fixtures";
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
 import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";
 import { accountFixture, fakeStore, PROVIDER, strategyFixture } from "./a4-fixtures";
@@ -145,7 +142,7 @@ it("asks for no candles when the feed is not live", async () => {
   expect((await store.get<DeskData>(STATE_KEY))!.positions).toHaveLength(0);
 });
 
-describe("the economic calendar", () => {
+describe("the manual pause", () => {
   const proposal = {
     proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long",
     entryType: "market", entryPrice: null, stopLoss: 3700, takeProfits: [3800],
@@ -153,53 +150,57 @@ describe("the economic calendar", () => {
   };
   const live: DeskData["feed"] = { ...quotes.snapshot, status: "live", failure: null };
   const bound = { feed: live, engine: { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: NOW } };
-  const paths = {
-    tick: async (config: Partial<StrategyProfile>) => {
-      const b = boot(config);
-      await b.bot.alarm();
-      return b;
-    },
-    proposal: async (config: Partial<StrategyProfile>) => {
-      const b = boot(config, bound);
-      await b.bot.fetch(
-        new Request(`https://desk.internal/proposal?desk=${TEST_OPERATOR}`, {
-          method: "POST",
-          body: JSON.stringify({ proposal, receivedAt: NOW, calendar: calendarAt(NOW, []) }),
-        }),
-      );
-      return b;
-    },
+  type Booted = ReturnType<typeof boot>;
+  /** Pressed the way the operator presses it: a command to the desk. */
+  const press = (b: Booted, state: string) =>
+    b.bot.fetch(
+      new Request(`https://desk.internal/?desk=${TEST_OPERATOR}`, {
+        method: "POST",
+        body: JSON.stringify({ commands: [{ type: "setBotState", state }] }),
+      }),
+    );
+  const paths: Record<string, [Partial<DeskData>, (b: Booted) => Promise<unknown>]> = {
+    "built-in entry": [{}, (b) => b.bot.alarm()],
+    "engine proposal": [
+      bound,
+      (b) =>
+        b.bot.fetch(
+          new Request(`https://desk.internal/proposal?desk=${TEST_OPERATOR}`, {
+            method: "POST",
+            body: JSON.stringify({ proposal, receivedAt: NOW }),
+          }),
+        ),
+    ],
   };
+  const held = async (b: Booted) => (await b.store.get<DeskData>(STATE_KEY))!.positions;
   beforeEach(() => {
-    io.calendar.mockReset();
     io.quotes.mockResolvedValue(quotes);
     io.candles.mockResolvedValue(book(series("pullback", { now: NOW, mode: "live" })));
   });
-  const opened = async (b: ReturnType<typeof boot>) =>
-    (await b.store.get<DeskData>(STATE_KEY))!.positions.length > 0;
 
-  it.each(Object.entries(paths))("%s: loaded outside the gate, and obeyed", async (_, act) => {
-    let held = -1;
-    let gate: { held: number } | null = null;
-    io.calendar.mockImplementation(async () => {
-      held = gate?.held ?? 0;
-      return calendarAt(NOW, []);
-    });
-    const clear = await act({ newsBlackout: true });
-    gate = clear.gate;
-    expect(io.calendar).toHaveBeenCalledTimes(1);
-    expect(held).toBe(0);
-    expect(await opened(clear)).toBe(true);
+  it.each(Object.entries(paths))("%s: stopped, where a running desk opens", async (_, [over, act]) => {
+    const running = boot({}, over);
+    await act(running);
+    expect((await held(running)).length).toBeGreaterThan(0);
 
-    io.calendar.mockResolvedValue(calendarAt(NOW, [eventAt(NOW)]));
-    expect(await opened(await act({ newsBlackout: true }))).toBe(false);
-    // A provider that is down is a value, not an exception, and not clearance.
-    io.calendar.mockResolvedValue({ ok: false, provider: "test", failure: "timeout" });
-    expect(await opened(await act({ newsBlackout: true }))).toBe(false);
+    const paused = boot({}, over);
+    expect((await press(paused, "Paused")).status).toBe(200);
+    await act(paused);
+    expect(await held(paused)).toHaveLength(0);
   });
 
-  it.each(Object.entries(paths))("%s: not asked for when blackout is off", async (_, act) => {
-    expect(await opened(await act({ newsBlackout: false }))).toBe(true);
-    expect(io.calendar).not.toHaveBeenCalled();
+  it("goes on protecting a position that is already open", async () => {
+    const b = boot();
+    await b.bot.alarm();
+    const [open] = await held(b);
+    expect(open.stopLoss).not.toBeNull();
+    await press(b, "Paused");
+    const low = open.stopLoss! - 5;
+    const q = { ...quotes.snapshot.quotes.XAUUSD, bid: low, ask: low + 0.2, mid: low + 0.1 };
+    io.quotes.mockResolvedValue({ ...quotes, snapshot: { ...quotes.snapshot, quotes: { XAUUSD: q } } });
+    await b.bot.alarm();
+    const after = (await b.store.get<DeskData>(STATE_KEY))!;
+    expect(after.positions).toHaveLength(0);
+    expect(after.closedTrades[0].exitReason).toBe("Stop loss");
   });
 });

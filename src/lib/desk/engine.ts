@@ -14,7 +14,6 @@ import {
 } from "../engine/types";
 import { symbolMeta } from "../mock/symbols";
 import { QUOTE_STALE_MS, type QuoteProblem } from "../quotes/types";
-import { newsGuard, type NewsDetails, type NewsInput } from "../news/calendar";
 import { permittedNow, sideAllowed } from "../strategy/sessions";
 import {
   accountGate,
@@ -174,8 +173,8 @@ export const REJECTION_TEXT: Record<DeskRejection, string> = {
     "The desk's selected account is not eligible for automation, so the proposal has nowhere to go.",
   "account-not-connected": "The selected account is not connected.",
   "strategy-config-blocked":
-    "The account's strategy configuration does not permit this entry: its direction, trading " +
-    "hours or news blackout refused it.",
+    "The account's strategy configuration does not permit this entry: its direction or trading " +
+    "hours refused it.",
   "no-quote": "The desk holds no usable price for that symbol.",
   "stale-quote": "The desk's price for that symbol is too old to open against.",
   "price-not-reached":
@@ -314,8 +313,6 @@ export interface AdmitInput {
   spreads: Readonly<Record<string, number>>;
   receivedAt: number;
   now: number;
-  /** The calendar the desk itself loaded. Nothing in the proposal reaches it. */
-  news?: NewsInput;
 }
 
 const rejected = (
@@ -468,11 +465,11 @@ export function admitProposal(input: AdmitInput): AdmissionResult {
       operatorId: deskId,
     };
 
-    const decided = admitOnRoute(ctx, data, route, proposal, now, input.news);
+    const decided = admitOnRoute(ctx, data, route, proposal, now);
     perAccount.push({
       accountId: route.accountId,
       outcome: decided.outcome,
-      ...(decided.news ? { news: decided.news } : {}),
+      ...(decided.config ? { config: decided.config } : {}),
     });
     if (decided.outcome.kind === "accepted") opened.push(...decided.positions);
   }
@@ -498,7 +495,7 @@ export function withFrozen(data: DeskData, now: number): SimulatedPosition[] {
 interface RouteDecision {
   outcome: ProposalOutcome;
   positions: SimulatedPosition[];
-  news?: NewsDetails;
+  config?: ProposalAccountOutcome["config"];
 }
 
 /** One account's whole decision: the gate, the price, the risk, the sizing. */
@@ -508,12 +505,11 @@ function admitOnRoute(
   route: AccountRoute,
   proposal: Proposal,
   now: number,
-  newsInput: NewsInput | undefined,
 ): RouteDecision {
-  let news: NewsDetails | undefined;
+  let config: RouteDecision["config"];
   const refuse = (reason: DeskRejection, control?: string): RouteDecision => ({
     positions: [],
-    news,
+    config,
     outcome: {
       kind: "rejected",
       reason,
@@ -563,16 +559,11 @@ function admitOnRoute(
     (sideAllowed(gate.strategy.direction, proposal.direction) ? null : "direction-not-allowed");
   if (notPermitted) return refuse("strategy-config-blocked", notPermitted);
 
-  // The same question the built-in strategies are asked, of the same calendar.
-  const guard = newsGuard(gate.strategy.newsBlackout, newsInput, proposal.symbol, now);
-  news = {
+  config = {
     strategyId: gate.strategy.id,
     assignmentId: route.assignment?.id ?? null,
     configFingerprint: route.assignment?.configFingerprint ?? null,
-    newsBlackout: gate.strategy.newsBlackout,
-    ...guard.details,
   };
-  if (guard.reason) return refuse("strategy-config-blocked", guard.reason);
 
   const resolved = resolveEntryPrice(data, proposal, now);
   if ("rejection" in resolved) return refuse(resolved.rejection, resolved.control);
@@ -632,7 +623,7 @@ function admitOnRoute(
 
   return {
     positions,
-    news,
+    config,
     outcome: {
       kind: "accepted",
       positionIds: positions.map((p) => p.id),

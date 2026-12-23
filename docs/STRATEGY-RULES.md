@@ -6,7 +6,7 @@ profit.
 
 Code: `src/lib/strategy/` (`entry-rules.ts`, `rules.ts`, `parameters.ts`, `sessions.ts`,
 `market-data.ts`, `decision.ts`, `defaults.ts`), called from
-`src/lib/sim/signals.ts`. The economic calendar is in `src/lib/news/`.
+`src/lib/sim/signals.ts`.
 
 > **There are no built-in strategies.** Momentum pullback, mean reversion and
 > breakout were retired in Master 05 and their code has been removed. Their exact
@@ -39,12 +39,11 @@ completed bars are read. If the bars satisfy both at once, no entry is taken.
 | `volatilityFilter` | 14-bar ATR over 50-bar ATR must lie between **0.5** and **2.0**. |
 | `spreadLimitPoints` | The tighter of this and the resolved risk rule. On a live feed a missing spread refuses. |
 | `cooldownSeconds` | Time since this account's last entry, on any symbol, open or closed. Read from the stored book, so it survives a restart. |
-| `newsBlackout` | While on, an entry needs a current economic calendar and no relevant event inside its window. **Without a calendar, no automated entry is taken.** While off, **entries have no protection from news**; each one is recorded with `newsBlackout: false` and `newsProtection: none`. See below. |
 | `entrySensitivity` | 1 (selective) to 10 (permissive). Passed to the rule. |
 
 One entry per account, strategy and symbol for each completed bar.
 
-Direction, sessions, custom window and news blackout also bind **engine
+Direction, sessions and custom window also bind **engine
 proposals** (`strategy-config-blocked`). The trend and volatility filters do
 not: they qualify the built-in rules' own signals.
 
@@ -70,43 +69,12 @@ created; stored profiles and assignments keep the sessions they have.
 Sessions control new entries only. A position already open is managed, and
 closed, at any hour.
 
-### Scheduled news
+### Economic news
 
-The desk reads the calendar itself, before it decides, and asks the same
-question for built-in entries and engine proposals. Open positions are not
-affected by the answer.
-
-| Reason | Meaning |
-|---|---|
-| `news-event-blackout` | A relevant event is inside its window. |
-| `news-feed-unavailable` | No calendar: no credentials, refused, limited, timed out or unreachable. |
-| `news-feed-stale` | The last good calendar is more than 20 minutes old. |
-| `news-data-invalid` | The provider's answer, or the saved policy, is not usable. |
-| `news-coverage-incomplete` | The calendar does not reach across the window around now, or a weekday in it has no events at all. |
-
-Which events matter is one policy for the whole desk, on the strategy page. The
-starting policy, `proposed-news-1`, is **approved for paper evaluation only and
-has not been validated** against past events:
-
-| Setting | Value |
-|---|---|
-| Impact | High. An event with no rating counts as well. |
-| Window | From 30 minutes before to 30 minutes after. Start included, end excluded. |
-| Gold | USD, JPY and CNY. An event that names no currency counts. |
-| Any other symbol | Every currency |
-| No confirmed time | The event's whole UTC day, plus the window on each side |
-
-The provider is Financial Modeling Prep's Economic Data Releases Calendar, read
-only by the server. **No key is set, so blackout currently refuses every
-entry.** What access and licence it needs is in the
-[04G.4 report](MASTER-04G.4-FMP-ECONOMIC-CALENDAR-INTEGRATION-REPORT.md). To
-connect it, add `FMP_API_KEY` to `secrets.required` in `cloudflare.config.ts`,
-and set it in `.dev.vars` locally and as a Worker secret when deployed.
-
-FMP sends no identifier, cancellation, "time not confirmed" mark or update
-time. So a moved or withdrawn event is noticed only at the next refresh, at
-most five minutes later, and an impact other than Low, Medium or High counts as
-unrated.
+The desk reads no news and has no calendar. **Nothing stops an entry around a
+scheduled event.** Pause the bot by hand beforehand: Pause stops every new entry,
+from the desk's own rules and from the engine, and open positions keep their
+stops and targets.
 
 ## Data requirements
 
@@ -115,7 +83,6 @@ unrated.
 | Price | OANDA practice quotes, top of book | missing; no bid or no ask; crossed, zero or undated; finer than the instrument's stated precision; over 20 s old; marked not tradeable; or the feed is failing |
 | Spread | The same quote, ask minus bid, to 0.1 point | missing on a live feed, or above the limit. 55.1 is above 55 |
 | Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule and filters need; newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
-| News events | FMP calendar, not connected | blackout is on and the calendar is missing, stale, invalid or incomplete |
 
 - The forming bar is never read.
 - Older gaps are counted and recorded, not filled. OANDA omits bars with no

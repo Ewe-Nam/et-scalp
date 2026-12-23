@@ -61,6 +61,20 @@ describe("recomputing a stored fingerprint", () => {
     expect(await verdictFor({ ...a, configFingerprint: older })).toBe("version");
   });
 
+  it("calls an assignment saved before news was removed old, not malformed or valid", async () => {
+    const a = await sound();
+    const old = {
+      ...a,
+      config: { ...a.config, newsBlackout: true },
+      configFingerprint: `a3.1:${a.configFingerprint.split(":")[1]}`,
+    };
+    expect(await verdictFor(old)).toBe("version");
+    // Restamping it by hand does not help: the retired field is still in it.
+    expect(await verdictFor({ ...old, configFingerprint: a.configFingerprint })).toBe("malformed");
+    // Copied for saving, the field is gone and it can be stamped again.
+    expect(await fingerprintConfig(cloneConfig(old.config))).toBe(a.configFingerprint);
+  });
+
   it("catches a configuration that cannot be hashed at all", async () => {
     const a = await sound();
     const broken = {
@@ -89,7 +103,7 @@ describe("recomputing a stored fingerprint", () => {
 
   it("judges every assignment, not just the first", async () => {
     const ok = await sound({ id: "asg-1" });
-    const bad = { ...(await sound({ id: "asg-2" })), configFingerprint: "a3.1:dead" };
+    const bad = { ...(await sound({ id: "asg-2" })), configFingerprint: `${FINGERPRINT_VERSION}:dead` };
     const checks = await verifyStoredAssignments([ok, bad]);
     expect(checks.map((c) => c.verdict)).toEqual(["valid", "mismatch"]);
   });
@@ -98,8 +112,8 @@ describe("recomputing a stored fingerprint", () => {
     expect(await verifyStoredAssignments([])).toEqual([]);
   });
 
-  it("the current version string stays a3.1, as A3 established", () => {
-    expect(FINGERPRINT_VERSION).toBe("a3.1");
+  it("the current version string is a3.2, since news blackout was removed", () => {
+    expect(FINGERPRINT_VERSION).toBe("a3.2");
   });
 });
 
@@ -110,7 +124,7 @@ describe("what a failed verdict does to an assignment", () => {
     applyFingerprintBlocks([a], await verifyStoredAssignments([a]), A4_NOW)[0];
 
   it("blocks a mismatched assignment from taking new entries", async () => {
-    const a = { ...(await sound()), configFingerprint: "a3.1:dead" };
+    const a = { ...(await sound()), configFingerprint: `${FINGERPRINT_VERSION}:dead` };
     const after = await applied(a);
     expect(after.compliance.blocks).toContain("fingerprint-mismatch");
     expect(assignmentUsable(after)).toBe(false);
@@ -170,7 +184,7 @@ describe("what a failed verdict does to an assignment", () => {
   it("keeps other blocks while adding its own", async () => {
     const a = {
       ...(await sound({ compliance: { blocks: ["duplicate-config"], evaluatedAt: A4_AT } })),
-      configFingerprint: "a3.1:dead",
+      configFingerprint: `${FINGERPRINT_VERSION}:dead`,
     };
     const after = await applied(a);
     expect(after.compliance.blocks).toEqual(
@@ -193,7 +207,7 @@ describe("a verdict cannot be applied to an assignment it was not about", () => 
      * fingerprint, and only then do the verdicts come back. The old verdict
      * is about a configuration that no longer exists. It must not land.
      */
-    const old = { ...(await sound()), configFingerprint: "a3.1:stale" };
+    const old = { ...(await sound()), configFingerprint: `${FINGERPRINT_VERSION}:stale` };
     const checks = await verifyStoredAssignments([old]);
     expect(checks[0].verdict).toBe("mismatch");
 
@@ -210,7 +224,7 @@ describe("a verdict cannot be applied to an assignment it was not about", () => 
     const a = await sound({ id: "asg-1" });
     const ghost: FingerprintCheck = {
       assignmentId: "asg-deleted",
-      configFingerprint: "a3.1:dead",
+      configFingerprint: `${FINGERPRINT_VERSION}:dead`,
       verdict: "mismatch",
     };
     expect(applyFingerprintBlocks([a], [ghost], A4_NOW)[0]).toBe(a);

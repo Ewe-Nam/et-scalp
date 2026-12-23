@@ -72,7 +72,7 @@ function desk(now: number, { config, account, spread = 0.2, closedTrades = [] }:
 
 const tick = (data: DeskData, now: number, candlesAt = now) =>
   advance(data, now, () => 0.5, TEST_OPERATOR, {
-    candles: book(series("pullback", { now: candlesAt, mode: "live" })), parameters: ACTIVE_PARAMETERS, calendar: null,
+    candles: book(series("pullback", { now: candlesAt, mode: "live" })), parameters: ACTIVE_PARAMETERS,
   });
 
 const PATHS = {
@@ -91,7 +91,7 @@ const PATHS = {
       strategyId: "engine-strat", regime: "trend", setupScore: 0.8, createdAt: now, expiresAt: now + 60_000,
     };
     const bound = { ...desk(now, setup), engine: { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: now } };
-    const r = decideProposal(bound, { type: "ingestProposal", proposal, receivedAt: now, deskId: TEST_OPERATOR }, null);
+    const r = decideProposal(bound, { type: "ingestProposal", proposal, receivedAt: now, deskId: TEST_OPERATOR });
     const o = r.record.accounts?.[0]?.outcome ?? r.record.outcome;
     return {
       entered: r.result.data.positions.length > 0,
@@ -121,7 +121,6 @@ describe.each(Object.entries(PATHS))("%s", (_, decide) => {
   });
 
   it.each([
-    ["news", { config: { newsBlackout: true } }, /^news-feed-unavailable$/],
     ["spread", { spread: 5 }, /^spread-too-wide$/],
     ["account eligibility", { account: { automationEligibility: undefined } }, /^(automation-not-permitted|eligibility-missing)$/],
     ["risk", { closedTrades: [loss] }, /^(daily-loss|limit-halt)$/],

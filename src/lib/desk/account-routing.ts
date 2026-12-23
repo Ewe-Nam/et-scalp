@@ -150,7 +150,7 @@ export function primaryRoute(data: DeskData, accountId: string): AccountRoute | 
  * `id` and `name` are kept, so strategy-scope risk overrides still resolve
  * against the real strategy and operator-facing messages still name it.
  *
- * All twelve fields are read by the entry decision since Master 04G, so what
+ * All eleven fields are read by the entry decision since Master 04G, so what
  * is carried here is what this account trades. They are carried exactly as
  * stored; their meaning lives in `src/lib/strategy/`.
  */
@@ -177,7 +177,6 @@ export function effectiveStrategy(route: AccountRoute): StrategyProfile {
     volatilityFilter: c.volatilityFilter,
     spreadLimitPoints: c.spreadLimitPoints,
     cooldownSeconds: c.cooldownSeconds,
-    newsBlackout: c.newsBlackout,
     entrySensitivity: c.entrySensitivity,
   };
 }

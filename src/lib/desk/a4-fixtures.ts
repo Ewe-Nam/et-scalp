@@ -46,7 +46,6 @@ export const CONFIG: StrategyAssignmentConfig = {
   volatilityFilter: false,
   spreadLimitPoints: 40,
   cooldownSeconds: 0,
-  newsBlackout: false,
   entrySensitivity: 10,
 };
 

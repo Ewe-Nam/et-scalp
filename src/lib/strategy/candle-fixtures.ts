@@ -101,6 +101,5 @@ export const OPEN_CONFIG: Omit<StrategyProfile, "id" | "name" | "accountIds" | "
   volatilityFilter: false,
   spreadLimitPoints: 0,
   cooldownSeconds: 0,
-  newsBlackout: false,
   entrySensitivity: 10,
 };

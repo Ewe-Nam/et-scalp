@@ -95,7 +95,7 @@ export function toggleSession(
 
 export type PermissionConfig = Pick<
   StrategyProfile,
-  "direction" | "sessions" | "customWindow" | "newsBlackout"
+  "direction" | "sessions" | "customWindow"
 >;
 
 const DIRECTIONS: readonly Direction[] = ["long", "short", "both"];
@@ -103,16 +103,13 @@ const DIRECTIONS: readonly Direction[] = ["long", "short", "both"];
 /**
  * Does this configuration permit looking for any entry at this moment?
  *
- * Hours and direction only. Scheduled news is `newsGuard`'s question, because
- * its answer needs a calendar and depends on the symbol. Entries only, too:
- * an open position is managed and closed whatever the hour.
+ * Hours and direction only, and entries only: an open position is managed and closed whatever the hour.
  */
 export function permittedNow(c: PermissionConfig, now: number): PermissionRefusal | null {
   if (
     !DIRECTIONS.includes(c.direction) ||
     !Array.isArray(c.sessions) ||
-    typeof c.customWindow?.enabled !== "boolean" ||
-    typeof c.newsBlackout !== "boolean"
+    typeof c.customWindow?.enabled !== "boolean"
   ) {
     return "config-incomplete";
   }

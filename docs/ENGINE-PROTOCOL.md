@@ -418,7 +418,7 @@ Past the edge, the desk decides, and its refusals are 422 with a `reason` from
 its own list: `desk-not-bound`, `engine-not-connected`, `wrong-desk`,
 `expired`, `bot-not-running`, `no-strategy`, `symbol-not-in-strategy`,
 `no-eligible-account`, `account-not-connected`, `strategy-config-blocked`
-(Master 04G: the account's direction, sessions, custom window or news blackout;
+(Master 04G: the account's direction, sessions or custom window;
 which one is on the desk's record as `outcome.control`), `no-quote`, `stale-quote`,
 `untradeable-quote`, `price-not-reached`, `stop-on-wrong-side`, `invalid-take-profit`,
 `risk-blocked`, `limit-halt`. A repeated id is `duplicate` (200, replaying the

@@ -46,7 +46,6 @@ const CONFIG: StrategyAssignmentConfig = {
   volatilityFilter: false,
   spreadLimitPoints: 20,
   cooldownSeconds: 60,
-  newsBlackout: true,
   entrySensitivity: 5,
 };
 
@@ -68,7 +67,6 @@ const STRATEGY: StrategyProfile = {
   volatilityFilter: false,
   spreadLimitPoints: 20,
   cooldownSeconds: 60,
-  newsBlackout: true,
   entrySensitivity: 5,
 };
 
@@ -107,7 +105,6 @@ describe("configuration fingerprints", () => {
       { kind: "breakout" as const },
       { trendFilter: false },
       { volatilityFilter: true },
-      { newsBlackout: false },
       { sessions: ["London"] as StrategyAssignmentConfig["sessions"] },
       { symbols: ["XAUUSD"] },
       { customWindow: { enabled: true, start: "08:00", end: "17:00" } },

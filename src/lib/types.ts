@@ -481,7 +481,6 @@ export interface StrategyProfile {
   /** Maximum spread, in points, that still allows an entry. */
   spreadLimitPoints: number;
   cooldownSeconds: number;
-  newsBlackout: boolean;
   /** 1 (very selective) ... 10 (very permissive). */
   entrySensitivity: number;
   updatedAt: string;
@@ -792,6 +791,8 @@ export type JournalEventType =
   | "stop.moved"
   /** The operator asked for a position size that is not a valid one. */
   | "position.size-rejected"
+  /** The operator asked for a stop that would not protect the position. */
+  | "position.stop-rejected"
   | "stop.loss-hit"
   | "risk.circuit-breaker"
   | "connection.error"

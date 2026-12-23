@@ -397,8 +397,7 @@ export type DeskRejection =
   | "account-not-connected"
   /**
    * The destination account's own configuration does not permit the entry: its
-   * direction, sessions, custom window or news blackout. `control` says which,
-   * and for news it is the calendar's own reason. (`src/lib/news/calendar.ts`)
+   * direction, sessions or custom window. `control` says which.
    * Added by Master 04G.
    */
   | "strategy-config-blocked"
@@ -534,11 +533,11 @@ export interface ProposalAccountOutcome {
   accountId: string;
   outcome: ProposalOutcome;
   /**
-   * What stood between this entry and scheduled news, for the journal. Absent
-   * when the account was refused before that was asked. Like `control`, never
-   * returned on the wire. (Master 04G.2.)
+   * Which strategy, assignment and saved configuration decided this entry, for
+   * the journal. Absent when the account was refused before that was known.
+   * Like `control`, never returned on the wire. (Master 04G.2.)
    */
-  news?: Record<string, string | number | boolean | null>;
+  config?: Record<string, string | number | boolean | null>;
 }
 
 /** Why a bound desk is not opening entries. */

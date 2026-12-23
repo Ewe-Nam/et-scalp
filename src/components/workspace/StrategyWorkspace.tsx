@@ -31,7 +31,6 @@ import type {
 import { duplicateFingerprints } from "@/lib/strategy/assignments-view";
 import { blankProfile, spreadFloorFor } from "@/lib/strategy/defaults";
 import { SESSION_HOURS, toggleSession } from "@/lib/strategy/sessions";
-import { NewsPolicyCard } from "@/components/workspace/NewsPolicyCard";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "@/components/shell/Icons";
 
@@ -43,7 +42,6 @@ const PRESETS: Record<Exclude<ProfilePreset, "Custom">, Partial<StrategyProfile>
     volatilityFilter: true,
     spreadLimitPoints: 14,
     cooldownSeconds: 600,
-    newsBlackout: true,
     entrySensitivity: 3,
     timeframe: "15m",
   },
@@ -52,7 +50,6 @@ const PRESETS: Record<Exclude<ProfilePreset, "Custom">, Partial<StrategyProfile>
     volatilityFilter: true,
     spreadLimitPoints: 28,
     cooldownSeconds: 240,
-    newsBlackout: true,
     entrySensitivity: 5,
     timeframe: "5m",
   },
@@ -475,13 +472,6 @@ export function StrategyWorkspace() {
                 label="Volatility filter"
                 description="Skip signals when range expansion is outside normal bounds."
               />
-              <Toggle
-                className="sm:col-span-2"
-                checked={strategy.newsBlackout}
-                onCheckedChange={(newsBlackout) => patch({ newsBlackout })}
-                label="News blackout"
-                description="No new entries near scheduled economic events. If the calendar is missing or out of date, no new entries at all. Off means no protection from news."
-              />
             </div>
           </CardBody>
         </Card>
@@ -535,8 +525,6 @@ export function StrategyWorkspace() {
           ) : null}
         </CardBody>
       </Card>
-
-      <NewsPolicyCard key={strategy.id} symbols={strategy.symbols} blackout={strategy.newsBlackout} />
 
       <Modal
         open={renameOpen}

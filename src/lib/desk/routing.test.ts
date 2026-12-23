@@ -118,7 +118,6 @@ const strategy = (over: Partial<StrategyProfile> = {}): StrategyProfile => ({
   volatilityFilter: true,
   spreadLimitPoints: 0,
   cooldownSeconds: 0,
-  newsBlackout: false,
   entrySensitivity: 10,
   updatedAt: new Date(NOW).toISOString(),
   ...over,

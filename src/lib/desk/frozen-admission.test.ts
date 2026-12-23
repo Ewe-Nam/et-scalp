@@ -76,7 +76,7 @@ const PROPOSAL: Proposal = {
 };
 const bind = (d: DeskData): DeskData => ({ ...d, engine: { ...(d.engine ?? INITIAL_ENGINE_STATE), bound: true, lastSeenAt: Date.now() } });
 const propose = (d: DeskData, over: Partial<Proposal> & Record<string, unknown> = {}) =>
-  decideProposal(bind(d), { type: "ingestProposal", proposal: { ...PROPOSAL, ...over }, receivedAt: Date.now(), deskId: TEST_OPERATOR }, null);
+  decideProposal(bind(d), { type: "ingestProposal", proposal: { ...PROPOSAL, ...over }, receivedAt: Date.now(), deskId: TEST_OPERATOR });
 
 const added = (before: DeskData, after: DeskData) =>
   after.positions.filter((p) => !before.positions.some((q) => q.id === p.id)).map((p) => p.accountId);

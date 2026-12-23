@@ -5,7 +5,6 @@ import { advance, seedDeskData } from "../desk/reduce";
 import type { DeskData } from "../desk/types";
 import { configFromStrategy } from "./assignment";
 import { OPEN_CONFIG } from "./candle-fixtures";
-import { newsGuard } from "../news/calendar";
 import { blankProfile, DEFAULT_SESSIONS } from "./defaults";
 import { permittedNow, SESSION_HOURS, sessionOpen, toggleSession, windowOpen, type PermissionConfig } from "./sessions";
 
@@ -210,13 +209,8 @@ describe("permission to look for an entry", () => {
     expect(permittedNow(cfg({ sessions: [] }), noon)).toBe("no-trading-hours");
   });
 
-  it("refuses under news blackout, because nothing can say no event is near", () => {
-    // The calendar's question since 04G.2, and still a refusal without one.
-    expect(newsGuard(true, undefined, null, noon).reason).toBe("news-feed-unavailable");
-  });
-
   it("refuses an incomplete configuration", () => {
-    for (const key of ["direction", "sessions", "customWindow", "newsBlackout"] as const) {
+    for (const key of ["direction", "sessions", "customWindow"] as const) {
       expect(permittedNow({ ...cfg(), [key]: undefined } as unknown as PermissionConfig, noon)).toBe(
         "config-incomplete",
       );

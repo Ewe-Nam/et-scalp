@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MIN_POSITION_LOTS, positionSizeProblem } from "@/lib/desk/position-size";
+import { MIN_POSITION_LOTS, positionSizeProblem, stopLossProblem } from "@/lib/desk/position-size";
 import { price } from "@/lib/format";
 import { symbolMeta } from "@/lib/mock/symbols";
 import type { SimulatedPosition } from "@/lib/types";
@@ -15,22 +15,26 @@ export type PositionPatch = { stopLoss?: number; lots?: number };
 /**
  * What the two boxes ask for.
  *
- * The size is sent only when the operator changed it. A stop on its own then
- * carries no size at all, so it cannot be mistaken for a change to one.
+ * Each is sent only when the operator changed it, and only when it is valid.
+ * A size on its own then leaves the stop to the desk, which may have trailed it
+ * since the dialog opened. An empty stop box is never a request to remove one.
  */
 export function planEdit(
-  position: Pick<SimulatedPosition, "direction" | "currentPrice" | "lots">,
+  position: Pick<SimulatedPosition, "direction" | "status" | "entryPrice" | "currentPrice" | "stopLoss" | "lots">,
   stopLoss: number,
   lots: number,
 ): { patch: PositionPatch; invalidStop: boolean; invalidSize: boolean } {
   const resize = !Object.is(lots, position.lots);
   const invalidSize = resize && positionSizeProblem(lots) !== null;
+  // A position with no stop opens on an empty box, which is no change either.
+  const restop = !Object.is(stopLoss, position.stopLoss ?? NaN);
+  const invalidStop = restop && stopLossProblem(stopLoss, position) !== null;
   return {
-    patch: { stopLoss, ...(resize && !invalidSize ? { lots } : {}) },
-    invalidStop:
-      position.direction === "long"
-        ? stopLoss >= position.currentPrice
-        : stopLoss <= position.currentPrice,
+    patch: {
+      ...(restop && !invalidStop ? { stopLoss } : {}),
+      ...(resize && !invalidSize ? { lots } : {}),
+    },
+    invalidStop,
     invalidSize,
   };
 }
@@ -88,8 +92,17 @@ export function ModifyView({
             label="Stop loss"
             value={stopLoss}
             onValueChange={setStopLoss}
+            strict
             step={Math.pow(10, -digits)}
-            error={invalidStop ? "The stop must sit on the losing side of the current price." : undefined}
+            error={
+              !invalidStop
+                ? undefined
+                : Number.isNaN(stopLoss)
+                  ? `Enter the stop as a price. An open position's stop cannot be removed here. ${
+                      position.stopLoss === null ? "Clear the box" : `Put back ${position.stopLoss}`
+                    } to leave it alone, or close the position.`
+                  : `The stop must sit on the losing side of the ${position.status === "Pending" ? "order's" : "current"} price.`
+            }
           />
           <NumberField
             label="Size"
@@ -119,7 +132,11 @@ export function ModifyView({
           onClose();
         }}
         title="Apply this modification?"
-        description={`Stop loss ${price(position.stopLoss ?? 0, digits)} → ${price(stopLoss, digits)}, ${
+        description={`${
+          patch.stopLoss === undefined
+            ? "Stop loss unchanged"
+            : `Stop loss ${position.stopLoss === null ? "none" : price(position.stopLoss, digits)} → ${price(patch.stopLoss, digits)}`
+        }, ${
           patch.lots === undefined ? "size unchanged" : `size ${position.lots} → ${patch.lots} lots`
         }.`}
         confirmLabel="Apply change"
@@ -135,7 +152,7 @@ function ModifyForm({
   onClose,
   onSave,
 }: Pick<ModifyViewProps, "position" | "onClose" | "onSave">) {
-  const [stopLoss, setStopLoss] = useState(position.stopLoss ?? position.entryPrice);
+  const [stopLoss, setStopLoss] = useState(position.stopLoss ?? NaN);
   const [lots, setLots] = useState(position.lots);
   const [confirming, setConfirming] = useState(false);
   return (

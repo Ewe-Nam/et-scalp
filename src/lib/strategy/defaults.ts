@@ -55,7 +55,6 @@ export function blankProfile(id: string, accountId?: string): StrategyProfile {
     // starting point.
     spreadLimitPoints: spreadFloorFor(["XAUUSD"]),
     cooldownSeconds: 240,
-    newsBlackout: true,
     entrySensitivity: 5,
     updatedAt: new Date().toISOString(),
   };

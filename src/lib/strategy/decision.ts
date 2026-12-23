@@ -13,13 +13,11 @@ import type { StrategyKind, Timeframe } from "../types";
 import { UNMANAGED_NOTICE_MS } from "../valuation";
 import { TIMEFRAME_MS, type CandleRefusal } from "./market-data";
 import type { Conditions, RuleRefusal, Side } from "./rules";
-import type { NewsDetails, NewsRefusal } from "../news/calendar";
 import type { PermissionRefusal } from "./sessions";
 
 export type EntryRefusal =
   | AdmissionBlock
   | PermissionRefusal
-  | NewsRefusal
   | RuleRefusal
   | CandleRefusal
   /** No operator has approved the strategies' thresholds. */
@@ -40,10 +38,6 @@ export interface EntryDecision {
   configFingerprint: string | null;
   /** Which parameter set was applied; null when none was. */
   parameters: string | null;
-  /** The account's blackout switch. Off means nothing guards against news. */
-  newsBlackout: boolean;
-  /** What the calendar said, from `newsGuard`. Absent on older records. */
-  news?: NewsDetails;
   /** Null when the account was refused before a symbol was considered. */
   symbol: string | null;
   side: Side | null;
@@ -87,15 +81,6 @@ const TEXT: Record<EntryRefusal, string> = {
   "outside-session": "none of the selected sessions is open",
   "outside-custom-window": "the time is outside the custom window (UTC)",
   "direction-not-allowed": "the setup is in a direction the configuration does not allow",
-  "news-feed-unavailable":
-    "news blackout is on and no economic calendar is available, so the desk cannot tell whether an event is near",
-  "news-feed-stale":
-    "news blackout is on and the economic calendar is too old to rely on",
-  "news-data-invalid":
-    "news blackout is on and the economic calendar or its settings could not be read",
-  "news-coverage-incomplete":
-    "news blackout is on and the economic calendar does not cover this time, or has days missing",
-  "news-event-blackout": "a scheduled economic event is inside its blackout window",
   "no-setup": "the entry conditions are not met",
   "ambiguous-setup": "the bars match a buy and a sell setup at once",
   "trend-filter": "the setup is not aligned with the higher-timeframe trend",
@@ -140,13 +125,6 @@ const QUIET: ReadonlySet<EntryRefusal> = new Set<EntryRefusal>([
 ]);
 
 /**
- * Which event, and when. By the provider's id where there is one. FMP has
- * none, so there it is what the event is called and the currency it moves.
- */
-export const newsEventKey = (news: NewsDetails | undefined): string =>
-  `${news?.newsOccurrenceId ?? `${news?.newsTitle}|${news?.newsCurrency}`}@${news?.newsScheduledAt}`;
-
-/**
  * Should this refusal go to the journal, and under what key?
  *
  * The loop runs every few seconds and a journal row per tick would bury
@@ -164,15 +142,11 @@ export function journalKey(
   // The block is immediate. The line waits as long as the position's own does,
   // or a quiet market would write one at every short gap.
   if (frozen && !(now - Date.parse(String(d.conditions.frozenSince)) > UNMANAGED_NOTICE_MS)) return null;
-  // An event is its own story, and so is the same event moved to a new time.
-  const key =
-    d.reason === "news-event-blackout"
-      ? `${d.reason}@${newsEventKey(d.news)}`
-      : OF_A_SETUP.has(d.reason)
-        ? `${d.reason}@${d.barClosedAt}`
-        : frozen
-          ? `${d.reason}@${d.conditions.frozenSymbols}`
-          : d.reason;
+  const key = OF_A_SETUP.has(d.reason)
+    ? `${d.reason}@${d.barClosedAt}`
+    : frozen
+      ? `${d.reason}@${d.conditions.frozenSymbols}`
+      : d.reason;
   if (last?.key === key) return null;
   const interval = TIMEFRAME_MS[d.timeframe] ?? TIMEFRAME_MS["1m"];
   if (last && now - last.at < interval) return null;
@@ -191,8 +165,6 @@ export function decisionDetails(d: EntryDecision): Conditions {
     assignmentId: d.assignmentId,
     configFingerprint: d.configFingerprint,
     parameters: d.parameters,
-    newsBlackout: d.newsBlackout,
-    ...d.news,
     side: d.side,
     decision: d.reason ?? "entry",
     priceFeed: d.feed,

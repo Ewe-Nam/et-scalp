@@ -5,7 +5,8 @@ import type { SimulatedPosition } from "@/lib/types";
 
 /**
  * Master 04H.4. The dialog cannot send a size that is not one, and a stop on
- * its own sends no size.
+ * its own sends no size. Nor can it send a stop that is not one, or clear one:
+ * only what the operator changed is sent.
  *
  * Rendered to text, with the buttons called directly: no browser runs here.
  */
@@ -17,7 +18,7 @@ import { strictNumber } from "../ui/Field";
 import { ModifyDialog, ModifyView, planEdit } from "./ModifyDialog";
 
 const position = {
-  id: "p1", ticket: "T1", symbol: "EURUSD", direction: "long", lots: 0.5, entryPrice: 1.1, currentPrice: 1.1, stopLoss: 1.05,
+  id: "p1", ticket: "T1", symbol: "EURUSD", direction: "long", status: "Open", lots: 0.5, entryPrice: 1.1, currentPrice: 1.1, stopLoss: 1.05,
 } as SimulatedPosition;
 
 type Node = React.ReactElement<Record<string, unknown> & { children?: React.ReactNode; footer?: React.ReactNode }>;
@@ -28,11 +29,11 @@ const flat = (n: React.ReactNode): Node[] =>
   });
 
 /** The dialog with `typed` in the size box, and what its buttons do. */
-function dialog(typed: string, stopLoss = 1.05) {
+function dialog(typed: string, stopLoss = 1.05, over: Partial<SimulatedPosition> = {}) {
   const onSave = vi.fn();
   const setConfirming = vi.fn();
   const props = {
-    position, stopLoss, lots: strictNumber(typed), setStopLoss: vi.fn(), setLots: vi.fn(), setConfirming, onClose: vi.fn(), onSave,
+    position: { ...position, ...over }, stopLoss, lots: strictNumber(typed), setStopLoss: vi.fn(), setLots: vi.fn(), setConfirming, onClose: vi.fn(), onSave,
   };
   const html = renderToStaticMarkup(React.createElement(ModifyView, { ...props, confirming: false }));
   const review = /<button[^>]*>Review change/.exec(html)?.[0] ?? "";
@@ -56,7 +57,7 @@ describe("a size that is not one", () => {
       expect(d.html).toContain("Enter the size as a number of at least 0.01 lots");
       expect(d.html).toContain('aria-invalid="true"');
       // Even past the button, no size goes out.
-      expect(d.apply()).toEqual([[{ stopLoss: 1.05 }]]);
+      expect(d.apply()).toEqual([[{}]]);
     },
   );
 });
@@ -69,7 +70,7 @@ describe("a valid size", () => {
       expect(d.blocked).toBe(false);
       expect(d.html).not.toContain("Enter the size");
       expect(d.html).not.toContain("aria-invalid");
-      expect(d.apply()).toEqual([[{ stopLoss: 1.05, lots }]]);
+      expect(d.apply()).toEqual([[{ lots }]]);
     },
   );
 });
@@ -90,6 +91,36 @@ describe("a stop on its own", () => {
   it("is still held to the losing side of the price", () => {
     expect(dialog("0.5", 1.2).blocked).toBe(true);
     expect(planEdit({ ...position, direction: "short" }, 1.2, 0.5).invalidStop).toBe(false);
+  });
+});
+
+describe("a stop box that is cleared or unreadable", () => {
+  it.each(["", "   ", "abc", "1,05", "1e0", "-"])("%j cannot be reviewed, and sends no stop", (typed) => {
+    const d = dialog("0.5", strictNumber(typed));
+    expect(d.blocked).toBe(true);
+    expect(d.html).toContain("stop cannot be removed here");
+    // Even past the button, nothing about the stop goes out.
+    expect(d.apply()).toEqual([[{}]]);
+    expect(dialog("0.2", strictNumber(typed)).apply()).toEqual([[{ lots: 0.2 }]]);
+  });
+
+  it.each([0, -1])("%d is not a stop either", (stop) => {
+    expect(dialog("0.5", stop).blocked).toBe(true);
+    expect(dialog("0.5", stop, { direction: "short" }).blocked).toBe(true);
+  });
+});
+
+describe("a size on its own", () => {
+  it("leaves the stop alone, even one the price has already reached", () => {
+    const d = dialog("0.2", 1.05, { currentPrice: 1.04 });
+    expect(d.blocked).toBe(false);
+    expect(d.apply()).toEqual([[{ lots: 0.2 }]]);
+  });
+
+  it("can be reduced on a position that has no stop, and a stop can be added", () => {
+    expect(dialog("0.2", NaN, { stopLoss: null })).toMatchObject({ blocked: false });
+    expect(dialog("0.2", NaN, { stopLoss: null }).apply()).toEqual([[{ lots: 0.2 }]]);
+    expect(dialog("0.5", 1.02, { stopLoss: null }).apply()).toEqual([[{ stopLoss: 1.02 }]]);
   });
 });
 

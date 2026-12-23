@@ -39,7 +39,7 @@ import {
   syncLoops,
   withLoop,
 } from "./loops";
-import { MIN_POSITION_LOTS, positionSizeProblem } from "./position-size";
+import { MIN_POSITION_LOTS, positionSizeProblem, stopLossProblem } from "./position-size";
 import { SCHEMA_VERSION } from "./migrate";
 import { SEED_RULES } from "../compliance/rules";
 import { resolveRules, scopeKey } from "../risk/resolve";
@@ -57,7 +57,6 @@ import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
   journalKey,
-  newsEventKey,
   refusalText,
   type EntryDecision,
   type RecordedDecision,
@@ -65,14 +64,6 @@ import {
 import { candleKey, type CandleBook } from "../strategy/market-data";
 import { pendingRefusal } from "../strategy/entry-policy";
 import { ACTIVE_PARAMETERS, type StrategyParameters } from "../strategy/parameters";
-import {
-  newsGuard,
-  newsStatus,
-  PROPOSED_NEWS_POLICY,
-  readPolicy,
-  type CalendarResult,
-  type NewsRefusal,
-} from "../news/calendar";
 import { permittedNow } from "../strategy/sessions";
 import {
   INITIAL_ENGINE_STATE,
@@ -243,38 +234,6 @@ export function pricesFor(data: DeskData): {
 
 const none = (data: DeskData): CommandResult => ({ data, events: [] });
 
-/**
- * A line in the journal when news blackout is switched, or created off.
- *
- * The setting itself cannot say whether `false` was chosen or by whom. This
- * can: only an operator's authenticated session sends these commands.
- */
-function blackoutChange(
-  before: boolean | undefined,
-  after: boolean,
-  ctx: CommandContext,
-  subject: { strategyId: string; name: string; assignmentId?: string; accountId?: string },
-): JournalEvent[] {
-  if ((before ?? true) === after) return [];
-  return [
-    makeEvent(
-      "config.changed",
-      after ? "info" : "warning",
-      after
-        ? `News blackout switched on for ${subject.name}.`
-        : `News blackout switched off for ${subject.name}. Its simulated entries have no protection from scheduled news.`,
-      {
-        strategyId: subject.strategyId,
-        assignmentId: subject.assignmentId ?? null,
-        newsBlackout: after,
-        byOperator: ctx.operatorId !== null,
-      },
-      subject.accountId ?? null,
-      null,
-    ),
-  ];
-}
-
 /** The most specific account of why a symbol has no usable price. */
 function unpricedReason(
   feed: DeskData["feed"],
@@ -328,6 +287,20 @@ function refuseInvalidSize(
       ),
     ],
   };
+}
+
+/** Refuses a stop that would leave the position unprotected, or null. */
+function refuseInvalidStop(p: SimulatedPosition, stop: unknown): JournalEvent | null {
+  const problem = stopLossProblem(stop, p);
+  if (!problem) return null;
+  return makeEvent(
+    "position.stop-rejected",
+    "warning",
+    `The stop of simulated ticket ${p.ticket} on ${p.symbol} was not changed. A stop cannot be removed, and must be a price on the losing side of the market.`,
+    { ticket: p.ticket, reason: "stop-loss-invalid", "condition.problem": problem, simulated: true },
+    p.accountId,
+    p.symbol,
+  );
 }
 
 /**
@@ -792,10 +765,7 @@ export function applyCommand(
             ? data.strategies.map((x) => (x.id === strategy.id ? strategy : x))
             : [...data.strategies, strategy],
         },
-        events: blackoutChange(prior?.newsBlackout, strategy.newsBlackout, ctx, {
-          strategyId: strategy.id,
-          name: strategy.name,
-        }),
+        events: [],
       };
     }
 
@@ -858,15 +828,7 @@ export function applyCommand(
         ? assignments.map((a) => (a.id === stored.id ? stored : a))
         : [...assignments, stored];
 
-      return {
-        data: withAssignments(data, next, ctx.now),
-        events: blackoutChange(prior?.config.newsBlackout, stored.config.newsBlackout, ctx, {
-          strategyId: stored.strategyId,
-          name: `${strategy.name} on ${account.label}`,
-          assignmentId: stored.id,
-          accountId: stored.accountId,
-        }),
-      };
+      return none(withAssignments(data, next, ctx.now));
     }
 
     case "removeAssignment": {
@@ -921,37 +883,6 @@ export function applyCommand(
 
     case "selectAccount":
       return none({ ...data, selectedAccountId: command.id });
-
-    case "setNewsPolicy": {
-      // The version is the desk's to write, so a saved policy can never pass
-      // itself off as the proposed one.
-      const version = `operator-${new Date(ctx.now).toISOString().replace(/:/g, "")}`;
-      const policy = readPolicy({ ...command.policy, version });
-      if (!policy) return none(data);
-      return {
-        data: { ...data, newsPolicy: policy },
-        events: [
-          makeEvent(
-            "config.changed",
-            "info",
-            "News blackout policy changed. It applies to new simulated entries only.",
-            {
-              version,
-              previous: data.newsPolicy?.version ?? PROPOSED_NEWS_POLICY.version,
-              minImpact: policy.minImpact,
-              includeUnrated: policy.includeUnrated,
-              beforeMinutes: policy.beforeMinutes,
-              afterMinutes: policy.afterMinutes,
-              currencies: JSON.stringify(policy.currencies),
-              ignoredCategories: policy.ignoredCategories.join(", "),
-              byOperator: ctx.operatorId !== null,
-            },
-            null,
-            null,
-          ),
-        ],
-      };
-    }
 
     case "setOverride": {
       if (command.kind === "global") {
@@ -1097,19 +1028,24 @@ export function applyCommand(
       const refused = resize
         ? (refuseInvalidSize(data, p, lots) ?? refuseIncrease(data, p, lots, Date.now()))
         : null;
-      // A stop sent with a size that is refused is still the operator's stop.
-      if (refused && (stopLoss === undefined || stopLoss === p.stopLoss)) return refused;
+      // Each is judged on its own: a refused size does not lose the operator's
+      // stop, and a refused stop does not hold up a reduction.
+      const restop = stopLoss !== undefined && !Object.is(stopLoss, p.stopLoss);
+      const badStop = restop ? refuseInvalidStop(p, stopLoss) : null;
+      const refusals = [...(refused?.events ?? []), ...(badStop ? [badStop] : [])];
       const patch = {
-        ...(stopLoss !== undefined ? { stopLoss } : {}),
+        ...(restop && !badStop ? { stopLoss } : {}),
         ...(resize && !refused ? { lots } : {}),
       };
+      // The existing stop stays exactly as it is unless a valid one replaces it.
+      if (Object.keys(patch).length === 0) return { data: refused?.data ?? data, events: refusals };
       return {
         data: {
           ...(refused?.data ?? data),
           positions: data.positions.map((x) => (x === p ? { ...x, ...patch } : x)),
         },
         events: [
-          ...(refused?.events ?? []),
+          ...refusals,
           makeEvent(
             "stop.moved",
             "info",
@@ -1444,32 +1380,6 @@ export interface EntryInputs {
   candles: CandleBook;
   /** The approved thresholds, or null, which refuses every built-in entry. */
   parameters: StrategyParameters | null;
-  /** The economic calendar, loaded before the critical section too. */
-  calendar?: CalendarResult | null;
-}
-
-/**
- * The symbols a running account with news blackout on could enter.
- *
- * Empty means nothing on this desk would read a calendar, so none is fetched.
- * A hint like `wantedSeries`: an account switched on after this was read finds
- * no calendar, and is refused until the next step.
- */
-export function newsSymbols(data: DeskData): string[] {
-  const symbols = new Set<string>();
-  for (const { account, loop } of accountLoops(data)) {
-    const route = loopRunning(loop) ? primaryRoute(data, account.id) : null;
-    const strategy = route ? effectiveStrategy(route) : null;
-    if (strategy?.newsBlackout) for (const s of strategy.symbols) symbols.add(s);
-  }
-  return [...symbols];
-}
-
-/** Put what the operator should see about the calendar on the desk. */
-export function markNews(data: DeskData, calendar: CalendarResult | null, now: number): DeskData {
-  const symbols = newsSymbols(data);
-  if (symbols.length === 0) return data.news ? { ...data, news: null } : data;
-  return { ...data, news: newsStatus({ calendar, policy: data.newsPolicy }, symbols, now) };
 }
 
 /**
@@ -1483,7 +1393,6 @@ export function wantedSeries(
   data: DeskData,
   parameters: StrategyParameters | null,
   now: number,
-  calendar: CalendarResult | null = null,
 ): Array<{ symbol: string; timeframe: Timeframe }> {
   if (!parameters || engineState(data).bound) return [];
   const wanted = new Map<string, { symbol: string; timeframe: Timeframe }>();
@@ -1492,8 +1401,6 @@ export function wantedSeries(
     if (!route) continue;
     const strategy = effectiveStrategy(route);
     if (permittedNow(strategy, now)) continue;
-    const news = { calendar, policy: data.newsPolicy };
-    if (newsGuard(strategy.newsBlackout, news, null, now).reason) continue;
     for (const symbol of strategy.symbols) {
       wanted.set(candleKey(symbol, strategy.timeframe), { symbol, timeframe: strategy.timeframe });
     }
@@ -1542,7 +1449,6 @@ function recordDecisions(
       last.reason === d.reason &&
       last.barClosedAt === d.barClosedAt &&
       last.conditions.frozenSymbols === d.conditions.frozenSymbols &&
-      newsEventKey(last.news) === newsEventKey(d.news) &&
       last.strategyId === d.strategyId &&
       last.configFingerprint === d.configFingerprint &&
       last.parameters === d.parameters;
@@ -1806,7 +1712,6 @@ export function advance(
           quoteProblems: next.feed.problems,
           candles: entry.candles,
           parameters: entry.parameters,
-          news: { calendar: entry.calendar ?? null, policy: next.newsPolicy },
           assignment: route.assignment,
         });
 
@@ -1953,8 +1858,6 @@ export interface ProposalDecision {
 export function decideProposal(
   data: DeskData,
   command: Extract<DeskCommand, { type: "ingestProposal" }>,
-  /** Loaded by the desk. A caller without one is refused under blackout. */
-  calendar: CalendarResult | null = null,
 ): ProposalDecision {
   const now = Date.now();
     const { prices, spreads } = pricesFor(data);
@@ -1968,37 +1871,9 @@ export function decideProposal(
       spreads,
       receivedAt: command.receivedAt,
       now,
-      news: { calendar, policy: data.newsPolicy },
     });
 
     const { record } = result;
-
-    /**
-     * One line per account the calendar kept out, naming the event.
-     *
-     * Beside the proposal's own verdict rather than inside it: one account can
-     * be kept out while another accepts, and each needs its own record.
-     */
-    const newsRefusals = (record.accounts ?? []).flatMap((a) => {
-      const control = a.outcome.kind === "rejected" ? a.outcome.control : undefined;
-      if (!control?.startsWith("news-")) return [];
-      return [
-        makeEvent(
-          "signal.rejected",
-          "info",
-          `Engine proposal not taken for ${record.symbol}: ${refusalText(control as NewsRefusal)}.`,
-          {
-            proposalId: record.proposalId,
-            decision: control,
-            ...a.news,
-            simulated: true,
-            realExecution: false,
-          },
-          a.accountId,
-          record.symbol,
-        ),
-      ];
-    });
 
     /**
      * One line per account kept out by a frozen valuation, naming the account
@@ -2076,7 +1951,7 @@ export function decideProposal(
         record,
         result: {
           data: { ...data, engine },
-          events: repeatOutage ? [] : reason === "account-valuation-frozen" ? [...newsRefusals, ...frozenRefusals] : [
+          events: repeatOutage ? [] : reason === "account-valuation-frozen" ? frozenRefusals : [
             makeEvent(
               "engine.proposal-rejected",
               "warning",
@@ -2093,7 +1968,6 @@ export function decideProposal(
               null,
               record.symbol,
             ),
-            ...newsRefusals,
             ...frozenRefusals,
           ],
         },
@@ -2135,7 +2009,7 @@ export function decideProposal(
             engineStrategy: record.strategyId,
             regime: record.regime,
             setupScore: record.setupScore,
-            ...a.news,
+            ...a.config,
             positions: outcome.positionIds.length,
             simulated: true,
             realExecution: false,
@@ -2153,7 +2027,7 @@ export function decideProposal(
           engine,
           positions: [...result.positions, ...data.positions],
         },
-        events: [...events, ...newsRefusals, ...frozenRefusals],
+        events: [...events, ...frozenRefusals],
       },
     };
 }

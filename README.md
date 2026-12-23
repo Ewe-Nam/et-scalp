@@ -182,7 +182,7 @@ There is **no password, investor password, API key or token field** — by desig
 
 Signal engine (`momentum-pullback | mean-reversion | breakout`), the accounts and symbols it may
 trade, direction, timeframe, sessions plus an optional custom window, trend/volatility filters,
-spread limit, cooldown, news blackout and entry sensitivity. Profiles can be saved, duplicated,
+spread limit, cooldown and entry sensitivity. Profiles can be saved, duplicated,
 renamed and deleted, and carry a preset marker (`Conservative | Balanced | Custom`).
 
 ### `RiskRuleSet`
