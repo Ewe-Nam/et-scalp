@@ -1,4 +1,5 @@
 import { unrealizedPnl } from "../metrics";
+import { overDeskLimit } from "../risk/desk-limit";
 import type { QuoteProblem } from "../quotes/types";
 import { refusalText } from "../strategy/decision";
 import type { StrategyRefusal } from "../strategy/entry-policy";
@@ -251,6 +252,9 @@ export function runEngine({
       .filter((p) => p.status !== "Pending" && positionProblem(p, book[p.symbol], now))
       .map((p) => p.accountId),
   );
+  // What counts against the desk-wide limit when a resting order fills. A
+  // position closed in this step keeps its place until the next one.
+  const filled = positions.filter((p) => p.status !== "Pending");
 
   for (const stored of positions) {
     // A resting order whose strategy may not enter stays on the book, marked
@@ -318,7 +322,7 @@ export function runEngine({
             ? reached(opens, level, true)
             : true;
       // A resting order filling is an entry too. It keeps waiting, uncancelled.
-      if (!fills || refusal || frozen.has(p.accountId)) {
+      if (!fills || refusal || frozen.has(p.accountId) || overDeskLimit(filled, p.symbol, 1)) {
         next.push(p);
         continue;
       }
@@ -334,6 +338,7 @@ export function runEngine({
         entryFill: fill,
         slippagePoints: fill.slippagePoints,
       };
+      filled.push(p);
       changed = true;
       events.push({
         type: "order.filled",

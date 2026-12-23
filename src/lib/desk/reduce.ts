@@ -917,7 +917,8 @@ export function applyCommand(
       const p = data.positions.find((x) => x.id === command.id);
       if (!p) return none(data);
       const now = Date.now();
-      const positions = data.positions.filter((x) => x.id !== command.id);
+      // This one position, not every one sharing its id.
+      const positions = data.positions.filter((x) => x !== p);
       // Never filled, so there is nothing to price: it is withdrawn.
       if (p.status === "Pending") {
         return {
@@ -970,7 +971,7 @@ export function applyCommand(
       const target = data.positions.filter((p) => !accountId || p.accountId === accountId);
       if (target.length === 0) return none(data);
       const now = Date.now();
-      const gone = new Set<string>();
+      const gone = new Set<SimulatedPosition>();
       const closed: ClosedTrade[] = [];
       const fills: JournalEvent[] = [];
       const stuck = new Set<string>();
@@ -990,13 +991,13 @@ export function applyCommand(
             ),
           );
         }
-        gone.add(p.id);
+        gone.add(p);
       }
       const left = target.length - gone.size;
       return {
         data: {
           ...data,
-          positions: data.positions.filter((p) => !gone.has(p.id)),
+          positions: data.positions.filter((p) => !gone.has(p)),
           closedTrades: [...closed, ...data.closedTrades],
         },
         events: [

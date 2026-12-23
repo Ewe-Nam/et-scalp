@@ -405,6 +405,7 @@ function open(
     spread: sym.spread,
     pipSize: meta.pipSize,
     now,
+    setupKey: symbol,
     rulesUsed: {
       kind: decision.kind,
       parameters: decision.parameters,

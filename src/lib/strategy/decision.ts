@@ -66,6 +66,7 @@ const TEXT: Record<EntryRefusal, string> = {
   "account-not-connected": "the account is not connected",
   "max-open-positions": "the open-position limit is reached",
   "max-open-setups": "the open-setup limit is reached",
+  "desk-position-limit": "the desk already holds the most positions allowed on the symbol, over all accounts",
   "max-trades-per-hour": "the hourly trade limit is reached",
   "max-orders-per-minute": "the per-minute order limit is reached",
   cooldown: "the cooldown since the last entry has not passed",
@@ -114,6 +115,7 @@ const OF_A_SETUP: ReadonlySet<EntryRefusal> = new Set<EntryRefusal>([
   "volatility-filter",
   "spread-too-wide",
   "exposure-cap",
+  "desk-position-limit",
 ]);
 
 /** The ordinary condition of a desk that is working. Never journalled. */

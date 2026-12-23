@@ -246,6 +246,14 @@ Signals were taken in time order on Exness, with one position each. A trade was 
 
 ## 8. Six-position audit
 
+> **Later fix, 23 December 2026.** This section describes the code at `de03966`. The next commit fixed the desk-wide limit (defects 1 and 2), waiting orders passing six in gold (part of 4) and clashing position IDs (6). The limit is now six XAUUSD positions across all accounts, counting waiting orders, and no setting can raise it. When only some places are left, accounts fill in the desk's stored order.
+>
+> Defect 6 was also worse than described: the built-in strategies gave the same ID to positions on different accounts whenever they entered on the same tick.
+>
+> Still open: account limits set for one symbol are ignored (3), waiting orders do not recheck the account's own limit (rest of 4), and setups are counted by timestamp (5). None can take gold past six.
+>
+> The audit tests moved to `src/lib/desk/six-positions.test.ts` and now check the corrected behaviour. To see the defects, run the original at `de03966`.
+
 21 tests ran the desk's real code with stand-in storage and a stand-in lock. They did not run on a real Cloudflare Durable Object. The strategy guard was replaced with a test version, because no strategy is approved and every entry would otherwise be refused.
 
 | Check | Result |
@@ -335,7 +343,7 @@ python research/adaptive-exit/report.py
 python research/adaptive-exit/check.py 2023_09
 python research/adaptive-exit/check_oanda.py
 python -m pytest research/adaptive-exit -q
-npx vitest run --config research/adaptive-exit/vitest.audit.config.ts
+npx vitest run src/lib/desk/six-positions.test.ts
 ```
 
 The checks used months 2023_09, 2024_04 and 2025_08. Raw data and outputs stay in the ignored `data/` folder. Exness files come from `https://ticks.ex2archive.com/ticks/XAUUSD/YYYY/MM/`.

@@ -1,32 +1,32 @@
 /**
- * Does the desk hold at most six open gold positions? Observations, not requirements:
- * a test named DEFECT passes because the defect is there.
+ * The desk never holds more than six gold positions, over all its accounts,
+ * and no two positions share an id.
  *
  * Runs the real `DeskBot`, admission and engine code against in-memory storage. The gate is a
  * stand-in that serialises, as `blockConcurrencyWhile` is documented to. This is not a workerd test.
  */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("../../src/lib/strategy/approvals", () => import("../../src/lib/strategy/approvals-fixture"));
-vi.mock("../../src/lib/strategy/entry-rules", () => import("../../src/lib/strategy/entry-rules-fixture"));
+vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 vi.mock("cloudflare:workers", () => ({
   env: {},
   DurableObject: class { constructor(protected ctx: unknown, protected env: unknown) {} },
 }));
 const io = vi.hoisted(() => ({ quotes: vi.fn(), candles: vi.fn() }));
-vi.mock("../../src/lib/quotes/server", () => ({ loadQuotes: io.quotes }));
-vi.mock("../../src/lib/quotes/candles", () => ({ loadCandleBook: io.candles }));
+vi.mock("../quotes/server", () => ({ loadQuotes: io.quotes }));
+vi.mock("../quotes/candles", () => ({ loadCandleBook: io.candles }));
 
-import { accountFixture, fakeStore, PROVIDER, strategyFixture } from "../../src/lib/desk/a4-fixtures";
-import { DeskBot } from "../../src/lib/desk/bot";
-import { serialGate, type Gate } from "../../src/lib/desk/critical";
-import { setAllLoops, syncLoops } from "../../src/lib/desk/loops";
-import { seedDeskData } from "../../src/lib/desk/reduce";
-import { STATE_KEY } from "../../src/lib/desk/schema";
-import type { DeskData } from "../../src/lib/desk/types";
-import { INITIAL_ENGINE_STATE } from "../../src/lib/engine/types";
-import { TEST_OPERATOR } from "../../src/lib/sim/admission-fixtures";
-import { book, OPEN_CONFIG, series } from "../../src/lib/strategy/candle-fixtures";
+import { accountFixture, fakeStore, PROVIDER, strategyFixture } from "./a4-fixtures";
+import { DeskBot } from "./bot";
+import { serialGate, type Gate } from "./critical";
+import { setAllLoops, syncLoops } from "./loops";
+import { seedDeskData } from "./reduce";
+import { STATE_KEY } from "./schema";
+import type { DeskData } from "./types";
+import { INITIAL_ENGINE_STATE } from "../engine/types";
+import { TEST_OPERATOR } from "../sim/admission-fixtures";
+import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";
 
 const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
 beforeEach(() => {
@@ -77,8 +77,9 @@ function boot(accounts: number, limits: object = SIX, over: Partial<DeskData> = 
   };
   const state = async () => (await store.get<DeskData>(STATE_KEY))!;
   const gold = async () => (await state()).positions.filter((p) => p.symbol === "XAUUSD" && p.status !== "Pending").length;
+  const ids_ = async () => (await state()).positions.map((p) => p.id);
   const command = async (c: object) => bot.fetch(new Request(`https://desk/?desk=${TEST_OPERATOR}`, { method: "POST", body: JSON.stringify({ commands: [c], operatorId: TEST_OPERATOR }) }));
-  return { bot, send, body, state, gold, command };
+  return { bot, send, body, state, gold, ids: ids_, command };
 }
 const kinds = (r: { kind: string }[]) => r.filter((x) => x.kind === "accepted").length;
 /** Give every other request a chance to run, as real storage would. */
@@ -111,51 +112,75 @@ it("proposals racing the desk's own ticks: still six, none lost", async () => {
   expect(kinds(r)).toBe(6); expect(await d.gold()).toBe(6);
 });
 
-it("DEFECT: two accounts hold 12 and three hold 18, because the limit is per account", async () => {
-  for (const [n, want] of [[2, 12], [3, 18]] as const) {
+it("two accounts, or three, share the same six, however many proposals arrive at once", async () => {
+  for (const n of [2, 3]) {
     const d = boot(n);
-    await Promise.all(Array.from({ length: 20 }, () => d.send()));
-    expect(await d.gold()).toBe(want);
+    await Promise.all(Array.from({ length: 40 }, () => d.send()));
+    expect(await d.gold()).toBe(6);
+    expect(new Set(await d.ids()).size).toBe(6);
+    later(10); expect(await d.send()).toMatchObject({ kind: "rejected", reason: "risk-blocked", control: "desk-position-limit" });
   }
 });
 
-it("DEFECT: a desk already holding six opens a seventh and eighth from one proposal", async () => {
+it("a desk already holding six opens nothing more, though each account has room", async () => {
   const d = boot(2, { ...SIX, maxOpenPositions: 4 });
   for (let i = 0; i < 3; i += 1) { later(10); await d.send(); }
   expect(await d.gold()).toBe(6);
-  later(10); expect((await d.send()).kind).toBe("accepted"); expect(await d.gold()).toBe(8);
+  later(10); expect(await d.send()).toMatchObject({ control: "desk-position-limit" }); expect(await d.gold()).toBe(6);
 });
 
-it("the shipped defaults: two positions a signal, six on one account, twelve on two", async () => {
+it("with one place left, a proposal for two accounts fills the first and refuses the second", async () => {
+  const one = boot(1); await Promise.all(Array.from({ length: 5 }, () => one.send()));
+  const d = boot(2, SIX, { positions: (await one.state()).positions });
+  later(10); expect((await d.send()).kind).toBe("accepted");
+  const s = await d.state();
+  expect(s.positions).toHaveLength(6); expect(s.positions[0]!.accountId).toBe("acc-1");
+  expect(s.positions.filter((p) => p.accountId === "acc-2")).toHaveLength(0);
+});
+
+it("a setup of two is refused whole when one place is left", async () => {
+  const one = boot(1); await Promise.all(Array.from({ length: 5 }, () => one.send()));
+  const d = boot(1, { positionsPerSetup: 2, maxOpenSetups: 9, maxOpenPositions: 9 }, { positions: (await one.state()).positions });
+  later(10); expect(await d.send()).toMatchObject({ control: "desk-position-limit" }); expect(await d.gold()).toBe(5);
+});
+
+it("the shipped defaults: two positions a signal, six on one account and on two", async () => {
   const { positionsPerSetup, maxOpenSetups, maxOpenPositions } = seedDeskData().defaults;
   expect([positionsPerSetup, maxOpenSetups, maxOpenPositions]).toEqual([2, 3, 6]);
-  for (const [n, want] of [[1, 6], [2, 12]] as const) {
+  for (const [n, want] of [[1, 6], [2, 6]] as const) {
     const d = boot(n, { positionsPerSetup, maxOpenSetups, maxOpenPositions });
     for (let i = 0; i < 6; i += 1) { later(10); await d.send(); }
     expect(await d.gold()).toBe(want);
   }
 });
 
-it("DEFECT: the built-in strategy path has the same per-account limit", async () => {
-  const d = boot(3, { ...SIX, maxOpenPositions: 1 }, {}, serialGate(), false);
+it("the built-in strategies share the same six, and accounts entering on one tick get different ids", async () => {
+  const d = boot(8, { ...SIX, maxOpenPositions: 1 }, {}, serialGate(), false);
   io.candles.mockImplementation(async () => book(series("pullback", { now: NOW, mode: "live" })));
   await d.bot.alarm();
-  expect(await d.gold()).toBe(3);
+  expect(await d.gold()).toBe(6);
+  expect(new Set(await d.ids()).size).toBe(6);
+  const seventh = Object.values((await d.state()).accountLoops!["acc-7"]!.decisions ?? {});
+  expect(seventh.map((x) => x.reason)).toContain("desk-position-limit");
 });
 
-it("DEFECT: nothing stops the setting itself being raised above six", async () => {
-  const d = boot(1, { ...SIX, maxOpenSetups: 10, maxOpenPositions: 10 });
-  await Promise.all(Array.from({ length: 20 }, () => d.send()));
-  expect(await d.gold()).toBe(10);
+it("no setting raises it: not the defaults, and not one for the symbol", async () => {
+  const TEN = { ...SIX, maxOpenSetups: 10, maxOpenPositions: 10 };
+  for (const overrides of [{}, { "symbol:XAUUSD": TEN }]) {
+    const d = boot(1, TEN, { overrides: overrides as never });
+    await Promise.all(Array.from({ length: 20 }, () => d.send()));
+    expect(await d.gold()).toBe(6);
+  }
 });
 
-it("DEFECT: a six set only for XAUUSD is ignored", async () => {
-  const d = boot(1, { ...SIX, maxOpenSetups: 9, maxOpenPositions: 9 }, { overrides: { "symbol:XAUUSD": SIX } as never });
-  await Promise.all(Array.from({ length: 20 }, () => d.send()));
-  expect(await d.gold()).toBe(9);
+it("other symbols are left to the account limits", async () => {
+  const d = boot(1, { ...SIX, maxOpenSetups: 9, maxOpenPositions: 9 });
+  const euro = () => d.body({ symbol: "EURUSD", stopLoss: 1.05, takeProfits: [1.2] });
+  for (let i = 0; i < 8; i += 1) { later(10); await d.send(euro()); }
+  expect((await d.state()).positions).toHaveLength(8);
 });
 
-it("other symbols use up the same six", async () => {
+it("an account's own limit still counts every symbol", async () => {
   const d = boot(1);
   for (let i = 0; i < 3; i += 1) { later(10); expect((await d.send(d.body({ symbol: "EURUSD", stopLoss: 1.05, takeProfits: [1.2] }))).kind).toBe("accepted"); }
   for (let i = 0; i < 5; i += 1) { later(10); await d.send(); }
@@ -181,25 +206,26 @@ const resting = async (d: ReturnType<typeof boot>, n: number) => {
   return Array.from({ length: n }, (_, i) => ({ ...p, id: `r${i}`, ticket: `r${i}`, status: "Pending" as const, rules: { kind: "momentum-pullback" } as never, orderType: "Buy Stop" as const, entryPrice: 3755, stopLoss: 3700, openedAt: new Date(NOW - 1000 * (i + 1)).toISOString() }));
 };
 
-it("a waiting order uses a setup slot, but not a position slot", async () => {
-  const orders = await resting(boot(1), 2);
-  const a = boot(1, SIX, { positions: orders });
-  for (let i = 0; i < 9; i += 1) { later(10); await a.send(); }
-  expect(await a.gold()).toBe(4);                                 // 4 open + 2 waiting = 6 setups
-  const b = boot(1, { ...SIX, maxOpenSetups: 20 }, { positions: orders });
-  for (let i = 0; i < 9; i += 1) { later(10); await b.send(); }
-  expect(await b.gold()).toBe(6);                                 // 6 open + 2 waiting
-});
-
-it("DEFECT: waiting orders fill without the limit being checked, giving eight", async () => {
+it("a waiting order holds a place, so filling it cannot make seven", async () => {
   const d = boot(1, { ...SIX, maxOpenSetups: 20 }, { positions: await resting(boot(1), 2) });
   for (let i = 0; i < 9; i += 1) { later(10); await d.send(); }
-  expect(await d.gold()).toBe(6);
+  expect(await d.gold()).toBe(4);
   later(3000); io.quotes.mockResolvedValue(feed(3756)); await d.bot.alarm();
-  expect(await d.gold()).toBe(8);
+  expect(await d.gold()).toBe(6);
 });
 
-it("DEFECT: signals in the same millisecond count as one setup", async () => {
+it("a desk stored with too many waiting orders fills them only as places free up", async () => {
+  const orders = await resting(boot(1), 2);
+  const full = boot(1); await Promise.all(Array.from({ length: 5 }, () => full.send()));
+  const d = boot(1, SIX, { positions: [...orders, ...(await full.state()).positions] });
+  later(3000); io.quotes.mockResolvedValue(feed(3756)); await d.bot.alarm();
+  expect(await d.gold()).toBe(6);
+  await d.command({ type: "closePosition", id: (await d.state()).positions.find((p) => p.status === "Open")!.id });
+  later(3000); io.quotes.mockResolvedValue(feed(3756)); await d.bot.alarm();
+  expect(await d.gold()).toBe(6); expect((await d.state()).positions.some((p) => p.status === "Pending")).toBe(false);
+});
+
+it("signals in the same millisecond count as one setup, but never pass six positions", async () => {
   const d = boot(1, { ...SIX, maxOpenSetups: 2 });
   await Promise.all(Array.from({ length: 10 }, () => d.send()));
   expect(await d.gold()).toBe(6);
@@ -238,18 +264,29 @@ it("at the limit, stops still work and free their slots", async () => {
   expect(s.positions).toHaveLength(0); expect(s.closedTrades.filter((t) => t.exitReason === "Stop loss")).toHaveLength(6);
 });
 
-it("DEFECT: proposals sharing their first eight characters in the same millisecond share a position id, and closing one removes them all", async () => {
+it("proposals alike in their first eight characters, at the same instant, get their own ids", async () => {
   const d = boot(1);
   await Promise.all(Array.from({ length: 6 }, (_, i) => d.send(d.body({ proposalId: `scalper-${i}` }))));
-  const before = await d.state();
-  expect(before.positions).toHaveLength(6); expect(new Set(before.positions.map((p) => p.id)).size).toBe(1);
-  await d.command({ type: "closePosition", id: before.positions[0]!.id });
+  const all = await d.ids();
+  expect(new Set(all).size).toBe(6);
+  await d.command({ type: "closePosition", id: all[0] });
   const after = await d.state();
-  expect(after.positions).toHaveLength(0); expect(after.closedTrades).toHaveLength(1);   // five vanish with no result
+  expect(after.positions).toHaveLength(5); expect(after.closedTrades).toHaveLength(1);
 });
 
-it("one proposal on two accounts: are the position ids distinct?", async () => {
+it("one proposal on two accounts, two orders each: four different ids", async () => {
   const d = boot(2, { ...SIX, positionsPerSetup: 2 }); await d.send();
-  const { positions } = await d.state();
-  expect(new Set(positions.map((p) => p.id)).size).toBe(positions.length);
+  expect(new Set(await d.ids()).size).toBe(4);
+});
+
+it("positions already stored under one id are closed one at a time, on the right account", async () => {
+  const d0 = boot(2); await d0.send();
+  const same = (await d0.state()).positions.map((p) => ({ ...p, id: "pos-same" }));
+  const one = boot(2, SIX, { positions: same });
+  await one.command({ type: "closePosition", id: "pos-same" });
+  expect((await one.state()).positions).toHaveLength(1); expect((await one.state()).closedTrades).toHaveLength(1);
+  const all = boot(2, SIX, { positions: same });
+  await all.command({ type: "closeAllPositions", accountId: "acc-1" });
+  const s = await all.state();
+  expect(s.positions.map((p) => p.accountId)).toEqual(["acc-2"]); expect(s.closedTrades.map((t) => t.accountId)).toEqual(["acc-1"]);
 });

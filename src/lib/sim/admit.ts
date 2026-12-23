@@ -1,6 +1,7 @@
 import { frozenValuation, type FrozenValuation } from "../valuation";
 import { computeMetrics } from "../metrics";
 import { symbolMeta } from "../mock/symbols";
+import { overDeskLimit } from "../risk/desk-limit";
 import { isSafe, resolveRules } from "../risk/resolve";
 import { automationPermitted, type AutomationRefusal } from "../compliance/eligibility";
 import type {
@@ -165,6 +166,8 @@ export type AdmissionBlock =
   | "account-not-connected"
   | "max-open-positions"
   | "max-open-setups"
+  /** The whole desk is full on this symbol, over every account together. */
+  | "desk-position-limit"
   | "max-trades-per-hour"
   | "max-orders-per-minute"
   | "cooldown"
@@ -436,6 +439,12 @@ export type SymbolGate =
  * stored, and then ignored by the only code that opens positions.
  */
 export function symbolGate(ctx: AdmissionContext, gate: Extract<AccountGate, { kind: "ok" }>, symbol: string): SymbolGate {
+  // The one limit that looks past this account. `ctx.positions` is the whole
+  // book, with whatever earlier accounts opened in this same step.
+  if (overDeskLimit(ctx.positions, symbol, ordersPerSetup(gate.rules))) {
+    return { kind: "blocked", reason: "desk-position-limit" };
+  }
+
   const price = ctx.prices[symbol];
   if (price === undefined || !Number.isFinite(price)) {
     return { kind: "blocked", reason: "symbol-not-priced" };
@@ -507,9 +516,15 @@ export interface BuildInput {
   origin?: PositionOrigin;
   /** Present only when a built-in strategy decided this entry. */
   rulesUsed?: RulesUsed;
-  /** Distinguishes one setup's orders from another's at the same instant. */
-  idSuffix?: string;
+  /**
+   * What tells this setup from any other on the account in the same
+   * millisecond: the whole proposal id, or the symbol. Must not contain ":".
+   */
+  setupKey: string;
 }
+
+/** How many orders one setup opens. The limit and the builder must agree. */
+const ordersPerSetup = (rules: RiskRuleSet): number => Math.max(1, rules.positionsPerSetup);
 
 /**
  * Builds the simulated orders for one setup.
@@ -520,12 +535,13 @@ export interface BuildInput {
 export function buildPositions(input: BuildInput): SimulatedPosition[] {
   const meta = symbolMeta(input.symbol);
   const stamp = input.now.toString(36);
-  const suffix = input.idSuffix ? `-${input.idSuffix}` : "";
   const opened: SimulatedPosition[] = [];
 
-  for (let i = 0; i < Math.max(1, input.rules.positionsPerSetup); i += 1) {
+  for (let i = 0; i < ordersPerSetup(input.rules); i += 1) {
     opened.push({
-      id: `pos-${stamp}${suffix}-${i}`,
+      // Closing and editing find a position by this alone, so it must be unique
+      // over every account.
+      id: `pos-${stamp}:${input.account.id}:${input.setupKey}-${i}`,
       ticket: `${48_300_000 + (input.now % 90_000)}${i}`,
       accountId: input.account.id,
       symbol: input.symbol,

@@ -613,12 +613,8 @@ function admitOnRoute(
     pipSize: meta.pipSize,
     now,
     origin,
-    // Two proposals admitted in the same millisecond would otherwise collide
-    // on id. The proposal id is unique by contract, so a slice of it is too.
-    // The account id joins it because one proposal can now open on several
-    // accounts in the same millisecond, which would collide on the slice
-    // alone.
-    idSuffix: `${proposal.proposalId.slice(0, 8)}-${route.accountId}`,
+    // Whole: only the full id is unique by contract, a slice of it is not.
+    setupKey: proposal.proposalId,
   });
 
   return {
