@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 const policy = vi.hoisted(() => ({ real: false }));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 vi.mock("../strategy/approvals", async (original) => {
   const real = await original<typeof import("../strategy/approvals")>();
   const open = await import("../strategy/approvals-fixture");

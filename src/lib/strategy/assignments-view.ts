@@ -18,25 +18,6 @@
 import type { BrokerAccount, ProviderPolicy, StrategyProfile } from "../types";
 import type { AssignmentBlock, StrategyAssignment } from "./assignment";
 
-/* ------------------------------------------------------------ legacy view */
-
-/**
- * Does this strategy have real assignment records, or only legacy
- * `accountIds`?
- *
- * A strategy written before A3 has `accountIds` and no assignments. It must
- * keep working — §3.4 forbids both silently dropping its accounts and
- * silently inventing configured assignments for them with fabricated
- * fingerprints. So it keeps using its `accountIds` verbatim, and the operator
- * is shown that those are legacy until they choose to configure them.
- */
-export function hasAssignments(
-  strategyId: string,
-  assignments: readonly StrategyAssignment[],
-): boolean {
-  return assignments.some((a) => a.strategyId === strategyId);
-}
-
 /**
  * A read-only stand-in for a legacy account assignment.
  *

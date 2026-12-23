@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { validateProposal } from "@/lib/engine/proposal";
-import type { EngineErrorBody, ProposalRecord } from "@/lib/engine/types";
+import type { EngineErrorBody } from "@/lib/engine/types";
 import { deskExists } from "@/lib/engine/desks";
 import { DESK_NOT_AUTHORIZED, deskAuthorized } from "@/lib/engine/authorization";
 import { d1NonceStore, engineTokenFrom, verifyEngineRequest } from "@/lib/engine/verify";

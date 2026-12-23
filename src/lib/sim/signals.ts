@@ -10,7 +10,6 @@ import type {
   StrategyProfile,
 } from "../types";
 import { candleKey, checkSeries, type CandleBook } from "../strategy/market-data";
-import type { StrategyApprovals } from "../strategy/approvals";
 import { strategyRefusal } from "../strategy/entry-policy";
 import type { StrategyParameters } from "../strategy/parameters";
 import { assess, barsNeeded, rulesConfigured } from "../strategy/rules";
@@ -92,8 +91,6 @@ export interface SignalInput {
   news?: NewsInput;
   /** Which assignment supplied the configuration, for the record only. */
   assignment?: { id: string; configFingerprint: string } | null;
-  /** The offline replay only. Absent, the desk's own approvals decide. */
-  approvals?: StrategyApprovals;
 }
 
 export interface SignalResult {
@@ -205,7 +202,6 @@ export function generateSignals(input: SignalInput): SignalResult {
     now,
     providers,
     operatorId,
-    approvals: input.approvals,
   };
 
   const gate = accountGate(ctx, { allowAnyEligibleAccount: true });

@@ -14,7 +14,7 @@ import { Badge, PaperBadge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { InlineNote } from "@/components/ui/Misc";
-import { STATE_STYLE } from "@/components/shell/BotStatePill";
+import { STATE_STYLE } from "@/components/bot/botStateStyle";
 import { PreflightChecklist } from "@/components/bot/PreflightChecklist";
 import { AlertIcon, CheckIcon } from "@/components/shell/Icons";
 

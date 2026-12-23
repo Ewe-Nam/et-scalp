@@ -163,14 +163,6 @@ export function BotControls({
 
   const silenced = ACTION_ORDER.filter((a) => confirmSkips[a]);
 
-  // Shown in every mode where it can do something, and nowhere else.
-  const closeAll =
-    openCount > 0 ? (
-      <Button variant="danger" onClick={() => setPending("close-all")}>
-        Close all
-      </Button>
-    ) : null;
-
   return (
     <Card>
       <CardHeader

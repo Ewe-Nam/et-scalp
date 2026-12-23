@@ -1,22 +1,14 @@
 import type { SimulatedPosition, StrategyProfile } from "../types";
-import { STRATEGY_APPROVALS, type StrategyApprovals } from "./approvals";
+import { STRATEGY_APPROVALS } from "./approvals";
 
 /** Why a strategy type may not open a position. Retirement covers entries only. */
 export type StrategyRefusal = "strategy-retired" | "strategy-not-approved";
 
-/**
- * May this strategy type open an automated position? Null means yes.
- *
- * `approvals` is for the offline replay, which has to be able to run retired
- * rules. The desk never passes it.
- */
-export function strategyRefusal(
-  kind: unknown,
-  approvals: StrategyApprovals = STRATEGY_APPROVALS,
-): StrategyRefusal | null {
+/** May this strategy type open an automated position? Null means yes. No caller can supply its own list. */
+export function strategyRefusal(kind: unknown): StrategyRefusal | null {
   if (typeof kind !== "string") return "strategy-not-approved";
-  if (approvals.retired.includes(kind)) return "strategy-retired";
-  return approvals.approved.includes(kind) ? null : "strategy-not-approved";
+  if (STRATEGY_APPROVALS.retired.includes(kind)) return "strategy-retired";
+  return STRATEGY_APPROVALS.approved.includes(kind) ? null : "strategy-not-approved";
 }
 
 /**

@@ -31,7 +31,7 @@ import { mutateDesk, type DeskStore, type Gate } from "./critical";
 import { resolveDeskOwner, SESSION_OWNER_HEADER } from "./identity";
 import { fingerprintConfig } from "../strategy/assignment";
 import { applyFingerprintBlocks, describeCheck, verifyStoredAssignments } from "../strategy/verify";
-import type { BackupStore, MigrationFailure } from "./backup";
+import type { BackupStore } from "./backup";
 import { countTick, ensureSchema, rollbackTo, systemNow } from "./schema";
 import { rollupBotState } from "./loops";
 import type { CommandContext, DeskCommand, DeskData, DeskSnapshot } from "./types";
@@ -139,9 +139,6 @@ export class DeskBot extends DurableObject<Env> {
    */
   private ready = false;
 
-  /** The recorded refusal, when this desk's migration would not go through. */
-  private migrationFailure: MigrationFailure | null = null;
-
   /**
    * Whether a backup may be on disk, so a quiet tick costs no `list`.
    *
@@ -217,7 +214,6 @@ export class DeskBot extends DurableObject<Env> {
         return;
       case "refused":
       case "already-refused":
-        this.migrationFailure = outcome.failure;
         // A refusal always leaves its backup behind, so there is one to
         // sweep for — and a desk in this state keeps running on the old
         // schema, which has no `accountLoops` and therefore takes no new
@@ -332,7 +328,6 @@ export class DeskBot extends DurableObject<Env> {
       (data) => {
         this.replaced(data);
         this.ready = false;
-        this.migrationFailure = null;
       },
     );
     if (!outcome.ok) return outcome;

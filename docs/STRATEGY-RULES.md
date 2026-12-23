@@ -1,52 +1,35 @@
 # Strategy rules and data requirements
 
-What the built-in strategies do, what each configuration field means, and what
-data they need. **Paper trading only.** Nothing here reaches a broker, and
-nothing here is a claim that a rule is profitable. The thresholds were not
-fitted to any data. What they did on historical gold prices is in the
-[04G.1 and 04G.2 report](MASTER-04G.1-04G.2-COMBINED-REPORT.md).
+What each configuration field means and what data an entry needs. **Paper
+trading only.** Nothing here reaches a broker, and nothing here is a claim of
+profit.
 
-Code: `src/lib/strategy/` (`rules.ts`, `parameters.ts`, `sessions.ts`,
+Code: `src/lib/strategy/` (`entry-rules.ts`, `rules.ts`, `parameters.ts`, `sessions.ts`,
 `market-data.ts`, `decision.ts`, `defaults.ts`), called from
 `src/lib/sim/signals.ts`. The economic calendar is in `src/lib/news/`.
 
-> **Retired (Master 05.1).** Momentum pullback, mean reversion and breakout may
-> not open positions on the desk. The rules below are kept for research and the
-> replay. Approval lives only in `src/lib/strategy/approvals.ts`, which approves
-> nothing. See the
-> [05.1 report](MASTER-05.1-STRATEGY-RETIREMENT-ENFORCEMENT-REPORT.md).
+> **There are no built-in strategies.** Momentum pullback, mean reversion and
+> breakout were retired in Master 05 and their code has been removed. Their exact
+> rules are in this file at commit `6d3a5d2`, and their results in the
+> [Master 05 report](MASTER-05-STRATEGY-PERFORMANCE-AND-EDGE-REPORT.md).
+> Approval lives only in `src/lib/strategy/approvals.ts`, which approves nothing.
 
 ## Status of the thresholds
 
-The operator approved the numbers below on 2026-12-22, **for paper-trading
-evaluation only**, as `approved-paper-1`. `ACTIVE_PARAMETERS` in `parameters.ts`
-points at them, and every decision and journal record carries that name. The
-approval does not cover live trading.
+The operator approved the filter values below on 2026-12-22, **for paper-trading
+evaluation only**, as `approved-paper-1`. Every decision and journal record
+carries that name. A changed number is a new specification: it needs a new
+`version` and its own approval. If `ACTIVE_PARAMETERS` were `null`, every
+built-in entry would be refused with `parameters-not-approved`.
 
-A changed number is a new specification: it needs a new `version` and its own
-approval. If `ACTIVE_PARAMETERS` were `null`, every built-in entry would be
-refused with `parameters-not-approved`.
-
-## The three rules
-
-Written for a buy; a sell is the same rule on the mirrored prices. Only
-completed bars are read. "ATR" is the simple average of the last 14 true
-ranges. Where two values are given, the first applies at entry sensitivity 1
-(selective) and the second at 10 (permissive), linear in between.
-
-| Strategy | The desk's own words | Conditions, all required |
-|---|---|---|
-| Momentum pullback | "Enters with the prevailing move after a shallow retracement. Needs a clear trend leg, then a pullback that holds above the prior structure." | In the 20 bars before the signal bar: a leg from the lowest low to the highest high of at least **4 → 2 ATR**; since the high, a retracement of at least **20%** and at most **38.2% → 61.8%** of the leg; the pullback low stays above the start of the leg; the signal bar closes up and above the previous bar's high. |
-| Mean reversion | "Fades stretched moves back toward a short-term average." | The close is at least **2.5 → 1.5** standard deviations below its **20**-bar average. |
-| Breakout | "Takes range breaks and retests once volatility expands." | *Break:* the signal bar closes above the high of the **20** bars before it, with a true range of at least **2.0 → 1.2 ATR**. *Or retest:* such a break within the last **5** bars, no close back inside since, and the signal bar comes within **0.25 ATR** of the level and closes up. |
-
-If the bars satisfy the buy and the sell at once, no entry is taken.
+A rule is written for a buy; a sell is the same rule on the mirrored prices. Only
+completed bars are read. If the bars satisfy both at once, no entry is taken.
 
 ## Configuration fields
 
 | Field | Effect |
 |---|---|
-| `kind` | Which rule above. |
+| `kind` | Which rule in `entry-rules.ts`. |
 | `symbols` | Examined in alphabetical order; at most one entry per account per step. The stored order has no effect, because the fingerprint treats symbols as a set. |
 | `direction` | A setup on the other side is refused. |
 | `timeframe` | Which candles are read: 1m, 5m or 15m. |
@@ -57,7 +40,7 @@ If the bars satisfy the buy and the sell at once, no entry is taken.
 | `spreadLimitPoints` | The tighter of this and the resolved risk rule. On a live feed a missing spread refuses. |
 | `cooldownSeconds` | Time since this account's last entry, on any symbol, open or closed. Read from the stored book, so it survives a restart. |
 | `newsBlackout` | While on, an entry needs a current economic calendar and no relevant event inside its window. **Without a calendar, no automated entry is taken.** While off, **entries have no protection from news**; each one is recorded with `newsBlackout: false` and `newsProtection: none`. See below. |
-| `entrySensitivity` | Moves the graded thresholds above. Raising it can only loosen the strategy's own entry conditions. |
+| `entrySensitivity` | 1 (selective) to 10 (permissive). Passed to the rule. |
 
 One entry per account, strategy and symbol for each completed bar.
 
@@ -131,7 +114,7 @@ unrated.
 |---|---|---|
 | Price | OANDA practice quotes, top of book | missing; no bid or no ask; crossed, zero or undated; finer than the instrument's stated precision; over 20 s old; marked not tradeable; or the feed is failing |
 | Spread | The same quote, ask minus bid, to 0.1 point | missing on a live feed, or above the limit. 55.1 is above 55 |
-| Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule needs (up to 115); newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
+| Candles | OANDA practice, mid prices, 400 bars | missing; malformed or out of order; fewer than the rule and filters need; newest completed bar overdue by more than 60 s; the two newest bars not adjacent |
 | News events | FMP calendar, not connected | blackout is on and the calendar is missing, stale, invalid or incomplete |
 
 - The forming bar is never read.
@@ -146,8 +129,7 @@ A gold point is 0.01, so 55 points is $0.55. OANDA's own "pip" for gold is also
 
 ## How paper orders are filled
 
-`src/lib/sim/execution.ts` prices every simulated order, for the desk and for
-the historical replay. The model is `paper-exec-1`.
+`src/lib/sim/execution.ts` prices every simulated order. The model is `paper-exec-1`.
 
 | Order | Long | Short | Slippage |
 |---|---|---|---|
@@ -170,11 +152,6 @@ the historical replay. The model is `paper-exec-1`.
   targets are not being checked, and once more when they are again.
 - A position priced by the market is never filled on the desk's modelled prices.
 - Commission, swaps, partial fills and rejected orders are not modelled.
-
-In a replay the order of prices inside a one-minute bar is unknown. The bar is
-read as open, then the worse extreme for that position, then the better, then
-close. A stop crossed inside a bar fills at its level plus slippage; one crossed
-between bars fills at the next open.
 
 ## Where decisions are recorded
 

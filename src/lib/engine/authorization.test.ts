@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_ENGINE_ID,
   DESK_NOT_AUTHORIZED,
-  authorizedDesks,
   deskAuthorized,
   engineIdentityFor,
   wellFormedDeskId,
@@ -157,22 +156,6 @@ describe("desk authorization", () => {
     await deskAuthorized(d, "default", "desk-own");
     expect(d.queries[0]!.sql).toContain("engine_id = ? AND desk_id = ?");
     expect(d.queries[0]!.values).toEqual(["default", "desk-own"]);
-  });
-});
-
-describe("listing an engine's desks", () => {
-  it("returns only that engine's grants", async () => {
-    const d = grants([
-      ["default", "desk-own"],
-      ["other-engine", "desk-theirs"],
-    ]);
-    expect(await authorizedDesks(d, "default")).toEqual(["desk-own"]);
-  });
-
-  it("returns nothing when the lookup fails", async () => {
-    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(await authorizedDesks(broken, "default")).toEqual([]);
-    spy.mockRestore();
   });
 });
 

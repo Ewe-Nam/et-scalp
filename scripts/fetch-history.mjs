@@ -1,5 +1,5 @@
 /**
- * Download genuine historical candles from OANDA practice, for offline replay.
+ * Download genuine historical candles from OANDA practice, for offline research.
  *
  *   node scripts/fetch-history.mjs <5m|1m|15m> <from YYYY-MM-DD> <to YYYY-MM-DD> [XAUUSD]
  *
@@ -7,8 +7,7 @@
  * uses. There is no order endpoint here. Credentials come from `.dev.vars` and
  * are never printed.
  *
- * Writes `data/history/<SYMBOL>-<tf>.csv` in the format
- * `src/lib/backtest/dataset.ts` validates, plus a `.json` manifest with the
+ * Writes `data/history/<SYMBOL>-<tf>.csv`, plus a `.json` manifest with the
  * file's SHA-256. The folder is not committed: the data is OANDA's.
  */
 import { createHash } from "node:crypto";

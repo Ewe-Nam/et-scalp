@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 
 import { setAllLoops, syncLoops } from "../desk/loops";
 import { accountGate } from "./admit";
@@ -29,7 +30,7 @@ import {
 } from "./admission-fixtures";
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { book, OPEN_CONFIG, series } from "../strategy/candle-fixtures";
-import { PROPOSED_PARAMETERS } from "../strategy/parameters";
+import { APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type { DeskData } from "../desk/types";
 import type {
   BrokerAccount,
@@ -418,7 +419,7 @@ describe("risk override safety", () => {
       operatorId: TEST_OPERATOR,
       feed: "simulated",
       candles: book(series("pullback", { now: NOW })),
-      parameters: PROPOSED_PARAMETERS,
+      parameters: APPROVED_PAPER_PARAMETERS,
     });
     expect(signals.opened).toHaveLength(0);
   });
@@ -515,7 +516,7 @@ describe("both entry paths enforce the same decision", () => {
       operatorId: TEST_OPERATOR,
       feed: "simulated",
       candles: book(series("pullback", { now: NOW })),
-      parameters: PROPOSED_PARAMETERS,
+      parameters: APPROVED_PAPER_PARAMETERS,
     });
 
   it("the signal generator cannot bypass eligibility", () => {
@@ -561,7 +562,7 @@ describe("both entry paths enforce the same decision", () => {
       operatorId: TEST_OPERATOR,
       feed: "simulated",
       candles: book(series("pullback", { now: NOW })),
-      parameters: PROPOSED_PARAMETERS,
+      parameters: APPROVED_PAPER_PARAMETERS,
     });
     // acc-2 is eligible and assigned, and must NOT be used as a substitute
     // for the account the operator actually selected.
@@ -676,7 +677,7 @@ describe("regression", () => {
       operatorId: TEST_OPERATOR,
       feed: "simulated",
       candles: book(series("pullback", { now: NOW })),
-      parameters: PROPOSED_PARAMETERS,
+      parameters: APPROVED_PAPER_PARAMETERS,
     });
     expect(r.opened.length).toBeGreaterThan(0);
     expect(r.opened[0].accountId).toBe("acc-1");

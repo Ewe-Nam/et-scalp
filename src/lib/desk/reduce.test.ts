@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 
 import { setAllLoops, syncLoops } from "./loops";
 import { advance as advanceWith, applyCommand as applyCommandWith, seedDeskData } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
 import { book, series, type Shape } from "../strategy/candle-fixtures";
-import { PROPOSED_PARAMETERS } from "../strategy/parameters";
+import { APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -33,7 +34,7 @@ const advance = (
     candles: book(
       series(shape, { now, mode: data.feed.status === "live" ? "live" : "simulated" }),
     ),
-    parameters: PROPOSED_PARAMETERS,
+    parameters: APPROVED_PAPER_PARAMETERS,
   });
 
 import type { DeskData } from "./types";
@@ -353,12 +354,6 @@ describe("the locked paper-trading rule", () => {
       patch: { name: "Something else" },
     });
     expect(data.rules.find((r) => r.id === rule.id)?.name).toBe(rule.name);
-  });
-
-  it("cannot be removed", () => {
-    const rule = locked()[0]!;
-    const { data } = applyCommand(seedDeskData(), { type: "removeRule", id: rule.id });
-    expect(data.rules.some((r) => r.id === rule.id)).toBe(true);
   });
 });
 

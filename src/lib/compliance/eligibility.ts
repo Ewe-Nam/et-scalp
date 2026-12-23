@@ -647,10 +647,3 @@ export function automationPermitted(
 
   return ALLOW;
 }
-
-/** Short operator-facing summary of an account's automation posture. */
-export function describeAutomation(decision: AutomationDecision): string {
-  return decision.permitted
-    ? "Automation permitted (simulated)."
-    : `Automation not permitted — ${decision.detail}`;
-}

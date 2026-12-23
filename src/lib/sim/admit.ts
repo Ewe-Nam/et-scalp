@@ -16,7 +16,6 @@ import type {
   TakeProfitTarget,
 } from "../types";
 import type { PriceMap } from "./engine";
-import type { StrategyApprovals } from "../strategy/approvals";
 import { strategyRefusal, type StrategyRefusal } from "../strategy/entry-policy";
 import { sideOf, type ExecutableQuote, type Fill } from "./execution";
 
@@ -145,8 +144,6 @@ export interface AdmissionContext {
    * operator reading it is not evidence.
    */
   operatorId: string | null;
-  /** The offline replay only. Absent, the desk's own approvals decide. */
-  approvals?: StrategyApprovals;
 }
 
 /** Why the day stopped, rather than this step. */
@@ -364,7 +361,7 @@ export function accountGate(
    * Every new position passes here, whoever proposed it. After the halts, so
    * retiring a strategy does not stop a loss limit from being noticed.
    */
-  const refusal = strategyRefusal(strategy.kind, ctx.approvals);
+  const refusal = strategyRefusal(strategy.kind);
   if (refusal) return { kind: "blocked", reason: refusal };
 
   /**

@@ -94,7 +94,3 @@ export const STRATEGY_LABEL: Record<StrategyKind, string> = {
   "mean-reversion": "Mean Reversion",
   breakout: "Breakout",
 };
-
-export function titleCase(value: string): string {
-  return value.replace(/(^|[\s-])\w/g, (c) => c.toUpperCase()).replace(/-/g, " ");
-}

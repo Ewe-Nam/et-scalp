@@ -8,9 +8,8 @@ import { QuoteFeedError } from "./types";
 /**
  * Candle history, once, for anything on the server that needs it.
  *
- * Lifted out of `/api/candles` for the same reason `loadQuotes` left
- * `/api/quotes`: the Durable Object needs the same bars with no tab open, and
- * two copies of the cache key and the instrument lookup would drift until the
+ * Shared by `/api/candles` and the Durable Object, which needs the same bars
+ * with no tab open: two copies of the cache key and the instrument lookup would drift until the
  * chart and the bot were looking at different histories.
  *
  * It returns what the venue published or a named failure. There is no

@@ -100,8 +100,6 @@ export function runPreflight({
   ];
 }
 
-export const preflightPassed = (checks: PreflightCheck[]) => checks.every((c) => c.passed);
-
 /**
  * Whether the desk can trust the prices it is marking against.
  *

@@ -1,8 +1,8 @@
 /**
  * What a simulated order pays, and the record of why.
  *
- * One set of rules for the paper desk and for the historical replay: a long
- * buys at the ask and sells at the bid, a short sells at the bid and buys back
+ * One set of rules for every order on the paper desk: a long buys at the ask
+ * and sells at the bid, a short sells at the bid and buys back
  * at the ask. The spread is therefore paid by the prices themselves, once per
  * round trip, and is never subtracted a second time. Slippage is a separate,
  * stated assumption on top.

@@ -1,15 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Candle, StrategyKind, Timeframe } from "../types";
 import { OPEN_CONFIG, series, type Shape } from "./candle-fixtures";
 import { aggregate, checkSeries, TIMEFRAME_MS } from "./market-data";
-import { graded, PROPOSED_PARAMETERS as P } from "./parameters";
+import { APPROVED_PAPER_PARAMETERS as P } from "./parameters";
+
+// Stand-in rules: what is tested is everything around a rule.
+vi.mock("./entry-rules", () => import("./entry-rules-fixture"));
+
 import { assess, atr, barsNeeded, trendOf, type RuleConfig } from "./rules";
 
 /**
- * The entry rules and the candle checks, against bars with a known answer.
- *
- * What is tested is that each rule does what it says. Nothing here measures,
- * or says anything about, whether trading on it would make money.
+ * What every entry rule shares, and the candle checks, against bars with a
+ * known answer.
  */
 
 const NOW = Date.UTC(2026, 0, 2, 12, 0, 0);
@@ -17,106 +19,27 @@ const cfg = (over: Partial<RuleConfig> = {}): RuleConfig => ({ ...OPEN_CONFIG, .
 const bars = (shape: Shape, side: "long" | "short" = "long") =>
   series(shape, { now: NOW, side }).candles;
 
-describe("three different strategies", () => {
-  const verdicts = (shape: Shape) =>
-    Object.fromEntries(
-      (["momentum-pullback", "mean-reversion", "breakout"] as StrategyKind[]).map((kind) => [
-        kind,
-        assess(cfg({ kind }), bars(shape), P).side,
-      ]),
-    );
-
-  it("answer the same bars differently", () => {
-    expect(verdicts("pullback")).toEqual({
-      "momentum-pullback": "long",
-      "mean-reversion": null,
-      breakout: null,
-    });
-    // One bar, opposite trades: the break is bought and the stretch is sold.
-    expect(verdicts("spike")).toEqual({
-      "momentum-pullback": null,
-      "mean-reversion": "short",
-      breakout: "long",
-    });
-    expect(verdicts("retest")).toMatchObject({ breakout: "long" });
-    expect(verdicts("flat")).toEqual({
-      "momentum-pullback": null,
-      "mean-reversion": null,
-      breakout: null,
-    });
+describe("a rule and its two sides", () => {
+  it("finds its setup, and mirrors exactly for a falling market", () => {
+    for (const [kind, shape, side] of [
+      ["momentum-pullback", "pullback", "long"], ["breakout", "spike", "long"], ["mean-reversion", "spike", "short"],
+    ] as const) {
+      expect(assess(cfg({ kind }), bars(shape), P).side).toBe(side);
+      expect(assess(cfg({ kind }), bars(shape, "short"), P).side).toBe(side === "long" ? "short" : "long");
+      expect(assess(cfg({ kind }), bars("flat"), P).side).toBeNull();
+    }
   });
 
-  it("mirror exactly for a falling market", () => {
-    expect(assess(cfg(), bars("pullback", "short"), P).side).toBe("short");
-    expect(assess(cfg({ kind: "breakout" }), bars("spike", "short"), P).side).toBe("short");
-    expect(assess(cfg({ kind: "breakout" }), bars("retest", "short"), P).side).toBe("short");
-    expect(assess(cfg({ kind: "mean-reversion" }), bars("spike", "short"), P).side).toBe("long");
-  });
-
-  it("give the same answer to the same bars every time", () => {
+  it("gives the same answer to the same bars every time", () => {
     const first = assess(cfg(), bars("pullback"), P);
     for (let i = 0; i < 20; i += 1) expect(assess(cfg(), bars("pullback"), P)).toEqual(first);
   });
 
-  it("report the conditions behind a refusal", () => {
+  it("reports the conditions behind a refusal", () => {
     const a = assess(cfg(), bars("flat"), P);
     expect(a.reason).toBe("no-setup");
-    expect(a.conditions["long.clearLeg"]).toBe(false);
-    expect(typeof a.conditions["long.legAtr"]).toBe("number");
-  });
-});
-
-describe("each condition is needed", () => {
-  const edit = (shape: Shape, change: (b: Candle[]) => void) => {
-    const b = bars(shape);
-    change(b);
-    return b;
-  };
-  const last = (b: Candle[]) => b[b.length - 1];
-
-  it("pullback: no entry until a bar closes back above the previous one", () => {
-    const b = bars("pullback").slice(0, -1);
-    const a = assess(cfg(), b, P);
-    expect(a.side).toBeNull();
-    expect(a.conditions["long.pulledBack"]).toBe(true);
-    expect(a.conditions["long.resumed"]).toBe(false);
-  });
-
-  it("pullback: no entry when the retracement is no longer shallow", () => {
-    const b = edit("pullback", (x) => {
-      const unit = 1.5;
-      x[x.length - 2].low -= 4 * unit;
-    });
-    const a = assess(cfg(), b, P);
-    expect(a.side).toBeNull();
-    expect(a.conditions["long.shallow"]).toBe(false);
-  });
-
-  it("breakout: a close outside the range without expansion is not a break", () => {
-    const b = edit("spike", (x) => {
-      const range = x.slice(-21, -1);
-      const top = Math.max(...range.map((c) => c.high));
-      Object.assign(last(x), { close: top + 0.01, high: top + 0.02 });
-    });
-    const a = assess(cfg({ kind: "breakout" }), b, P);
-    expect(a.conditions["long.closedOutside"]).toBe(true);
-    expect(a.side).toBeNull();
-  });
-
-  it("breakout: a wick outside the range is not a break", () => {
-    const b = edit("spike", (x) => {
-      last(x).close = last(x).open;
-    });
-    expect(assess(cfg({ kind: "breakout" }), b, P).side).toBeNull();
-  });
-
-  it("breakout: a retest fails once a bar closes back inside", () => {
-    const b = edit("retest", (x) => {
-      const mid = x[x.length - 2];
-      mid.close -= 6;
-      mid.low = mid.close - 0.1;
-    });
-    expect(assess(cfg({ kind: "breakout" }), b, P).conditions["long.retest"]).toBe(false);
+    expect(a.conditions["long.match"]).toBe(false);
+    expect(typeof a.conditions["long.expansion"]).toBe("number");
   });
 });
 
@@ -151,24 +74,8 @@ describe("the filters", () => {
     expect(assess(cfg(), bars("pullback"), tight(3, 9)).side).toBe("long");
   });
 
-  it("sensitivity only ever loosens", () => {
-    for (const kind of ["momentum-pullback", "mean-reversion", "breakout"] as StrategyKind[]) {
-      for (const shape of ["pullback", "spike", "retest", "flat"] as Shape[]) {
-        const matched = Array.from({ length: 10 }, (_, i) => {
-          const a = assess(cfg({ kind, entrySensitivity: i + 1 }), bars(shape), P);
-          return a.side !== null;
-        });
-        expect(matched, `${kind} on ${shape}`).toEqual([...matched].sort());
-      }
-    }
-    expect(graded(P.meanReversion.minDeviations, 1)).toBe(2.5);
-    expect(graded(P.meanReversion.minDeviations, 10)).toBe(1.5);
-  });
-
-  it("sensitivity changes a decision", () => {
-    const picky = { ...P, breakout: { ...P.breakout, minExpansion: { selective: 9, permissive: 2 } } };
-    const at = (entrySensitivity: number) =>
-      assess(cfg({ kind: "breakout", entrySensitivity }), bars("spike"), picky).side;
+  it("passes sensitivity to the rule", () => {
+    const at = (entrySensitivity: number) => assess(cfg({ kind: "breakout", entrySensitivity }), bars("spike"), P).side;
     expect(at(1)).toBeNull();
     expect(at(10)).toBe("long");
   });

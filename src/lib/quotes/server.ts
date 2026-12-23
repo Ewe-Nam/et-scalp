@@ -6,16 +6,8 @@ import { CANONICAL_SYMBOLS, fetchQuotes } from "./providers/oanda";
 /**
  * Reading the price feed, once, for anything on the server that needs it.
  *
- * This used to live inside the `/api/quotes` route handler, which was fine
- * while a browser tab was the only thing that ever asked. The bot runs in a
- * Durable Object now and has to price its own positions with no tab open, so
- * the work had to come out of the route. Two copies would have been the worse
- * outcome by far: the cache key, the instrument resolution and the failure
- * taxonomy all have to agree, or the desk and the bot end up marking the same
- * position against different numbers.
- *
- * The route is now a thin wrapper around this. The Durable Object calls it
- * directly.
+ * Called by the desk's Durable Object, which has to price its own positions
+ * with no tab open.
  */
 
 /** Quotes are cached briefly so several readers make one upstream call. */
@@ -92,12 +84,4 @@ export async function loadQuotes(signal?: AbortSignal): Promise<QuoteResult> {
     console.error("[quotes] unexpected failure", error);
     return { ok: false, kind: "unavailable" };
   }
-}
-
-/** HTTP status for a failure kind, for the route that still serves quotes. */
-export function statusForFailure(kind: QuoteFailureKind): number {
-  if (kind === "not-configured") return 503;
-  if (kind === "rate-limited") return 429;
-  if (kind === "unauthorized" || kind === "misconfigured") return 502;
-  return 503;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import type { Tone } from "./Badge";
 
@@ -75,38 +75,6 @@ export function Meter({
   );
 }
 
-export function Disclosure({
-  summary,
-  children,
-  className,
-}: {
-  summary: ReactNode;
-  children: ReactNode;
-  className?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={className}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted transition hover:text-fg"
-      >
-        <svg
-          viewBox="0 0 12 12"
-          className={cn("h-3 w-3 transition-transform", open && "rotate-90")}
-          aria-hidden
-        >
-          <path d="M4.5 3 8 6l-3.5 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        {summary}
-      </button>
-      {open ? <div className="mt-2">{children}</div> : null}
-    </div>
-  );
-}
-
 export function KeyValueGrid({
   rows,
   className,
@@ -160,8 +128,4 @@ export function InlineNote({
       <span className="min-w-0">{children}</span>
     </div>
   );
-}
-
-export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-md bg-surface-3", className)} />;
 }

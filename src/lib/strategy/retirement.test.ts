@@ -15,6 +15,8 @@ vi.mock("./approvals", async (original) => {
   return { get STRATEGY_APPROVALS() { return swap.to ?? real.STRATEGY_APPROVALS; } };
 });
 
+vi.mock("./entry-rules", () => import("./entry-rules-fixture"));
+
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { accountFixture, PROVIDER, strategyFixture } from "../desk/a4-fixtures";
 import { loopFor, setAllLoops, syncLoops } from "../desk/loops";
@@ -107,21 +109,23 @@ describe("the policy", () => {
   });
 
   it("lets retirement win over approval", () => {
-    expect(strategyRefusal("breakout", { approved: ["breakout"], retired: ["breakout"] })).toBe("strategy-retired");
+    swap.to = { approved: ["breakout"], retired: ["breakout"] };
+    expect(strategyRefusal("breakout")).toBe("strategy-retired");
   });
 
-  it("is overridden only by the offline replay", () => {
+  it("cannot be overridden by anything in the app, and the retired rules are gone", async () => {
     const files = readdirSync("src", { recursive: true, encoding: "utf8" })
       .map((f) => f.replaceAll("\\", "/"))
       .filter((f) => /\.tsx?$/.test(f) && !f.endsWith(".test.ts"));
     const using = (what: RegExp) => files.filter((f) => what.test(readFileSync(`src/${f}`, "utf8"))).sort();
-    expect(using(/approvals-fixture/)).toEqual([]);
+    expect(using(/approvals-fixture|entry-rules-fixture/)).toEqual([]);
     // Everything that so much as names an approvals value.
     expect(using(/approvals/i)).toEqual([
-      "lib/backtest/replay.ts", "lib/sim/admit.ts", "lib/sim/signals.ts",
-      "lib/strategy/approvals-fixture.ts", "lib/strategy/approvals.ts", "lib/strategy/entry-policy.ts",
+      "lib/strategy/approvals-fixture.ts", "lib/strategy/approvals.ts",
+      "lib/strategy/entry-policy.ts", "lib/strategy/entry-rules.ts",
     ]);
-    expect(using(/from "[^"]*backtest\//).filter((f) => !f.startsWith("lib/backtest/"))).toEqual([]);
+    const real = await vi.importActual<typeof import("./entry-rules")>("./entry-rules");
+    expect(real.ENTRY_RULES).toEqual({});
   });
 });
 

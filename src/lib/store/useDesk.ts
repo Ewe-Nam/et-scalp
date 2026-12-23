@@ -10,19 +10,14 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import type {
   BotState,
   BrokerAccount,
-  ComplianceProfile,
   ComplianceRule,
   ComplianceStatus,
   RuleKey,
-  ClosedTrade,
-  DeskAlert,
   JournalEvent,
   JournalEventType,
-  RiskOverrideMap,
   RiskRuleSet,
   PlatformAutomation,
   Platform,
-  ProviderPolicy,
   RiskScopeKind,
   Severity,
   SimulatedPosition,
@@ -110,15 +105,11 @@ export interface DeskState extends DeskSnapshot {
   upsertAccount: (account: BrokerAccount) => void;
   removeAccount: (id: string) => void;
   toggleAccount: (id: string, enabled: boolean) => void;
-  /** Writes the operator-maintained compliance profile for a prop-firm account. */
-  setAccountCompliance: (id: string, profile: ComplianceProfile | undefined) => void;
   /** Operator opt-in to the simulated bot controls for one account. */
   setAutomationEnabled: (id: string, enabled: boolean) => void;
 
-  upsertRule: (rule: ComplianceRule) => void;
   toggleRule: (id: string, enabled: boolean) => void;
   setRuleValue: (id: string, patch: Partial<ComplianceRule>) => void;
-  removeRule: (id: string) => void;
   resetRules: () => void;
   /** Operator override of a provider's per-platform automation policy. */
   setPlatformPolicy: (providerId: string, platform: Platform, automation: PlatformAutomation) => void;
@@ -133,7 +124,6 @@ export interface DeskState extends DeskSnapshot {
   renameStrategy: (id: string, name: string) => void;
   removeStrategy: (id: string) => void;
 
-  setDefaults: (patch: Partial<RiskRuleSet>) => void;
   setNewsPolicy: (policy: Omit<NewsPolicy, "version">) => void;
   setOverride: (kind: RiskScopeKind, key: string | undefined, patch: Partial<RiskRuleSet>) => void;
   clearOverrideField: (kind: RiskScopeKind, key: string | undefined, field: keyof RiskRuleSet) => void;
@@ -317,16 +307,12 @@ export const useDesk = create<DeskState>()(
           dispatch({ type: "removeAccount", id });
         },
         toggleAccount: (id, enabled) => dispatch({ type: "toggleAccount", id, enabled }),
-        setAccountCompliance: (id, compliance) =>
-          dispatch({ type: "setAccountCompliance", id, compliance }),
         setAutomationEnabled: (id, enabled) =>
           dispatch({ type: "setAutomationEnabled", id, enabled }),
 
         /* --- compliance rules ------------------------------------- */
-        upsertRule: (rule) => dispatch({ type: "upsertRule", rule }),
         toggleRule: (id, enabled) => dispatch({ type: "toggleRule", id, enabled }),
         setRuleValue: (id, patch) => dispatch({ type: "setRuleValue", id, patch }),
-        removeRule: (id) => dispatch({ type: "removeRule", id }),
         resetRules: () => dispatch({ type: "resetRules" }),
         setPlatformPolicy: (providerId, platform, automation) =>
           dispatch({ type: "setPlatformPolicy", providerId, platform, automation }),
@@ -404,7 +390,6 @@ export const useDesk = create<DeskState>()(
         },
 
         /* --- risk ------------------------------------------------- */
-        setDefaults: (patch) => dispatch({ type: "setDefaults", patch }),
         setNewsPolicy: (policy) => dispatch({ type: "setNewsPolicy", policy }),
         setOverride: (kind, key, patch) => dispatch({ type: "setOverride", kind, key, patch }),
         clearOverrideField: (kind, key, field) =>

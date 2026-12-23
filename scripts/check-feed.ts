@@ -8,10 +8,10 @@
  * summaries, not prices, because the data is OANDA's.
  */
 import fs from "node:fs";
-import { spreadSessions, spreadStats } from "../src/lib/backtest/spreads";
 import { fetchCandles, fetchQuotes, resolveInstruments } from "../src/lib/quotes/providers/oanda";
 import { fromFeed, quoteProblem, spreadPoints } from "../src/lib/sim/execution";
 import { checkSeries } from "../src/lib/strategy/market-data";
+import { sessionOpen } from "../src/lib/strategy/sessions";
 
 const minutes = Number(process.argv[2] ?? 1);
 const vars = Object.fromEntries(
@@ -57,7 +57,7 @@ do {
     if (q) {
       ages.push(now - q.quotedAt);
       ticks.add(q.quotedAt);
-      for (const s of spreadSessions(now)) by.set(s, [...(by.get(s) ?? []), spreadPoints("XAUUSD", q.bid, q.ask)]);
+      for (const s of ["Tokyo", "London", "New York"] as const) if (sessionOpen(s, now)) by.set(s, [...(by.get(s) ?? []), spreadPoints("XAUUSD", q.bid, q.ask)]);
     }
   } catch (error) {
     failures += 1;
@@ -69,4 +69,7 @@ do {
 ages.sort((a, b) => a - b);
 console.log(new Date(started).toISOString(), "to", new Date().toISOString());
 console.log({ reads, failures, distinctTicks: ticks.size, problems, ageMs: { min: ages[0], median: ages[ages.length >> 1], max: ages[ages.length - 1] } });
-for (const [s, points] of by) console.log(s, spreadStats(points, 55));
+for (const [s, points] of by) {
+  points.sort((a, b) => a - b);
+  console.log(s, "spread", { samples: points.length, median: points[points.length >> 1], max: points[points.length - 1], above55: points.filter((p) => p > 55).length });
+}

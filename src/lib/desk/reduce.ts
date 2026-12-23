@@ -731,14 +731,6 @@ export function applyCommand(
         ),
       });
 
-    case "setAccountCompliance":
-      return none({
-        ...data,
-        accounts: data.accounts.map((a) =>
-          a.id === command.id ? { ...a, compliance: command.compliance } : a,
-        ),
-      });
-
     case "setAutomationEnabled":
       return none({
         ...data,
@@ -747,18 +739,9 @@ export function applyCommand(
         ),
       });
 
-    case "upsertRule": {
-      const { rule } = command;
-      const exists = data.rules.some((r) => r.id === rule.id);
-      return none({
-        ...data,
-        rules: exists ? data.rules.map((r) => (r.id === rule.id ? rule : r)) : [...data.rules, rule],
-      });
-    }
-
-    // Locked rules are safety properties of this build and are never toggled,
-    // edited or removed. The check lives here rather than in the UI, so a
-    // command sent by hand cannot do what a button refuses to.
+    // Locked rules are safety properties of this build and are never toggled or
+    // edited, and no command removes a rule. The check lives here rather than
+    // in the UI, so a command sent by hand cannot do what a button refuses to.
     case "toggleRule":
       return none({
         ...data,
@@ -774,9 +757,6 @@ export function applyCommand(
           r.id === command.id && !r.locked ? { ...r, ...command.patch } : r,
         ),
       });
-
-    case "removeRule":
-      return none({ ...data, rules: data.rules.filter((r) => r.id !== command.id || r.locked) });
 
     case "resetRules":
       return none({ ...data, rules: SEED_RULES });
@@ -941,9 +921,6 @@ export function applyCommand(
 
     case "selectAccount":
       return none({ ...data, selectedAccountId: command.id });
-
-    case "setDefaults":
-      return none({ ...data, defaults: { ...data.defaults, ...command.patch } });
 
     case "setNewsPolicy": {
       // The version is the desk's to write, so a saved policy can never pass

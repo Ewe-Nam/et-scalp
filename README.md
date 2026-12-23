@@ -282,8 +282,8 @@ per minute, tick-scalping behaviour, copy trading, cross-account hedging, third-
 strategy identity, daily loss and drawdown caps, account exposure and VPS/agent health.
 
 **Every rule is editable by the account owner except one.** `paper-trading-only` is `locked: true`:
-it cannot be edited, re-scoped or turned off, and `toggleRule`, `setRuleValue` and `removeRule` all
-refuse to touch a locked row. It is a property of this build, not a setting.
+it cannot be edited, re-scoped or turned off: `toggleRule` and `setRuleValue` refuse to touch a
+locked row, and no command removes a rule. It is a property of this build, not a setting.
 
 ### Evaluation
 
@@ -773,9 +773,14 @@ Nothing in the UI reads a feed directly, so no screen needs to change.
 
 ### Strategy execution
 
-There is no signal engine. `StrategyProfile` is configuration only. A real engine would consume a
-resolved `RiskRuleSet` plus a `StrategyProfile` and emit journal events through the same `logEvent`
-contract the UI already renders.
+The Durable Object owns the loop, the risk checks and every position. An entry can be asked for in
+two ways, and both pass the same admission checks in `src/lib/sim/admit.ts`:
+
+- a built-in rule listed in `src/lib/strategy/entry-rules.ts`, or
+- a proposal from the Python engine (`docs/ENGINE-PROTOCOL.md`).
+
+There are no built-in rules at present, and `src/lib/strategy/approvals.ts` approves no strategy type,
+so **the desk opens nothing on its own**. A new strategy needs an entry in both files.
 
 ---
 
@@ -789,6 +794,10 @@ better-auth.cli.ts      schema-generation entry point; not used at runtime
 scripts/
   create-operator.mjs   creates or re-passwords the single operator account
   migrate.mjs           applies drizzle/*.sql to local or deployed D1
+  check-feed.ts         read-only check of the OANDA practice feed
+  fetch-history.mjs     downloads candles for offline research
+engine/                 the Python engine: polls outward, proposes, never trades
+research/               finished studies. Not part of the app; findings are in docs/
 src/
   app/
     layout.tsx            html shell, metadata, pre-paint theme script

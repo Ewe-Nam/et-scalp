@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 
 import { setAllLoops, syncLoops } from "./loops";
 import {
@@ -13,7 +14,7 @@ import {
 } from "./reduce";
 import { eligibleAccount, TEST_OPERATOR } from "../sim/admission-fixtures";
 import { book, series, type Shape } from "../strategy/candle-fixtures";
-import { PROPOSED_PARAMETERS } from "../strategy/parameters";
+import { APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type { CommandContext, CommandResult, DeskCommand } from "./types";
 /**
  * Master 04C.3 gave `applyCommand` a third argument: the operator context the
@@ -41,7 +42,7 @@ const advance = (
     candles: book(
       series(shape, { now, mode: data.feed.status === "live" ? "live" : "simulated" }),
     ),
-    parameters: PROPOSED_PARAMETERS,
+    parameters: APPROVED_PAPER_PARAMETERS,
   });
 
 import { connectivity, degradedReason, engineFresh, engineState } from "./engine";

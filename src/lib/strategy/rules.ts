@@ -1,5 +1,6 @@
 /**
- * The three entry rules.
+ * What every entry rule shares: the filters, the direction check and the two
+ * sides. The rules themselves are listed in `entry-rules.ts`.
  *
  * Pure functions of completed bars, a configuration and a parameter set. No
  * clock, no randomness, no account, no storage: the same inputs give the same
@@ -11,12 +12,13 @@
  * highs become lows). One set of conditions cannot drift out of step with a
  * hand-written opposite.
  *
- * No claim is made that any of these rules is profitable.
+ * No claim is made that any rule is profitable.
  */
 
-import type { Candle, StrategyKind, StrategyProfile, Timeframe } from "../types";
+import type { Candle, StrategyProfile, Timeframe } from "../types";
 import { aggregate, TIMEFRAME_MS } from "./market-data";
-import { graded, type StrategyParameters } from "./parameters";
+import { ENTRY_RULES } from "./entry-rules";
+import type { StrategyParameters } from "./parameters";
 import { sideAllowed } from "./sessions";
 
 export type Side = "long" | "short";
@@ -47,8 +49,6 @@ export type RuleConfig = Pick<
 /* ------------------------------------------------------------- indicators */
 
 const mean = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
-const highest = (bars: readonly Candle[]): number => Math.max(...bars.map((b) => b.high));
-const lowest = (bars: readonly Candle[]): number => Math.min(...bars.map((b) => b.low));
 
 /** True range of bar `i`, which needs the bar before it. */
 function trueRange(bars: readonly Candle[], i: number): number {
@@ -86,113 +86,13 @@ export function trendOf(
 const mirror = (bars: readonly Candle[]): Candle[] =>
   bars.map((b) => ({ ...b, open: -b.open, high: -b.low, low: -b.high, close: -b.close }));
 
-/* ------------------------------------------------------------ entry rules */
-
-interface Setup {
-  match: boolean;
-  conditions: Conditions;
-}
-
-type Rule = (bars: readonly Candle[], p: StrategyParameters, sensitivity: number) => Setup;
-
-/**
- * "Enters with the prevailing move after a shallow retracement. Needs a clear
- * trend leg, then a pullback that holds above the prior structure."
- */
-const momentumPullback: Rule = (bars, p, sensitivity) => {
-  const q = p.momentumPullback;
-  const last = bars[bars.length - 1];
-  const before = bars[bars.length - 2];
-  const window = bars.slice(-q.lookbackBars - 1, -1);
-
-  // The leg: up to the window's highest bar, from the lowest point before it.
-  const top = highest(window);
-  const topAt = window.findIndex((b) => b.high === top);
-  const base = lowest(window.slice(0, topAt + 1));
-  const leg = top - base;
-  const range = atr(bars, p.atrBars);
-  const legAtr = range > 0 ? leg / range : 0;
-
-  // The pullback: the lowest point since, including the signal bar.
-  const pullback = lowest([...window.slice(topAt + 1), last]);
-  const retrace = leg > 0 ? (top - pullback) / leg : 0;
-
-  const clearLeg = legAtr >= graded(q.minLegAtr, sensitivity);
-  const pulledBack = topAt < window.length - 1 && retrace >= q.minRetrace;
-  const shallow = retrace <= graded(q.maxRetrace, sensitivity);
-  const holdsStructure = pullback > base;
-  const resumed = last.close > last.open && last.close > before.high;
-
-  return {
-    match: clearLeg && pulledBack && shallow && holdsStructure && resumed,
-    conditions: { legAtr, retrace, clearLeg, pulledBack, shallow, holdsStructure, resumed },
-  };
-};
-
-/** "Fades stretched moves back toward a short-term average." */
-const meanReversion: Rule = (bars, p, sensitivity) => {
-  const q = p.meanReversion;
-  const closes = bars.slice(-q.averageBars).map((b) => b.close);
-  const average = mean(closes);
-  const deviation = Math.sqrt(mean(closes.map((c) => (c - average) ** 2)));
-  const last = closes[closes.length - 1];
-  // Measured downward: a long fades a move below the average.
-  const deviationsBelow = deviation > 0 ? (average - last) / deviation : 0;
-  const stretched = deviationsBelow >= graded(q.minDeviations, sensitivity);
-  return { match: stretched, conditions: { deviationsBelow, stretched } };
-};
-
-/** "Takes range breaks and retests once volatility expands." */
-const breakout: Rule = (bars, p, sensitivity) => {
-  const q = p.breakout;
-  const end = bars.length - 1;
-  const last = bars[end];
-  const need = graded(q.minExpansion, sensitivity);
-
-  /** Did bar `i` close out of the range before it, on expanded range? */
-  const breakAt = (i: number) => {
-    const level = highest(bars.slice(i - q.rangeBars, i));
-    const range = atr(bars, p.atrBars, i - 1);
-    const expansion = range > 0 ? trueRange(bars, i) / range : 0;
-    return { level, range, expansion, broke: bars[i].close > level, expanded: expansion >= need };
-  };
-
-  const now = breakAt(end);
-  const rangeBreak = now.broke && now.expanded;
-
-  let retest = false;
-  for (let i = end - 1; i >= end - q.retestBars && !retest; i -= 1) {
-    const b = breakAt(i);
-    if (!b.broke || !b.expanded) continue;
-    const held = bars.slice(i + 1).every((c) => c.close > b.level);
-    const touched = last.low <= b.level + q.retestAtr * b.range;
-    retest = held && touched && last.close > last.open;
-  }
-
-  return {
-    match: rangeBreak || retest,
-    conditions: { expansion: now.expansion, closedOutside: now.broke, rangeBreak, retest },
-  };
-};
-
-const RULES: Readonly<Record<StrategyKind, Rule>> = {
-  "momentum-pullback": momentumPullback,
-  "mean-reversion": meanReversion,
-  breakout,
-};
-
 /* -------------------------------------------------------------- assessment */
 
 /** Completed bars needed before this configuration can be assessed at all. */
 export function barsNeeded(c: RuleConfig, p: StrategyParameters): number {
-  const rule = {
-    "momentum-pullback": Math.max(p.momentumPullback.lookbackBars, p.atrBars) + 1,
-    "mean-reversion": p.meanReversion.averageBars,
-    breakout: Math.max(p.breakout.rangeBars, p.atrBars + 1) + p.breakout.retestBars + 1,
-  }[c.kind];
   return Math.max(
     2,
-    rule,
+    ENTRY_RULES[c.kind]?.bars ?? 0,
     c.volatilityFilter ? Math.max(p.volatility.baselineBars, p.atrBars) + 1 : 0,
     // Two extra groups: one part-formed at each end is discarded.
     c.trendFilter ? (p.trend.averageBars + 3) * p.trend.factor[c.timeframe] : 0,
@@ -202,7 +102,7 @@ export function barsNeeded(c: RuleConfig, p: StrategyParameters): number {
 /** Are the fields the rules read present and in range? */
 export function rulesConfigured(c: RuleConfig): boolean {
   return (
-    Object.hasOwn(RULES, c.kind ?? "") &&
+    Object.hasOwn(ENTRY_RULES, c.kind ?? "") &&
     Object.hasOwn(TIMEFRAME_MS, c.timeframe ?? "") &&
     typeof c.trendFilter === "boolean" &&
     typeof c.volatilityFilter === "boolean" &&
@@ -225,9 +125,9 @@ export function assess(
 ): Assessment {
   if (!rulesConfigured(c)) return { side: null, reason: "config-incomplete", conditions: {} };
 
-  const rule = RULES[c.kind];
-  const long = rule(bars, p, c.entrySensitivity);
-  const short = rule(mirror(bars), p, c.entrySensitivity);
+  const rule = ENTRY_RULES[c.kind];
+  const long = rule.match(bars, c.entrySensitivity);
+  const short = rule.match(mirror(bars), c.entrySensitivity);
   const side: Side | null = long.match === short.match ? null : long.match ? "long" : "short";
 
   const conditions: Conditions = {};

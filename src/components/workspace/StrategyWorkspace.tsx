@@ -2,12 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { cn } from "@/lib/cn";
 import type {
   Direction,
   ProfilePreset,
   SessionName,
-  StrategyKind,
   StrategyProfile,
   Timeframe,
 } from "@/lib/types";
@@ -36,21 +34,6 @@ import { SESSION_HOURS, toggleSession } from "@/lib/strategy/sessions";
 import { NewsPolicyCard } from "@/components/workspace/NewsPolicyCard";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { CopyIcon, EditIcon, PlusIcon, TrashIcon } from "@/components/shell/Icons";
-
-const KIND_BLURB: Record<StrategyKind, { summary: string; detail: string }> = {
-  "momentum-pullback": {
-    summary: "Enters with the prevailing move after a shallow retracement.",
-    detail: "Needs a clear trend leg, then a pullback that holds above the prior structure.",
-  },
-  "mean-reversion": {
-    summary: "Fades stretched moves back toward a short-term average.",
-    detail: "Works on range conditions; the volatility filter keeps it out of trend expansions.",
-  },
-  breakout: {
-    summary: "Takes range breaks and retests once volatility expands.",
-    detail: "Most sensitive to spread and slippage, so the spread limit matters more here.",
-  },
-};
 
 const SESSIONS: SessionName[] = ["Sydney", "Tokyo", "London", "New York"];
 
@@ -290,44 +273,16 @@ export function StrategyWorkspace() {
       <Card>
         <CardHeader
           title="Strategy"
-          subtitle="Choose the signal engine this profile runs. Each one is simulated against mock price action."
+          subtitle="Every built-in strategy type has been retired. There is nothing to choose until one is approved."
         />
         <CardBody>
-          <div className="grid gap-3 md:grid-cols-3">
-            {(Object.keys(STRATEGY_LABEL) as StrategyKind[]).map((kind) => {
-              const active = strategy.kind === kind;
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => patch({ kind })}
-                  aria-pressed={active}
-                  className={cn(
-                    "flex flex-col gap-2 rounded-xl border p-3.5 text-left transition",
-                    active
-                      ? "border-accent/50 bg-accent-soft/60 ring-1 ring-accent/20"
-                      : "border-line bg-surface-2 hover:border-line-strong",
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={cn("text-[13px] font-semibold", active ? "text-accent" : "text-fg")}>
-                      {STRATEGY_LABEL[kind]}
-                    </span>
-                    <span
-                      className={cn(
-                        "flex h-4 w-4 items-center justify-center rounded-full border",
-                        active ? "border-accent bg-accent" : "border-line-strong",
-                      )}
-                    >
-                      {active ? <span className="h-1.5 w-1.5 rounded-full bg-accent-fg" /> : null}
-                    </span>
-                  </div>
-                  <p className="text-[11.5px] leading-snug text-muted">{KIND_BLURB[kind].summary}</p>
-                  <p className="text-[10.5px] leading-snug text-subtle">{KIND_BLURB[kind].detail}</p>
-                </button>
-              );
-            })}
-          </div>
+          <p className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-fg">
+            {STRATEGY_LABEL[strategy.kind]}
+            <Badge tone="warn">Retired</Badge>
+          </p>
+          <p className="mt-1 text-[11.5px] leading-snug text-muted">
+            Cannot open new simulated positions. Open ones are still managed.
+          </p>
         </CardBody>
       </Card>
 

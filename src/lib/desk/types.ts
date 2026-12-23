@@ -7,7 +7,6 @@ import type {
   BrokerAccount,
   ConnectionStatus,
   ClosedTrade,
-  ComplianceProfile,
   ComplianceRule,
   ComplianceStatus,
   DeskAlert,
@@ -284,12 +283,9 @@ export type DeskCommand =
   | { type: "upsertAccount"; account: BrokerAccount }
   | { type: "removeAccount"; id: string }
   | { type: "toggleAccount"; id: string; enabled: boolean }
-  | { type: "setAccountCompliance"; id: string; compliance: ComplianceProfile | undefined }
   | { type: "setAutomationEnabled"; id: string; enabled: boolean }
-  | { type: "upsertRule"; rule: ComplianceRule }
   | { type: "toggleRule"; id: string; enabled: boolean }
   | { type: "setRuleValue"; id: string; patch: Partial<ComplianceRule> }
-  | { type: "removeRule"; id: string }
   | { type: "resetRules" }
   | { type: "setPlatformPolicy"; providerId: string; platform: Platform; automation: PlatformAutomation }
   | { type: "upsertStrategy"; strategy: StrategyProfile }
@@ -313,7 +309,6 @@ export type DeskCommand =
   | { type: "setAssignmentEnabled"; id: string; enabled: boolean }
   | { type: "renameStrategy"; id: string; name: string }
   | { type: "removeStrategy"; id: string }
-  | { type: "setDefaults"; patch: Partial<RiskRuleSet> }
   /** Replace the news policy. The desk checks it and names the version. */
   | { type: "setNewsPolicy"; policy: Omit<NewsPolicy, "version"> }
   | { type: "setOverride"; kind: RiskScopeKind; key: string | undefined; patch: Partial<RiskRuleSet> }

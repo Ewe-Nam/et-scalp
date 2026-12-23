@@ -23,7 +23,6 @@ export interface GrantLookup {
   prepare(query: string): {
     bind(...values: unknown[]): {
       first<T>(): Promise<T | null>;
-      all<T>(): Promise<{ results: T[] }>;
     };
   };
 }
@@ -87,25 +86,6 @@ export async function deskAuthorized(
     // because the operator's user id is not something to scatter through logs.
     console.error("[engine] authorization lookup failed", error);
     return false;
-  }
-}
-
-/**
- * Every desk this engine may reach.
- *
- * Only used by the operator-facing status route, so the UI can say which desks
- * an engine is configured for rather than leaving the operator to guess.
- */
-export async function authorizedDesks(db: GrantLookup, engineId: string): Promise<string[]> {
-  try {
-    const { results } = await db
-      .prepare("SELECT desk_id FROM engine_desk_grant WHERE engine_id = ? ORDER BY desk_id")
-      .bind(engineId)
-      .all<{ desk_id: string }>();
-    return results.map((r) => r.desk_id);
-  } catch (error) {
-    console.error("[engine] authorized desk listing failed", error);
-    return [];
   }
 }
 

@@ -127,8 +127,4 @@ export function AccountSelector({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function StatusDot({ status }: { status: string }) {
-  return <span className={cn("h-2 w-2 rounded-full", DOT[status])} aria-hidden />;
-}
-
 export { STATUS_TONE };

@@ -10,21 +10,20 @@ import type { Candle, StrategyProfile, Timeframe } from "../types";
 import { candleKey, TIMEFRAME_MS, type CandleBook, type CandleSeries } from "./market-data";
 
 /**
- * - `pullback`: a rising market, a clear leg up, a shallow retracement, and a
- *   bar that closes back above the one before it. Momentum-pullback buys.
- * - `spike`: a flat market, then one bar far above it. Breakout buys the
- *   range break; mean-reversion *sells* the same bar.
- * - `retest`: the same break, a return to the level, and a bar up from it.
- *   Breakout buys.
+ * What the stand-in test rules make of them:
+ *
+ * - `pullback`: a rising market, a leg up, a shallow retracement, and a bar
+ *   that closes back above the one before it. Momentum-pullback buys.
+ * - `spike`: a flat market, then one bar far above it. Breakout buys it;
+ *   mean-reversion *sells* the same bar.
  * - `flat`: nothing happens. No rule trades it.
  */
-export type Shape = "pullback" | "spike" | "retest" | "flat";
+export type Shape = "pullback" | "spike" | "flat";
 
 /** Close-to-close moves, in units, after 160 bars of background. */
 const ENDING: Record<Shape, { rising: boolean; moves: number[] }> = {
   pullback: { rising: true, moves: [1, 1, 1, 1, 1, 1, 1, 1, -0.9, -0.9, -0.9, 1.3] },
   spike: { rising: false, moves: [3] },
-  retest: { rising: false, moves: [3, -1.1, -1, 0.5] },
   flat: { rising: false, moves: [] },
 };
 

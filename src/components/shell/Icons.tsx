@@ -57,15 +57,6 @@ export function HistoryIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-export function ShieldIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg {...base(props)}>
-      <path d="M10 2.6 16 5v4.6c0 3.5-2.4 6.6-6 7.8-3.6-1.2-6-4.3-6-7.8V5z" />
-      <path d="M7.6 9.9 9.4 11.7 12.8 8.3" />
-    </svg>
-  );
-}
-
 export function PanelIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...base(props)}>
@@ -213,23 +204,6 @@ export function PowerIcon(props: SVGProps<SVGSVGElement>) {
     <svg {...base(props)}>
       <path d="M10 2.8v7" />
       <path d="M14.8 5.4a6.6 6.6 0 1 1-9.6 0" />
-    </svg>
-  );
-}
-
-export function RestartIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg {...base(props)}>
-      <path d="M16.2 10a6.2 6.2 0 1 1-1.9-4.5" />
-      <path d="M16.4 3.6v3.6h-3.6" />
-    </svg>
-  );
-}
-
-export function FilterIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg {...base(props)}>
-      <path d="M3.4 5.2h13.2l-5 5.6v4.4l-3.2 1.6v-6z" />
     </svg>
   );
 }

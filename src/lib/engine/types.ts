@@ -33,9 +33,6 @@ export const ENGINE_HEADERS = {
   requestId: "x-engine-request-id",
 } as const;
 
-/** Decimal milliseconds since the Unix epoch, as a string. */
-export type EpochMillisString = string;
-
 export interface EngineRequestMetadata {
   /** Epoch milliseconds the agent stamped the request with. */
   timestamp: number;
@@ -115,14 +112,6 @@ export interface NonceStore {
 
 /** What the agent is doing, as it reports it. Untrusted; display only. */
 export type AgentState = "starting" | "idle" | "working" | "degraded";
-
-export interface PollRequest {
-  /** The agent's own version string, for the operator's status page. */
-  agentVersion: string;
-  state: AgentState;
-  /** Epoch ms the agent process started. Display only. */
-  startedAt: number;
-}
 
 /**
  * The answer to a poll.
@@ -558,24 +547,6 @@ export type DegradedReason =
   | "engine-stale"
   | "engine-absent"
   | "no-proposal";
-
-/**
- * There is no "holding an expired proposal" state, because the desk never
- * holds one. A proposal is decided when it arrives; an expired one is refused
- * then and journalled as a rejection with its own id. What follows is simply
- * a desk with no proposal, which is what `no-proposal` says.
- */
-
-/**
- * Gone in Master 03.1, and deliberately not replaced here.
- *
- * Deduplication used to be a bounded array inside this state blob. It is now a
- * durable per-proposal ledger in Durable Object storage — see
- * `src/lib/desk/ledger.ts` — because the blob could record only that an id had
- * been seen, never what was decided or what was proposed. Keeping the array as
- * well would be two sources of truth for one question.
- */
-export const PROCESSED_LIMIT_REMOVED = true;
 
 /**
  * The desk's engine state, as the Durable Object owns it.

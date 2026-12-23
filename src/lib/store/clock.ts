@@ -16,9 +16,3 @@ export function useNow(intervalMs = 1000): number {
   }, [intervalMs]);
   return now;
 }
-
-export function useMounted(): boolean {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-  return mounted;
-}

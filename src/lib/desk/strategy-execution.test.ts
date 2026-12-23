@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 
 import { INITIAL_ENGINE_STATE, type Proposal } from "../engine/types";
 import { TEST_OPERATOR } from "../sim/admission-fixtures";
 import { fingerprintConfig, type StrategyAssignmentConfig } from "../strategy/assignment";
 import { book, OPEN_CONFIG, series, type Shape } from "../strategy/candle-fixtures";
 import { TIMEFRAME_MS, type CandleBook, type CandleSeries } from "../strategy/market-data";
-import { ACTIVE_PARAMETERS, PROPOSED_PARAMETERS } from "../strategy/parameters";
+import { ACTIVE_PARAMETERS, APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type { RiskRuleSet, SimulatedPosition } from "../types";
 import { accountFixture, assignmentFixture, PROVIDER, strategyFixture } from "./a4-fixtures";
 import { admitProposal } from "./engine";
@@ -224,7 +225,7 @@ describe("each account trades its own configuration", () => {
 
     const narrow: EntryInputs = {
       ...market,
-      parameters: { ...PROPOSED_PARAMETERS, volatility: { baselineBars: 50, min: 5, max: 9 } },
+      parameters: { ...APPROVED_PAPER_PARAMETERS, volatility: { baselineBars: 50, min: 5, max: 9 } },
     };
     const v = step(await desk([fade, { ...fade, volatilityFilter: true }]), narrow);
     expect(sides(v.data)).toEqual({ "acc-1": "short" });
@@ -296,7 +297,7 @@ describe("missing, stale or mismatched data opens nothing", () => {
   it.each(cases)("%s", async (_name, candles, over, reason) => {
     const r = step(await desk([{}], { feed: feedAt(NOW, over) }), {
       candles,
-      parameters: PROPOSED_PARAMETERS,
+      parameters: APPROVED_PAPER_PARAMETERS,
     });
     expect(r.data.positions).toHaveLength(0);
     expect(decided(r.data)?.reason).toBe(reason);
@@ -413,7 +414,7 @@ describe("what is recorded", () => {
       candleMode: "live",
       candleClosedAt: new Date(NOW).toISOString(),
       "condition.trend": "up",
-      "condition.long.resumed": true,
+      "condition.long.match": true,
       simulated: true,
       realExecution: false,
     });
@@ -470,14 +471,14 @@ describe("which candles a tick asks for", () => {
       { timeframe: "1m", symbols: ["EURUSD"] },
       { newsBlackout: true, timeframe: "15m" },
     ]);
-    expect(wantedSeries(data, PROPOSED_PARAMETERS, NOW)).toEqual([
+    expect(wantedSeries(data, APPROVED_PAPER_PARAMETERS, NOW)).toEqual([
       { symbol: "XAUUSD", timeframe: "5m" },
       { symbol: "EURUSD", timeframe: "1m" },
     ]);
     expect(wantedSeries(data, null, NOW)).toEqual([]);
-    expect(wantedSeries(setAllLoops(data, "Paused", NOW), PROPOSED_PARAMETERS, NOW)).toEqual([]);
+    expect(wantedSeries(setAllLoops(data, "Paused", NOW), APPROVED_PAPER_PARAMETERS, NOW)).toEqual([]);
     const bound = { ...data, engine: { ...INITIAL_ENGINE_STATE, bound: true } };
-    expect(wantedSeries(bound, PROPOSED_PARAMETERS, NOW)).toEqual([]);
+    expect(wantedSeries(bound, APPROVED_PAPER_PARAMETERS, NOW)).toEqual([]);
   });
 });
 

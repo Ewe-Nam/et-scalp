@@ -85,14 +85,6 @@ function isFallbackReason(value: unknown): value is FallbackReason {
   );
 }
 
-export const simulatedAdapter: ChartDataAdapter = {
-  id: "simulated",
-  label: "Simulated feed",
-  async getSeries(query) {
-    return simulatedSeries(query);
-  },
-};
-
 /**
  * Real bars from `/api/candles`, with the simulated series as the fallback.
  *

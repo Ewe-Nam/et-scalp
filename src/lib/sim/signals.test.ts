@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 // About other controls, so entries are let through to reach them. The real
 // policy is tested in `strategy/retirement.test.ts`.
 vi.mock("../strategy/approvals", () => import("../strategy/approvals-fixture"));
+vi.mock("../strategy/entry-rules", () => import("../strategy/entry-rules-fixture"));
 
 import { describeEntryBlock, generateSignals } from "./signals";
 import { eligibleAccount, TEST_OPERATOR } from "./admission-fixtures";
 import { book, series } from "../strategy/candle-fixtures";
 import type { CandleBook } from "../strategy/market-data";
-import { PROPOSED_PARAMETERS } from "../strategy/parameters";
+import { APPROVED_PAPER_PARAMETERS } from "../strategy/parameters";
 import type {
   ProviderPolicy,
   BrokerAccount,
@@ -158,7 +159,7 @@ function signal(over: Over = {}) {
     operatorId: over.operatorId === undefined ? TEST_OPERATOR : over.operatorId,
     feed: "simulated",
     candles: over.candles ?? setup(),
-    parameters: PROPOSED_PARAMETERS,
+    parameters: APPROVED_PAPER_PARAMETERS,
   });
 }
 

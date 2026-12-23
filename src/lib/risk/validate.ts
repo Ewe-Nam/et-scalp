@@ -111,7 +111,6 @@ export function validateRules(r: RiskRuleSet): ValidationIssue[] {
 }
 
 export const errorsOf = (issues: ValidationIssue[]) => issues.filter((i) => i.severity === "error");
-export const warningsOf = (issues: ValidationIssue[]) => issues.filter((i) => i.severity === "warning");
 
 /* ------------------------------------------------- override validation (A1) */
 
