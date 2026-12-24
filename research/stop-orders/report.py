@@ -6,7 +6,6 @@ P = sys.argv[1]; d = pd.read_pickle(os.path.join(lib.DATA, P + ".pkl")); K = {k:
 allc = K["cluster"]; main = lib.spaced(allc); plain, rnd, heavy, old = (lib.fresh(K[k], allc) for k in ("plain", "round", "heavy", "old")); f = lambda e: f"{e[0]:+.2f} ({e[1]:+.2f} to {e[2]:+.2f})"
 print("spaced clusters", len(main), "all", len(allc), "| buys", int((main.side == 1).sum()), "| pools", {k: len(v) for k, v in dict(plain=plain, round=rnd, heavy=heavy, old=old).items()})
 print("medians: orders %.0f, distance %.2f%%, wait %.0f min, spread %.2f bp, stop %.1f bp, entry past level %.2f bp" % (main.stops.median(), main.d.median() * 100, main.wait.median(), main.spread.median(), main.R.median(), main.over.median()))
-near = np.array([((old["T"] == t) & (abs(old["at"] / p - 1) < 2e-4)).any() for t, p in zip(main["T"], main["at"])]); print("week-old book marks the same level and minute: %.1f%%" % (near.mean() * 100))
 gross = lib.boot([(main.entry, main.g60, 1)]); net = lib.boot([(main.entry, main.n60, 1)]); print("\nMAIN 60 min, bp. gross", f(gross), "| net", f(net), "| net R %.3f" % main.r60.mean(), "| stopped %.0f%%" % (main.s60.mean() * 100))
 A = {}
 for name, pool in dict(ordinary=plain, old_book=old, round=rnd, limit_heavy=heavy).items():
