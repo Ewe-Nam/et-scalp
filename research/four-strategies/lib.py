@@ -183,3 +183,122 @@ def signals(b):
              C=C, C1=pd.concat([failed_auction(b, 0.25), failed_auction(b, -0.25)]), C2=failed_auction(b, late=True), C3=later(b, C),
              D=D, D1=D, D2=exhaustion(b, f, stall=False), D3=exhaustion(b, f, busy=False))
     return {k: spaced(q) for k, q in S.items()}
+
+
+# ---------------------------------------------------------------- fills and exits
+
+def fill(t, bid, ask, q, kind=None, delay=LAT, confirm=False):
+    """Fill each signal. t, bid, ask: quotes, or for minute bars four points a minute with kind 0 open, 1 worst, 2 best, 3 close.
+    q has either base (a stop price) or mult (a stop distance in U). Returns trades and why the others were refused."""
+    out, no = [], dict(unconfirmed=0, stale=0, chased=0, wide_stop=0)
+    for r in q.itertuples():
+        T, s, U = r.T, r.side, r.U
+        if kind is None:
+            was = np.searchsorted(t, T, "right") - 1; when = T
+            if confirm:
+                a, z = np.searchsorted(t, [T, T + MIN], "right"); hit = np.flatnonzero(s * ((bid[a:z] + ask[a:z]) / 2 - r.trigger) > 0)
+                if not len(hit): no["unconfirmed"] += 1; continue
+                when = t[a + hit[0]]
+            when += delay; i = np.searchsorted(t, when, "right") - 1
+            if was < 0 or when - t[i] > FRESH: no["stale"] += 1; continue
+        else:
+            i = np.searchsorted(t, T, "left"); was = i - 1                 # the open of the minute that starts at T
+            if i >= len(t) or was < 0 or t[i] - T > FRESH: no["stale"] += 1; continue
+            when = t[i]
+        if s * (bid[i] + ask[i] - bid[was] - ask[was]) / 2 > 2 * U: no["chased"] += 1; continue
+        price = (ask[i] if s == 1 else bid[i]) + s * SLIP; exit_side = bid[i] if s == 1 else ask[i]
+        room = r.mult * U if hasattr(r, "mult") else max(s * (exit_side - r.base), 2 * U)
+        if room > 6 * U: no["wide_stop"] += 1; continue
+        out.append(dict(T=int(T), t=int(when), i=int(i), side=int(s), price=price, R=room + s * (price - exit_side), bid=bid[i], ask=ask[i], atr=U,
+                        mult=room / U, heat=r.heat, sig=r.Index))
+    return out, no
+
+
+def exits(p, C, every_exit):
+    """after = planned holding time in ms, or None for the 30-minute limit. C: minute closes T, open, close."""
+    names = {f"F{h}": dict(after=h * 1000.0) for h in (FIXED if every_exit else (300,)) if p.kind is None or h >= 60}
+    if every_exit:
+        k = slice(np.searchsorted(C["T"], p.t0, "right"), np.searchsorted(C["T"], p.t0 + 30 * MIN, "right"))
+        T, o, c = C["T"][k], C["open"][k], C["close"][k]; s = p.s; before = C["close"][np.maximum(np.arange(k.start, k.stop) - 5, 0)]
+        first = lambda q: float(T[np.argmax(q)] - p.t0) if q.any() else None
+        g = p.g[np.maximum(np.searchsorted(p.t, T, "right") - 1, 0)]; bad = s * (c - o) < 0
+        names["INV"] = dict(after=first(g <= -0.5 * p.R))
+        names["MOM"] = dict(after=first(bad & np.r_[False, bad[:-1]] & (s * (c - before) < 0)) if len(T) else None)
+        names["TRAIL"] = dict(trail=True)
+    return names
+
+
+def trade(e, t, bid, ask, C, kind=None, every_exit=True):
+    """One trade under each exit, plus what the midpoint did."""
+    p = Path(e, t, bid, ask, dict(T=C["T"]), cap_min=30, kind=kind); d = {k: e[k] for k in ("T", "side", "R", "atr", "mult", "heat")}
+    d["spread"] = e["ask"] - e["bid"]; rel = p.t - p.t0
+    for h in LOOK:
+        j = np.searchsorted(rel, h * MIN + (0 if kind is None else -1), "right") - 1
+        good = rel[-1] >= h * MIN and h * MIN - rel[j] <= MIN; d[f"m{h}"] = p.m[j] / e["atr"] if good else np.nan
+        if h in (5, 15, 30): d[f"rng{h}"] = np.ptp(p.m[:j + 1]) / e["atr"] if good else np.nan
+    d["whole"] = np.isfinite(d["m30"])
+    if not d["whole"]: return d
+    for k, x in exits(p, C, every_exit).items():
+        r = p.run(cap=30, **x); d.update({k: r["net"], k + "g": r["mid"] / e["R"], k + "h": r["hold"], k + "s": r["why"] in ("stop", "trail")})
+        if k == MAIN: d["mfe"], d["mae"] = r["mfe"], r["mae"]
+    if every_exit and kind is None: d["slow_stop"] = p.run(after=300_000.0, every=3)["net"]
+    return d
+
+
+def controls(b, e, rng, times=3):
+    """K1 and K2 for filled trades e, from this month's bars b."""
+    c = b[b.ok.values & np.isfinite(b.heat.values)]; T = c["T"].values; hour, clock, day = T // (60 * MIN) % 24, T % (1440 * MIN), T // (1440 * MIN)
+    band = lambda x: np.searchsorted([0.8, 1.25, 1.8], x, "right"); B = band(c.heat.values); k1, k2 = [], []
+    pools, clocks = {}, pd.Series(np.arange(len(c))).groupby(clock).apply(lambda x: x.values)
+    for x in e:
+        key = (x["T"] // (60 * MIN) % 24, int(band(x["heat"])))
+        if key not in pools: pools[key] = np.flatnonzero((hour == key[0]) & (B == key[1]))
+        pool = pools[key]
+        for r in rng.choice(pool, times, replace=len(pool) < times): k1.append((r, x))
+        same = clocks.get(x["T"] % (1440 * MIN), np.array([], int)); same = same[day[same] != x["T"] // (1440 * MIN)]
+        for r in rng.choice(same, min(times, len(same)), replace=False): k2.append((r, x))
+    f = lambda k: pd.DataFrame(dict(T=T[[r for r, _ in k]], side=[x["side"] for _, x in k], mult=[x["mult"] for _, x in k],
+                                    U=c.U.values[[r for r, _ in k]], heat=c.heat.values[[r for r, _ in k]])).sort_values("T", ignore_index=True)
+    return f(k1), f(k2)
+
+
+def study(b, S, quotes, seed):
+    """Everything for one month. quotes(side) -> t, bid, ask, kind."""
+    C = {k: b[k].values for k in ("T", "open", "close")}; R, N, F = {}, {}, {}
+    def go(name, q, full, **k):
+        got, no = [], {}
+        for s in (1, -1):
+            t, bid, ask, kind = quotes(s); e, n = fill(t, bid, ask, q[q.side == s], kind, **k); no = {x: no.get(x, 0) + v for x, v in n.items()}
+            got += [(x, trade(x, t, bid, ask, C, kind, full)) for x in e]
+        got.sort(key=lambda x: x[0]["T"]); R[name] = pd.DataFrame([d for _, d in got]); F[name] = [e for e, d in got if d["whole"]]
+        N[name] = dict(signals=len(q), **no, no_30_minutes=len(got) - len(F[name]), trades=len(F[name]))
+    ticks = quotes(1)[3] is None; rng = np.random.default_rng(seed)
+    for name, q in S.items():
+        if name == "D1" and not ticks: continue
+        go(name, q, len(name) == 1, **(dict(confirm=True) if name == "D1" else {}))
+        if len(name) == 1:
+            for k, c in zip(("K1", "K2"), controls(b, F[name], rng) if F[name] else ()): go(name + k, c, True)
+            if ticks:
+                for w in (3, 5): go(f"{name}+{w}s", q, False, delay=w * 1000)
+    return {k: v[v.whole] if len(v) else v for k, v in R.items()}, N
+
+
+def minute_quotes(m):
+    """Each minute as open, worst, best, close for the side that is trading."""
+    t = (m.index.values[:, None] + [1, 2, 3, MIN - 1]).ravel(); kind = np.tile([0, 1, 2, 3], len(m)); out = {}
+    for s, (x, y) in {1: ("low", "high"), -1: ("high", "low")}.items():
+        out[s] = (t, *(m[[f"{a}_open", f"{a}_{x}", f"{a}_{y}", f"{a}_close"]].values.ravel() for a in ("bid", "ask")), kind)
+    return out.__getitem__
+
+
+def boot(sets, n=4000, seed=1, level=95):
+    """Mean of each (T, x) set, resampling whole days together, and the signed sum of the means."""
+    rng = np.random.default_rng(seed); parts = []
+    for T, x, sign in sets:
+        T, x = np.asarray(T), np.asarray(x, float); ok = np.isfinite(x)
+        parts.append((pd.DataFrame(dict(x=x[ok], d=T[ok] // (1440 * MIN))).groupby("d").x.agg(["sum", "size"]), sign))
+    days = sorted(set().union(*[p.index for p, _ in parts])); w = rng.multinomial(len(days), np.full(len(days), 1 / len(days)), n); est, sim = 0, 0
+    with np.errstate(all="ignore"):
+        for p, sign in parts:
+            a = p.reindex(days, fill_value=0).values.astype(float); est += sign * a[:, 0].sum() / a[:, 1].sum(); sim = sim + sign * (w @ a[:, 0]) / (w @ a[:, 1])
+    return est, *np.nanpercentile(sim, [(100 - level) / 2, 100 - (100 - level) / 2])

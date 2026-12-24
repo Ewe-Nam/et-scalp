@@ -27,5 +27,31 @@ def count():
         print(name, round(time.time() - t), "s"); print(pd.DataFrame({k: y(q) for k, q in S.items()}).T.fillna(0).astype(int).to_string())
 
 
+def job(a):
+    src, month, b, S, m = a
+    if src == "exness":
+        import exness as ex
+        z = zipfile.ZipFile(os.path.join(D, "research-10r", "ex", f"x_{month}.zip"))
+        k, _ = ex.clean(pd.read_csv(z.open(z.namelist()[0]), usecols=["Timestamp", "Bid", "Ask"]))
+        got = (ms(k.t), k.bid.values, k.ask.values, None); quotes = lambda s: got
+    else:
+        quotes = lib.minute_quotes(m)
+    return month, *lib.study(b, S, quotes, int(month.replace("_", "")))
+
+
+def main(what):
+    t0 = time.time(); months = YEARS if what != "oanda2026" else [f"2026_{k:02d}" for k in range(1, 13)]
+    m = exness_minutes() if what == "exness" else oanda_minutes("2026-01-01" if what == "oanda" else "2026-12-19")
+    b = lib.bars(m); S = lib.signals(b); jobs = []
+    for k in months:
+        a = pd.Timestamp(k.replace("_", "-") + "-01"); lo, hi = a.value // 10**6, (a + pd.offsets.MonthBegin()).value // 10**6
+        cut = lambda d: d[(d["T"] > lo) & (d["T"] <= hi)]
+        jobs.append((what, k, cut(b), {n: cut(q) for n, q in S.items()}, None if what == "exness" else m[(m.index >= lo) & (m.index < hi)]))
+    if what == "exness": jobs.sort(key=lambda j: -os.path.getsize(os.path.join(D, "research-10r", "ex", f"x_{j[1]}.zip")))
+    with ProcessPoolExecutor(8) as p: got = sorted(p.map(job, jobs), key=lambda r: r[0])
+    R = {n: pd.concat([g[1][n] for g in got if n in g[1]], ignore_index=True) for n in got[0][1]}; N = {g[0]: g[2] for g in got}
+    pd.to_pickle((R, N), os.path.join(OUT, what + ".pkl")); print(what, "done", round(time.time() - t0), "s")
+
+
 if __name__ == "__main__":
-    {"count": count}[sys.argv[1]]()
+    count() if sys.argv[1] == "count" else main(sys.argv[1])
