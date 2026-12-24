@@ -59,7 +59,7 @@ So the direction matches the theory, but this does not prove that stop orders mo
 ## Checks
 
 - **Independent recheck** from the raw files, sharing no code: every trade found by both programs matched exactly, 44,755 in all. Rechecked averages: +0.60 before costs and -4.79 after.
-- The recheck found 122 extra events, 12 of them clusters. The clusters all followed a short gap in quotes, where the written rule did not say how long a gap to allow. The others were not traced one by one. One ordinary level appeared only in the main study, and its cause was not confirmed.
+- The recheck found 121 extra events, 12 of them clusters. The clusters all followed a short gap in quotes, where the written rule did not say how long a gap to allow. The others were not traced one by one. One ordinary level appeared only in the main study, and its cause was not confirmed.
 - Tests for look-ahead, the 2-minute delay, fills, stops, mirrored trades and planted advantages: 8 passed.
 
 ## Limits
