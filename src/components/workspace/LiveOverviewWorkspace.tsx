@@ -131,7 +131,7 @@ export function LiveOverviewWorkspace() {
         </StatGroup>
 
         {/* Secondary — position and drawdown context */}
-        <StatGroup cols="grid-cols-2 lg:grid-cols-4" label="Position and drawdown">
+        <StatGroup cols="grid-cols-2 lg:grid-cols-3" label="Position and drawdown">
           <Stat
             label="Realized P&L"
             value={signedMoney(metrics.realizedPnl, currency)}
@@ -145,11 +145,24 @@ export function LiveOverviewWorkspace() {
             sub={`${metrics.openPositions} open`}
           />
           <Stat
-            label="Max drawdown"
+            label={marked("Equity drawdown")}
+            value={pct(metrics.equityDrawdownPct)}
+            tone={rules.maxDrawdownPct > 0 && metrics.equityDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
+            meter={{ value: metrics.equityDrawdownPct, max: rules.maxDrawdownPct }}
+            footnote={`Now, open losses included. ${money(metrics.equityDrawdown, currency, 0)} below the peak, worst ${pct(metrics.maxEquityDrawdownPct)}`}
+          />
+          <Stat
+            label="Max closed drawdown"
             value={pct(metrics.maxDrawdownPct)}
             tone={metrics.maxDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
             meter={{ value: metrics.maxDrawdownPct, max: rules.maxDrawdownPct }}
             footnote={`Limit ${pct(rules.maxDrawdownPct, 0)}, ${money(metrics.maxDrawdown, currency, 0)} below the peak, closed trades`}
+          />
+          <Stat
+            label={marked("Open risk to stops")}
+            value={metrics.openRisk === null ? "Unknown" : money(metrics.openRisk, currency, 0)}
+            tone={metrics.openRisk === null ? "warn" : "neutral"}
+            footnote="From current prices, pending orders included, before slippage. No limit set"
           />
           <Stat
             label="Open positions"
@@ -208,8 +221,8 @@ export function LiveOverviewWorkspace() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="max-w-[62ch] text-[11px] leading-relaxed text-subtle">
             All figures are simulated and scoped to {account?.label ?? "the selected account"}.
-            Rolling 24-hour window; drawdown is measured across the full simulated history for this
-            account.
+            Daily figures start again at 00:00 UTC; drawdown is measured across the full simulated
+            history for this account.
           </p>
           <span className="lg:hidden">
             <Button size="sm" onClick={() => setMoreMetrics((v) => !v)}>

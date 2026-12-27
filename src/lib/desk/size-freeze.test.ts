@@ -9,7 +9,8 @@ import type { DeskCommand, DeskData } from "./types";
 
 /**
  * Master 04H.3. While an account holds a position nobody can price, none of its
- * positions may be made larger. Making one smaller stays allowed.
+ * positions may be made larger. One that has a price can still be made smaller.
+ * One without cannot: since Master 28 that is a partial close, which needs a price.
  *
  * Reducer-level, with fixed times and invented prices: no Durable Object runs.
  */
@@ -107,12 +108,15 @@ describe("an increase on a frozen account", () => {
 });
 
 describe("what a freeze leaves alone", () => {
-  it("a reduction, on the frozen position and on the priced one", () => {
-    for (const id of ["e1", "g1"]) {
-      const r = edit(frozenDesk(), id, { lots: 0.01 });
-      expect(lotsOf(r.data)[id]).toBe(0.01);
-      expect(r.events).toMatchObject([{ type: "stop.moved", details: { lots: 0.01 } }]);
-    }
+  it("a reduction on the priced position, but not on the one with nothing to close at", () => {
+    const r = edit(frozenDesk(), "g1", { lots: 0.01 });
+    expect(lotsOf(r.data).g1).toBe(0.01);
+    expect(r.events).toMatchObject([{ type: "order.closed", details: { lots: 0.49, remainingLots: 0.01 } }]);
+
+    const d = frozenDesk();
+    const no = edit(d, "e1", { lots: 0.01 });
+    expect(no.data).toBe(d);
+    expect(no.events).toMatchObject([{ type: "position.size-rejected", symbol: "EURUSD" }]);
   });
 
   it("the same size, which is what the dialog sends when only the stop moves", () => {
@@ -194,8 +198,8 @@ describe("a crafted command", () => {
   });
 
   it("cannot climb back after a reduction", () => {
-    const less = edit(frozenDesk(), "e1", { lots: 0.1 }).data;
-    expect(lotsOf(edit(less, "e1", { lots: 0.5 }).data).e1).toBe(0.1);
+    const less = edit(frozenDesk(), "g1", { lots: 0.1 }).data;
+    expect(lotsOf(edit(less, "g1", { lots: 0.5 }).data).g1).toBe(0.1);
   });
 
   it("does nothing for a position the desk does not hold", () => {

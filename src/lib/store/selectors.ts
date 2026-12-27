@@ -225,6 +225,18 @@ export function useAccountAlerts(now: number, accountId?: string): DeskAlert[] {
         acknowledged: false,
       });
     }
+    if (metrics.equityDrawdownPct >= rules.maxDrawdownPct && rules.maxDrawdownPct > 0) {
+      derived.push({
+        id: `derived-equity-dd-${id}`,
+        kind: "drawdown-limit",
+        severity: "warning",
+        accountId: id,
+        title: "Equity drawdown limit reached",
+        message: `Simulated equity on ${account.label}, open positions included, is ${metrics.equityDrawdownPct.toFixed(1)}% below its peak, at or past the ${rules.maxDrawdownPct}% limit.`,
+        timestamp: new Date(now).toISOString(),
+        acknowledged: false,
+      });
+    }
     const frozen = frozenValuation(positions, id);
     if (frozen) {
       derived.push({

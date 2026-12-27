@@ -28,6 +28,19 @@ export interface SymbolMapping {
   brokerSymbol: string;
 }
 
+/** What an account's equity has done, which closed trades alone cannot show. */
+export interface EquityHistory {
+  /** Highest equity recorded. A balance the operator edits moves it by the same amount. */
+  peak: number;
+  peakAt: string;
+  /** Largest fall from a peak, in money. */
+  maxDrawdown: number;
+  /** Largest fall as a percentage of the peak it fell from. */
+  maxDrawdownPct: number;
+  /** When recording began. Open losses before this were never kept. */
+  since: string;
+}
+
 export interface BrokerAccount {
   id: string;
   kind: AccountKind;
@@ -48,6 +61,12 @@ export interface BrokerAccount {
   leverage: number;
   symbolMap: SymbolMapping[];
   enabled: boolean;
+  /**
+   * Highest equity and largest fall so far, open positions included. Kept by
+   * the desk on every mark and never taken from a client. Absent until the
+   * first mark after Master 28.
+   */
+  equityHistory?: EquityHistory;
   /** ISO timestamp of the last simulated data refresh. */
   lastUpdate: string;
   notes?: string;

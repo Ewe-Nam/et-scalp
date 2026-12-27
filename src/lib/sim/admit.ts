@@ -375,6 +375,17 @@ export function accountGate(
     };
   }
 
+  // The same limit on equity, so a loss still open counts too. The fall as it is
+  // now: one that recovers does not hold the account afterwards.
+  if (rules.maxDrawdownPct > 0 && metrics.equityDrawdownPct >= rules.maxDrawdownPct) {
+    return {
+      kind: "halt",
+      accountId: account.id,
+      reason: "max-drawdown",
+      message: `Simulated equity on ${account.label}, open positions included, is ${metrics.equityDrawdownPct.toFixed(1)}% below its peak, at or beyond the ${rules.maxDrawdownPct}% limit. New entries are halted.`,
+    };
+  }
+
   if (rules.maxConsecutiveLosses > 0 && metrics.consecutiveLosses >= rules.maxConsecutiveLosses) {
     return {
       kind: "halt",

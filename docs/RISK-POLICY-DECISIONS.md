@@ -1,8 +1,8 @@
 # Risk policy decisions
 
 Operator decisions on the risk-control questions Master 03.4 §8.3 raised and
-deliberately did not answer, and since then on Master 27's. Both decisions below
-were implemented in Master 27; §"Implementation status" has the details.
+deliberately did not answer, and since then on Master 27's and 28's. D1 and D2
+were implemented in Master 27, D3 and D4 in Master 28; §"Implementation status" has the details.
 
 Paper trading only. Nothing here authorises live execution.
 
@@ -75,11 +75,11 @@ What this commits the implementation to:
 
 | # | Question | Status |
 |---|---|---|
-| 1 | What `maxDrawdownPct` measures — lifetime or windowed | **open** |
+| 1 | What `maxDrawdownPct` measures — lifetime or windowed | **part decided** — it now also covers open losses (D3). The closed-trade half is still lifetime, and whether it should be is open |
 | 2 | An operator-visible drawdown reset, if lifetime | **open** |
 | 3 | Approving the numbers themselves (250, 8%) | **open** — both are shipped defaults from `src/lib/mock/seed.ts`, not approved figures |
 | 4 | The daily window | **decided** — calendar day, resetting at 00:00 UTC |
-| 5 | Whether the consecutive-loss streak resets with it | **open** — it reads the same `today` set |
+| 5 | Whether the consecutive-loss streak resets with it | **decided** — no. It keeps its own 24 hours (D4) |
 
 ---
 
@@ -101,14 +101,70 @@ Master 05's baseline was measured that way (about 99 USD on 0.5% of 10,000).
   and tighter stops are always accepted.
 
 There is still no limit on total open risk across setups, accounts or the desk.
-None is documented, and none was added.
+None is documented, and none was added. Master 28 measures it, and §"Open: a limit
+on total open risk" below says what a limit would need.
+
+---
+
+## D3 — The drawdown limit also counts open losses
+
+**Decided 2026-12-27 by the account owner**, in the Master 28 brief.
+
+Equity is the balance plus everything open. The desk keeps its highest value for
+each account, in the same stored state as the positions, so a restart keeps it.
+
+| Figure | What it is | Blocks entries? |
+|---|---|---|
+| Closed-trade drawdown | Largest fall of closed equity from its peak, whole history | **Yes**, as before |
+| Equity drawdown now | How far equity is below its peak at this moment | **Yes**, new, same limit |
+| Worst equity drawdown | The furthest it has been since recording began | No, for information |
+
+- The new check uses the fall **as it is now**, so an open loss that recovers does
+  not block the account for good. Once a loss is closed, the closed-trade figure
+  keeps it for good, as before.
+- An open profit that is given back is a fall from the peak too.
+- Money added or taken out by editing the balance moves the peak with it.
+- The first reading starts from the highest closed equity. Open losses from before
+  Master 28 were never stored and cannot be recovered.
+- The percentage limit itself was not changed.
+
+---
+
+## D4 — The losing streak keeps its own 24 hours
+
+**Confirmed 2026-12-27, Master 28.** The behaviour was already right and was not
+changed. The threshold was not changed either.
+
+- Completed positions are read in the order they closed.
+- A winning position clears the streak. A result of exactly zero does not: it
+  counts as a loss.
+- Parts of one position are one result. A position still partly open is not one.
+- A loss stops counting 24 hours after it closed. Midnight does not clear it.
+- It is worked out from the stored closings each time, so a restart changes nothing.
+
+---
+
+## Open: a limit on total open risk
+
+**Not decided. No limit exists and no value is suggested here.** The desk now shows
+the figure: what every open position and waiting order would still lose at its stop.
+
+If a limit is wanted, the recommendation is:
+
+- One desk-wide setting, a percentage of the desk's combined equity, with no default.
+  Until the owner enters a value it stays off, and says so.
+- Measured from current prices to the stops, all accounts added together, waiting
+  orders included, with the new setup's own risk on top.
+- Checked in the same locked step as the six-position limit, so proposals arriving
+  together cannot both use the same room.
+- If any position's risk is unknown, or the accounts use different currencies,
+  refuse new entries.
 
 ---
 
 ## Implementation status
 
-**D1 and D2 implemented 2026-12-27, Master 27.** The losing streak still uses the
-last 24 hours, because question 5 above is open. An open loss counts in full on
+**D1 and D2 implemented 2026-12-27, Master 27. D3 and D4, Master 28.** An open loss counts in full on
 every day it is open, and a closed one on the day it closes. A halt already in
 force stays until the operator presses Run, as before.
 

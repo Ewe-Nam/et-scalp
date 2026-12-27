@@ -289,7 +289,7 @@ it("5b. reducing a position, by hand or at a target, frees nothing", async () =>
   await d.command({ type: "modifyPosition", id: "held-1", patch: { lots: 0.04 } });
   const one = await d.race(many(10));
   app.gold = 3753;
-  await d.until((x) => x.positions.some((p) => p.status === "Partially Closed"));
+  await d.until((x) => x.positions.some((p) => p.id === "held-0" && p.status === "Partially Closed"));
   const two = await d.race(many(10));
   expect(count([...one, ...two])).toBe(0);
   const v = await d.reread(); expect(v.open).toBe(6);
@@ -374,6 +374,27 @@ it("8. six positions survive a full stop of workerd, and still refuse a seventh"
     // The journal really was written, to D1.
     expect(await rt.journalled("order.filled")).toBe(1);
   } finally { await rt.stop(); }
+});
+
+/* --- Master 28: what equity has done survives a crash ------------------------- */
+
+it("10. the equity peak and a manual partial close are read back from disk", async () => {
+  // 0.20 lots from 3750 move $20 for each $1. The bid is $0.10 under the middle.
+  const d = await open({ accounts: 1, positions: [{ account: "acc-1", lots: 0.2 }], alarmInMs: 50 });
+  const start = (await d.read()).money[0].balance;
+  app.gold = 3760.1; // +200
+  await d.until((v) => v.money[0].equity === start + 200);
+  expect((await d.reread()).money[0]).toEqual({ balance: start, equity: start + 200, peak: start + 200, worst: 0 });
+  app.gold = 3740.1; // -200, so 400 below the peak
+  await d.until((v) => v.money[0].equity === start - 200);
+  expect((await d.reread()).money[0]).toEqual({ balance: start, equity: start - 200, peak: start + 200, worst: 400 });
+  // Half closes at 3739.95: -$10.05 x 10. The other half is still down $100.
+  await d.command({ type: "modifyPosition", id: "held-0", patch: { lots: 0.1 } });
+  const v = await d.reread();
+  expect(v.money[0]).toEqual({ balance: start - 100.5, equity: start - 200.5, peak: start + 200, worst: 400.5 });
+  expect(v.positions).toMatchObject([{ id: "held-0", lots: 0.1, status: "Partially Closed" }]);
+  expect(v.closed).toEqual([{ accountId: "acc-1", exitReason: "Manual close", lots: 0.1 }]);
+  note("10 equity peak and partial close", 1, 0, 0, v.open, "peak, worst fall, balance and closing read back after three crashes");
 });
 
 /* --- controls: these must fail the limit ------------------------------------------- */

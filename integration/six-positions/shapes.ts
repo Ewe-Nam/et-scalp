@@ -25,4 +25,5 @@ export interface DeskView {
   positions: { id: string; accountId: string; status: string; lots: number; openedAt: string }[];
   closed: { accountId: string; exitReason: string; lots: number }[];
   decisions: (string | null)[];
+  money: { balance: number; equity: number; peak?: number; worst?: number }[];
 }

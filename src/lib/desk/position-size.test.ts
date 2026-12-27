@@ -80,7 +80,10 @@ describe("a valid size", () => {
   it.each([0.01, 0.25, 0.5, 0.505, 3, 250])("%d is stored as sent", (lots) => {
     const r = edit(priced(), "g1", { lots });
     expect(at(r.data, "g1").lots).toBe(lots);
-    expect(r.events).toMatchObject([{ type: "stop.moved", details: { lots } }]);
+    // Less is a partial close, and says what is left. More is a change to the position.
+    expect(r.events).toMatchObject([
+      lots < 0.5 ? { type: "order.closed", details: { remainingLots: lots } } : { type: "stop.moved", details: { lots } },
+    ]);
     expect(positionSizeProblem(lots)).toBeNull();
   });
 });
@@ -113,10 +116,11 @@ describe.each([["with every quote current", priced], ["during a freeze", frozen]
 
 it("leaves the money and the exposure where they were", () => {
   const d = priced();
+  // Not the open risk, which follows the stop these edits do move.
   const figures = (x: DeskData) =>
     ["acc-1", "acc-2"].map((id) => {
       const account = x.accounts.find((a) => a.id === id);
-      return { account, ...computeMetrics(account, x.positions.filter((p) => p.accountId === id), [], x.defaults, T0) };
+      return { account, ...computeMetrics(account, x.positions.filter((p) => p.accountId === id), [], x.defaults, T0), openRisk: 0 };
     });
   const before = figures(d);
   expect(before[0].unrealizedPnl).not.toBe(0);

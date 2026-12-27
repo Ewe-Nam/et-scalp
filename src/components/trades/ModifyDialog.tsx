@@ -111,7 +111,7 @@ export function ModifyView({
             strict
             step={0.01}
             suffix="lots"
-            hint="Reducing size simulates a partial close."
+            hint="Reducing size closes that part at the current price."
             error={
               invalidSize
                 ? `Enter the size as a number of at least ${MIN_POSITION_LOTS} lots, for example 0.25. To leave it alone, put back ${position.lots}.`

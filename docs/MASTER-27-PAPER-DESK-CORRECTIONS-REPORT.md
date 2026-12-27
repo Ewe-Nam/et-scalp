@@ -1,6 +1,8 @@
 # Master 27: paper desk corrections
 
-27 December 2026. Paper trading only. Every figure here is simulated or worked out by hand. Nothing was deployed, no strategy was enabled and no order was placed.
+27 December 2026. Findings 9 to 12 were taken up in [Master 28](MASTER-28-FINAL-RISK-POLICY-REVIEW.md). The text below is as it stood.
+
+Paper trading only. Every figure here is simulated or worked out by hand. Nothing was deployed, no strategy was enabled and no order was placed.
 
 ## 1. Result
 

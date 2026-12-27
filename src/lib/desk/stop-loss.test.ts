@@ -95,8 +95,8 @@ describe("reducing and closing", () => {
   it("a reduction goes through beside a refused stop, and the stop stays", () => {
     const r = edit(desk(), { stopLoss: null, lots: 0.2 });
     expect(r.data.positions[0]).toMatchObject({ lots: 0.2, stopLoss: 3700 });
-    expect(r.events.map((e) => e.type)).toEqual(["position.stop-rejected", "stop.moved"]);
-    expect(r.events[1].details).toEqual({ lots: 0.2, simulated: true });
+    expect(r.events.map((e) => e.type)).toEqual(["position.stop-rejected", "order.closed"]);
+    expect(r.events[1].details).toMatchObject({ lots: 0.3, remainingLots: 0.2, simulated: true });
   });
 
   it("a reduction that names no stop, or the same one, is never refused for it", () => {
@@ -105,7 +105,7 @@ describe("reducing and closing", () => {
     for (const patch of [{ lots: 0.2 }, { lots: 0.2, stopLoss: 3700 }]) {
       const r = edit(d, patch);
       expect(r.data.positions[0]).toMatchObject({ lots: 0.2, stopLoss: 3700 });
-      expect(r.events.map((e) => e.type)).toEqual(["stop.moved"]);
+      expect(r.events.map((e) => e.type)).toEqual(["order.closed"]);
     }
   });
 

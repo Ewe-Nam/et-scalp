@@ -197,7 +197,7 @@ export function positionProblem(
   return quoteProblem(q, now);
 }
 
-/** Close all of a position on the quote in hand. The caller has checked it. */
+/** Close a position, or `lots` of it, on the quote in hand. The caller has checked it. */
 export function closeAtMarket(
   p: SimulatedPosition,
   q: ExecutableQuote,
@@ -205,9 +205,10 @@ export function closeAtMarket(
   now: number,
   id: string,
   assume: ExecutionAssumptions = PAPER_EXECUTION,
+  lots = p.lots,
 ): { trade: ClosedTrade; fill: Fill } {
   const fill = marketFill(p.symbol, q, p.direction === "long", false, assume);
-  return { trade: closedTrade(p, fill, p.lots, reason, now, id), fill };
+  return { trade: closedTrade(p, fill, lots, reason, now, id), fill };
 }
 
 /** The size this position opened at, which is what partial percentages mean. */

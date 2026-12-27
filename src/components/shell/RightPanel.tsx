@@ -12,7 +12,7 @@ import {
   useSelectedAccount,
 } from "@/lib/store/selectors";
 import { duration, money, pct, signedMoney, timeAgo } from "@/lib/format";
-import { unrealizedPnl } from "@/lib/metrics";
+import { deskOpenRisk, unrealizedPnl } from "@/lib/metrics";
 import { Badge, SimulatedTag } from "@/components/ui/Badge";
 import { Meter } from "@/components/ui/Misc";
 import { IconButton } from "@/components/ui/Button";
@@ -26,6 +26,9 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
   const { rules } = useEffectiveRules();
   const alerts = useAccountAlerts(now);
   const positions = useAccountPositions();
+  const book = useDesk((s) => s.positions);
+  const accounts = useDesk((s) => s.accounts);
+  const deskRisk = deskOpenRisk(book, accounts);
   const acknowledgeAlert = useDesk((s) => s.acknowledgeAlert);
   const open = positions.filter((p) => p.status !== "Pending");
 
@@ -71,16 +74,29 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
         <RiskLine
           label="Consecutive losses"
           value={`${metrics.consecutiveLosses} / ${rules.maxConsecutiveLosses}`}
-          sub="breaker threshold"
+          sub="last 24 hours, a win clears it"
           meter={{ value: metrics.consecutiveLosses, max: rules.maxConsecutiveLosses }}
           tone={metrics.consecutiveLosses >= rules.maxConsecutiveLosses ? "short" : "neutral"}
         />
         <RiskLine
-          label="Drawdown"
+          label="Drawdown, equity"
+          value={pct(metrics.equityDrawdownPct)}
+          sub={`limit ${pct(rules.maxDrawdownPct, 0)}, open losses included, worst ${pct(metrics.maxEquityDrawdownPct)}`}
+          meter={{ value: metrics.equityDrawdownPct, max: rules.maxDrawdownPct }}
+          tone={rules.maxDrawdownPct > 0 && metrics.equityDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
+        />
+        <RiskLine
+          label="Worst drawdown, closed trades"
           value={pct(metrics.maxDrawdownPct)}
           sub={`limit ${pct(rules.maxDrawdownPct, 0)}`}
           meter={{ value: metrics.maxDrawdownPct, max: rules.maxDrawdownPct }}
           tone={metrics.maxDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
+        />
+        <RiskLine
+          label="Open risk to stops"
+          value={metrics.openRisk === null ? "Unknown" : money(metrics.openRisk, account?.currency ?? "USD", 0)}
+          sub={`whole desk ${deskRisk === null ? "unknown" : money(deskRisk, account?.currency ?? "USD", 0)}, before slippage, no limit set`}
+          tone={metrics.openRisk === null ? "warn" : "neutral"}
         />
       </div>
 
@@ -208,7 +224,7 @@ function RiskLine({
   label: string;
   value: string;
   sub: string;
-  meter: { value: number; max: number };
+  meter?: { value: number; max: number };
   tone: "long" | "short" | "warn" | "accent" | "neutral";
 }) {
   return (
@@ -224,7 +240,7 @@ function RiskLine({
           {value}
         </span>
       </div>
-      <Meter value={meter.value} max={meter.max} tone={tone} />
+      {meter ? <Meter value={meter.value} max={meter.max} tone={tone} /> : null}
       <p className="mt-1 text-[10px] text-subtle">{sub}</p>
     </div>
   );

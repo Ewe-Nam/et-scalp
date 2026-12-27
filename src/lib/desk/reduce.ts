@@ -53,6 +53,7 @@ import {
 } from "../sim/engine";
 import { bookFor, fillDetails, fromFeed, mid, quoteProblem, sideOf, spreadPoints } from "../sim/execution";
 import { frozenDetails, frozenValuation, UNMANAGED_NOTICE_MS } from "../valuation";
+import { closedPeak, trackEquity, unrealizedPnl } from "../metrics";
 import { ordersPerSetup, riskPerOrder } from "../sim/admit";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
@@ -246,18 +247,44 @@ function unpricedReason(
 }
 
 /**
- * Closes one position on the desk's current quote, or says why it cannot be.
+ * Closes one position, or `lots` of it, on the desk's current quote, or says why it cannot be.
  *
  * With no price anyone is offering there is nothing to close at, so the
  * position stays open rather than closing at the last number on screen.
  */
-function closeOut(data: DeskData, p: SimulatedPosition, now: number) {
+function closeOut(data: DeskData, p: SimulatedPosition, now: number, lots = p.lots) {
   const quote = bookFor(data)[p.symbol];
   const problem = positionProblem(p, quote, now);
   if (problem) {
     return { reason: unpricedReason(data.feed, p.symbol, problem) };
   }
-  return closeAtMarket(p, quote, "Manual close", now, newId("ct"));
+  return closeAtMarket(p, quote, "Manual close", now, newId("ct"), undefined, lots);
+}
+
+/**
+ * Closes the part of an open position a smaller size gives up, or says why not.
+ *
+ * The part closes like any other: at the bid or the ask, with slippage, or not
+ * at all when there is no price. Lots go in hundredths, so a part that is not a
+ * whole number of them could not be recorded as what it was.
+ */
+function reduceTo(data: DeskData, p: SimulatedPosition, lots: number, now: number) {
+  const part = Number((p.lots - lots).toFixed(8));
+  const refuse = (reason: string, why: string) => ({
+    refused: makeEvent(
+      "position.size-rejected",
+      "warning",
+      `The size of simulated ticket ${p.ticket} on ${p.symbol} was not reduced: ${why}.`,
+      { ticket: p.ticket, reason, simulated: true },
+      p.accountId,
+      p.symbol,
+    ),
+  });
+  if (Math.abs(part * 100 - Math.round(part * 100)) > 1e-6) {
+    return refuse("position-size-step", "the part to close must be a whole number of 0.01 lots");
+  }
+  const out = closeOut(data, p, now, part);
+  return "reason" in out ? refuse(out.reason, refusalText(out.reason)) : out;
 }
 
 /** Refuses anything that is not a position size, frozen or not, or null. */
@@ -392,7 +419,7 @@ function refuseIncrease(
       makeEvent(
         "connection.error",
         "warning",
-        `The size of simulated ticket ${p.ticket} on ${p.symbol} was not changed. Size increases on ${label} are blocked because the account's valuation is not current: no usable price for ${symbols}. Reductions are still accepted.`,
+        `The size of simulated ticket ${p.ticket} on ${p.symbol} was not changed. Size increases on ${label} are blocked because the account's valuation is not current: no usable price for ${symbols}. A position that has a price can still be reduced.`,
         {
           ticket: p.ticket,
           reason: "account-valuation-frozen",
@@ -698,6 +725,21 @@ export function applyCommand(
         delete stored.automationEligibility;
       } else {
         stored.automationEligibility = attributed.eligibility;
+      }
+
+      // The peak is the desk's own record, and so is equity while anything is
+      // open. Money the operator adds or takes out is not a result, so the peak
+      // moves with the balance and the fall below it stays what it was.
+      delete stored.equityHistory;
+      if (prior) {
+        stored.equity = equityOf(stored.id, stored.balance, data.positions);
+        if (prior.equityHistory) {
+          const { peak } = prior.equityHistory;
+          stored.equityHistory = {
+            ...prior.equityHistory,
+            peak: Number((peak + stored.balance - prior.balance).toFixed(2)),
+          };
+        }
       }
 
       const accounts = prior
@@ -1015,7 +1057,7 @@ export function applyCommand(
           ...data,
           positions,
           closedTrades: [closed, ...data.closedTrades],
-          accounts: markAccounts(data.accounts, positions, now, [closed]),
+          accounts: markAccounts(data, positions, now, [closed]),
         },
         events: [
           makeEvent(
@@ -1066,7 +1108,7 @@ export function applyCommand(
           ...data,
           positions,
           closedTrades: [...closed, ...data.closedTrades],
-          accounts: markAccounts(data.accounts, positions, now, closed),
+          accounts: markAccounts(data, positions, now, closed),
         },
         events: [
           makeEvent(
@@ -1101,11 +1143,63 @@ export function applyCommand(
       // stop, and a refused stop does not hold up a reduction.
       const restop = stopLoss !== undefined && !Object.is(stopLoss, p.stopLoss);
       const badStop = restop ? refuseInvalidStop(p, stopLoss) : null;
+      // Less of a filled position is a partial close. Before the risk check, so a
+      // wider stop cannot lean on a reduction that did not happen.
+      const now = Date.now();
+      const cut =
+        resize && !refused && p.status !== "Pending" && (lots as number) < p.lots
+          ? reduceTo(data, p, lots as number, now)
+          : null;
+      const uncut = cut && "refused" in cut ? cut.refused : null;
       const { patch, events: overRisk } = withinRisk(data, p, {
         ...(restop && !badStop ? { stopLoss } : {}),
-        ...(resize && !refused ? { lots } : {}),
+        ...(resize && !refused && !uncut ? { lots } : {}),
       });
-      const refusals = [...(refused?.events ?? []), ...(badStop ? [badStop] : []), ...overRisk];
+      const refusals = [
+        ...(refused?.events ?? []), ...(uncut ? [uncut] : []), ...(badStop ? [badStop] : []), ...overRisk,
+      ];
+      if (cut && "trade" in cut) {
+        const { trade, fill } = cut;
+        const rest: SimulatedPosition = {
+          ...p,
+          ...patch,
+          // What percentages and R are measured against, kept from before the cut.
+          initialLots: p.initialLots ?? p.lots,
+          status: "Partially Closed",
+        };
+        const positions = data.positions.map((x) => (x === p ? rest : x));
+        return {
+          data: {
+            ...data,
+            positions,
+            closedTrades: [trade, ...data.closedTrades],
+            accounts: markAccounts(data, positions, now, [trade]),
+          },
+          events: [
+            ...refusals,
+            makeEvent(
+              "order.closed",
+              trade.pnl >= 0 ? "success" : "warning",
+              `Operator closed ${trade.lots.toFixed(2)} lots of simulated position ${p.ticket} on ${p.symbol} for ${trade.pnl.toFixed(2)}. ${rest.lots} lots still open.`,
+              { ...exitDetails(trade, fill, now), partial: true, remainingLots: rest.lots },
+              p.accountId,
+              p.symbol,
+            ),
+            ...(patch.stopLoss === undefined
+              ? []
+              : [
+                  makeEvent(
+                    "stop.moved",
+                    "info",
+                    `Simulated ticket ${p.ticket} was modified by the operator.`,
+                    { stopLoss: patch.stopLoss, simulated: true },
+                    p.accountId,
+                    p.symbol,
+                  ),
+                ]),
+          ],
+        };
+      }
       // The existing stop stays exactly as it is unless a valid one replaces it.
       if (Object.keys(patch).length === 0) return { data: refused?.data ?? data, events: refusals };
       return {
@@ -1339,32 +1433,44 @@ export function applyCommand(
   }
 }
 
-/** Re-marks balances and equity from the open book, adding what `closed` just realised. */
+/**
+ * Re-marks balances and equity from the open book, adding what `closed` just
+ * realised, and records each equity against the account's peak.
+ */
 function markAccounts(
-  accounts: BrokerAccount[],
+  data: Pick<DeskData, "accounts" | "closedTrades">,
   positions: SimulatedPosition[],
   now: number,
   closed: readonly ClosedTrade[] = [],
 ): BrokerAccount[] {
-  return accounts.map((a) => {
+  return data.accounts.map((a) => {
     const realized = closed.filter((t) => t.accountId === a.id).reduce((sum, t) => sum + t.pnl, 0);
     // An account that is off is not re-marked, but what it realised is still its own.
     if ((a.status === "Disconnected" || !a.enabled) && realized === 0) return a;
     const balance = Number((a.balance + realized).toFixed(2));
-    const openPnl = positions
-      .filter((p) => p.accountId === a.id && p.status !== "Pending")
-      .reduce((sum, p) => {
-        const dir = p.direction === "long" ? 1 : -1;
-        return sum + ((p.currentPrice - p.entryPrice) / p.pipSize) * dir * p.pipValue * p.lots;
-      }, 0);
+    const equity = equityOf(a.id, balance, positions);
+    // Only the first reading needs the history behind it.
+    const before = a.equityHistory
+      ? 0
+      : closedPeak(a.balance, data.closedTrades.filter((t) => t.accountId === a.id));
     return {
       ...a,
       balance,
-      equity: Number((balance + openPnl).toFixed(2)),
+      equity,
+      equityHistory: trackEquity(a.equityHistory, equity, before, now),
       lastUpdate: a.status === "Connected" ? new Date(now).toISOString() : a.lastUpdate,
     };
   });
 }
+
+/** Balance plus everything open on the account. */
+const equityOf = (accountId: string, balance: number, positions: SimulatedPosition[]): number =>
+  Number(
+    positions
+      .filter((p) => p.accountId === accountId)
+      .reduce((sum, p) => sum + unrealizedPnl(p), balance)
+      .toFixed(2),
+  );
 
 /**
  * Marks every open position against a fresh quote snapshot.
@@ -1422,7 +1528,7 @@ export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now:
   return {
     ...data,
     positions,
-    accounts: markAccounts(data.accounts, positions, now),
+    accounts: markAccounts(data, positions, now),
     lastHeartbeat: now,
     feed: {
       status: "live",
@@ -1705,6 +1811,9 @@ export function advance(
   //     accounts are still processed.
   let engine = engineState(data);
   let next = data;
+  // What closed this tick is already in `closed`, so the limits below must see
+  // the balance with it in, or they measure from a balance that never existed.
+  const marked = closed.length ? markAccounts(data, positions, now, closed) : data.accounts;
   const anyRunning = accountLoops(data).some(({ loop }) => loopRunning(loop));
 
   if (anyRunning && engine.bound) {
@@ -1773,7 +1882,7 @@ export function advance(
         const strategy = effectiveStrategy(route);
 
         const signal = generateSignals({
-          accounts: next.accounts,
+          accounts: marked,
           // This account's route only. `effectiveStrategy` narrows
           // `accountIds` to one entry, so the admission gate has no other
           // account it could possibly fall back to.
@@ -1909,7 +2018,7 @@ export function advance(
       ...stamped,
       positions,
       closedTrades: closed.length ? [...closed, ...data.closedTrades] : data.closedTrades,
-      accounts: markAccounts(data.accounts, positions, now, closed),
+      accounts: markAccounts(data, positions, now, closed),
       botState,
       simPrices,
       lastHeartbeat: now,

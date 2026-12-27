@@ -81,6 +81,7 @@ export class Desk extends DeskBot {
         positions: (d?.positions ?? []).map(({ id, accountId, status, lots, openedAt }) => ({ id, accountId, status, lots, openedAt })),
         closed: (d?.closedTrades ?? []).map(({ accountId, exitReason, lots }) => ({ accountId, exitReason, lots })),
         decisions: Object.values(d?.accountLoops ?? {}).flatMap((l) => Object.values(l.decisions ?? {}).map((x) => x.reason)),
+        money: (d?.accounts ?? []).map(({ balance, equity, equityHistory: h }) => ({ balance, equity, peak: h?.peak, worst: h?.maxDrawdown })),
       };
       return Response.json(view);
     }

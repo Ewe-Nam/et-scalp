@@ -3,6 +3,7 @@ import type {
   BrokerAccount,
   ClosedTrade,
   DailySummary,
+  EquityHistory,
   RiskRuleSet,
   SimulatedPosition,
 } from "./types";
@@ -30,6 +31,88 @@ export function positionExposure(p: SimulatedPosition, leverage: number): number
 }
 
 const cents = (v: number) => Number(v.toFixed(2));
+
+/**
+ * What a position would still lose from here if its stop were hit, or null when
+ * nobody can say: it has no stop, or no current price.
+ *
+ * From the current price, because a loss already open is already out of equity.
+ * Counting from the entry would take the same money twice. A pending order has
+ * lost nothing yet, so it counts from the entry it is waiting for. Slippage and
+ * gaps are not included.
+ */
+export function riskToStop(p: SimulatedPosition): number | null {
+  const pending = p.status === "Pending";
+  if (p.stopLoss === null || (p.unmanaged && !pending)) return null;
+  const from = pending ? p.entryPrice : p.currentPrice;
+  const pips = ((from - p.stopLoss) / p.pipSize) * (p.direction === "long" ? 1 : -1);
+  const risk = Math.max(0, pips) * p.pipValue * p.lots;
+  return Number.isFinite(risk) ? risk : null;
+}
+
+/** The same over several positions of one currency. One unknown makes the total unknown. */
+export function openRisk(positions: SimulatedPosition[]): number | null {
+  let total = 0;
+  for (const p of positions) {
+    const risk = riskToStop(p);
+    if (risk === null) return null;
+    total += risk;
+  }
+  return cents(total);
+}
+
+/**
+ * Open risk across every account on the desk, added up as if all the stops were
+ * hit together. Null when any of it is unknown, or is in more than one currency.
+ * For information: nothing is refused on it, because no limit has been approved.
+ */
+export function deskOpenRisk(positions: SimulatedPosition[], accounts: BrokerAccount[]): number | null {
+  const currencies = new Set(positions.map((p) => accounts.find((a) => a.id === p.accountId)?.currency));
+  return currencies.has(undefined) || currencies.size > 1 ? null : openRisk(positions);
+}
+
+/** A fall from `peak`, in money and as a percentage of it. */
+function fallFrom(peak: number, equity: number): { money: number; pct: number } {
+  const money = cents(Math.max(0, peak - equity));
+  // Nothing left to fall from is a total loss, not a missing figure.
+  return { money, pct: money === 0 ? 0 : peak > 0 ? (money / peak) * 100 : 100 };
+}
+
+/**
+ * Adds one equity reading to an account's record.
+ *
+ * The first reading starts from the highest closed equity, `closedPeak`, which
+ * is the least the peak can have been before readings were kept.
+ */
+export function trackEquity(
+  history: EquityHistory | undefined,
+  equity: number,
+  closedPeak: number,
+  now: number,
+): EquityHistory {
+  const at = new Date(now).toISOString();
+  const before = history ?? {
+    peak: Math.max(closedPeak, equity), peakAt: at, maxDrawdown: 0, maxDrawdownPct: 0, since: at,
+  };
+  const rose = equity > before.peak;
+  const fall = fallFrom(before.peak, equity);
+  if (history && !rose && fall.money <= before.maxDrawdown && fall.pct <= before.maxDrawdownPct) return history;
+  return {
+    ...before,
+    ...(rose ? { peak: equity, peakAt: at } : {}),
+    maxDrawdown: Math.max(before.maxDrawdown, fall.money),
+    maxDrawdownPct: Math.max(before.maxDrawdownPct, fall.pct),
+  };
+}
+
+/**
+ * Highest closed equity. What the account started with is its balance less
+ * everything it has realised since.
+ */
+export function closedPeak(balance: number, closed: ClosedTrade[]): number {
+  const start = balance - closed.reduce((s, t) => s + t.pnl, 0);
+  return equityCurve(closed, start).reduce((m, p) => Math.max(m, p.peak), cents(start));
+}
 
 type PositionRef = Pick<SimulatedPosition, "accountId" | "symbol" | "ticket" | "openedAt">;
 
@@ -136,10 +219,20 @@ export interface AccountMetrics {
   avgWin: number;
   avgLoss: number;
   profitFactor: number | null;
-  /** Largest fall in closed equity from its highest point so far. */
+  /** Largest fall in closed equity from its highest point so far. Open positions are not in it. */
   maxDrawdown: number;
   /** Largest such fall as a percentage of the peak it fell from. */
   maxDrawdownPct: number;
+  /** Highest equity recorded, open positions included. */
+  equityPeak: number;
+  /** How far equity is below that peak now, open positions included. */
+  equityDrawdown: number;
+  equityDrawdownPct: number;
+  /** The furthest it has been, since the desk began recording equity. */
+  maxEquityDrawdown: number;
+  maxEquityDrawdownPct: number;
+  /** Still to lose if every stop is hit, pending orders included. Null when unknown. */
+  openRisk: number | null;
   dailyLossUsed: number;
   dailyLossRemaining: number;
   openExposure: number;
@@ -185,13 +278,20 @@ export function computeMetrics(
   const grossWin = wins.reduce((s, t) => s + t.pnl, 0);
   const grossLoss = Math.abs(losses.reduce((s, t) => s + t.pnl, 0));
 
-  // Closed equity over the whole history. What the account started with is its
-  // balance less everything it has realised since.
+  // Closed equity over the whole history.
   const start = (account?.balance ?? 0) - closed.reduce((s, t) => s + t.pnl, 0);
   const curve = equityCurve(closed, start);
 
-  // Still the last 24 hours, not the UTC day: resetting the streak at midnight
-  // is an open question in docs/RISK-POLICY-DECISIONS.md, not decided by D1.
+  // Equity with the open book in it. A loss moves from one term to the other
+  // when it closes, so it is never in both.
+  const equity = cents((account?.balance ?? 0) + unreal);
+  const history = account
+    ? trackEquity(account.equityHistory, equity, closedPeak(account.balance, closed), now)
+    : undefined;
+  const fall = fallFrom(history?.peak ?? 0, history ? equity : 0);
+
+  // The last 24 hours, not the UTC day, so midnight does not clear a streak.
+  // docs/RISK-POLICY-DECISIONS.md, D4.
   const recent = completed.filter((t) => now - Date.parse(t.closedAt) <= DAY_MS);
   let consecutive = 0;
   for (const t of recent.sort((a, b) => b.closedAt.localeCompare(a.closedAt))) {
@@ -217,6 +317,12 @@ export function computeMetrics(
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
     maxDrawdown: curve.reduce((m, p) => Math.max(m, -p.drawdown), 0),
     maxDrawdownPct: account ? curve.reduce((m, p) => Math.max(m, p.drawdownPct), 0) : 0,
+    equityPeak: history?.peak ?? 0,
+    equityDrawdown: fall.money,
+    equityDrawdownPct: fall.pct,
+    maxEquityDrawdown: history?.maxDrawdown ?? 0,
+    maxEquityDrawdownPct: history?.maxDrawdownPct ?? 0,
+    openRisk: openRisk(positions),
     dailyLossUsed,
     dailyLossRemaining: Math.max(0, rules.dailyLossLimit - dailyLossUsed),
     openExposure: exposure,

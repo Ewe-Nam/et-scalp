@@ -384,7 +384,7 @@ describe("what the operator does by hand", () => {
     };
     check("Double the size", "0.20 to 0.40, stop 3995", edit({ lots: 0.4 }), [0.2, 3995, ["position.size-rejected"]]);
     check("Widen the stop", "3995 to 3990", edit({ stopLoss: 3990 }), [0.2, 3995, ["position.stop-rejected"]]);
-    check("Half the size, twice the stop", "0.10 lots, stop 3990: still $100", edit({ lots: 0.1, stopLoss: 3990 }), [0.1, 3990, ["stop.moved"]]);
+    check("Half the size, twice the stop", "0.10 lots, stop 3990: still $100", edit({ lots: 0.1, stopLoss: 3990 }), [0.1, 3990, ["order.closed", "stop.moved"]]);
     check("Tighter stop with a larger size", "0.40 lots, stop 3996 would be $160", edit({ lots: 0.4, stopLoss: 3996 }), [0.2, 3996, ["position.size-rejected", "stop.moved"]]);
   });
 });
