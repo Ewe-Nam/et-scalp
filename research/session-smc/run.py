@@ -52,8 +52,8 @@ def whole(src, workers=12):
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    for src in START:
+    for src in sys.argv[1:] or START:
         d, jobs = whole(src)
-        with ProcessPoolExecutor(12, initializer=ready, initargs=(src,)) as p: r = pd.concat(p.map(block, jobs)).sort_values("time")
+        with ProcessPoolExecutor(5, initializer=ready, initargs=(src,)) as p: r = pd.concat(p.map(block, jobs)).sort_values("time")
         assert len(r) == len(d); n = pd.DatetimeIndex(pd.to_datetime(r.time, unit="ms", utc=True)).tz_convert("America/New_York"); r["day"] = (n + pd.Timedelta(hours=7)).strftime("%Y-%m-%d"); u = pd.to_datetime(r.time, unit="ms"); r["year"], r["month"] = u.dt.year, u.dt.month
         r.drop(columns="Index").to_pickle(os.path.join(OUT, src + ".pkl")); print(src, "saved", len(r), flush=True)

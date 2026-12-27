@@ -158,7 +158,7 @@ def trade(k, i, side, units, atr, bar, goal=None, exits=EXITS):
         z, raw, slip = hit, None, SLIP
         if name == "structure":
             known, price, _ = k.lo if s == 1 else k.hi; b = bar
-            while b < len(k.B) and k.end[b] < hit and k.end[b] < j:                                       # a bar that closes at minute end[b] is acted on there
+            while b < len(k.B) and k.end[b] <= hit and k.end[b] < j:                                       # a bar that closes at minute end[b] is acted on there
                 q = np.searchsorted(known, b, "left") - 1
                 if q >= 0 and s * (k.C[b] - price[q]) < 0: z = k.end[b]; raw = v[ex][z]; break
                 b += 1
