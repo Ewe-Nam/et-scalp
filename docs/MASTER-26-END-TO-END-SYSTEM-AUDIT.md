@@ -98,6 +98,8 @@ None of these can make a **historical research** result look unprofitable.
 
 ### D1. Position size ignores the proposal's stop: HIGH
 
+> **Fixed after this audit, 27 December 2026.** Proposals are now sized from their own stop. The text below describes the code as audited, at `cb8c050`. The other findings are unchanged.
+
 | | |
 |---|---|
 | **Where** | `sizeFor`, `src/lib/sim/admit.ts:47-62` (line 49), called at line 483. Used by `admitOnRoute`, `src/lib/desk/engine.ts:502-630` (stop at 609, lots at 611) |

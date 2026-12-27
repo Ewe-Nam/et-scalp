@@ -568,23 +568,33 @@ function admitOnRoute(
   const resolved = resolveEntryPrice(data, proposal, now);
   if ("rejection" in resolved) return refuse(resolved.rejection, resolved.control);
 
-  const sym = symbolGate(ctx, gate, proposal.symbol);
+  const long = proposal.direction === "long";
+  const entry = resolved.fill.price;
+  const meta = symbolMeta(proposal.symbol);
+
+  // Re-checked against the price the desk resolved, not the one the proposal
+  // carried. For a market order those are different numbers, and the schema
+  // check at the edge could only ever test the proposal against itself.
+  // Asked before sizing, which divides by this distance.
+  if (long ? !(proposal.stopLoss < entry) : !(proposal.stopLoss > entry)) {
+    return refuse("stop-on-wrong-side");
+  }
+  // Inside the spread, the stop is already hit. It would close at once and lose
+  // the whole spread, several times what a size taken from that distance allows.
+  const closes = resolved.quote[sideOf(long, false)];
+  if (long ? !(proposal.stopLoss < closes) : !(proposal.stopLoss > closes)) {
+    return refuse("stop-on-wrong-side", "stop-already-reached");
+  }
+
+  // Sized from the stop this position will carry, not the configured distance.
+  const stopPips = Math.abs(entry - proposal.stopLoss) / meta.pipSize;
+  const sym = symbolGate(ctx, gate, proposal.symbol, stopPips);
   if (sym.kind === "blocked") {
     if (sym.reason === "symbol-not-priced") return refuse("no-quote", sym.reason);
     if (sym.reason === "unsafe-risk-config") return refuse("unsafe-risk-config", sym.reason);
     return refuse("risk-blocked", sym.reason);
   }
 
-  const long = proposal.direction === "long";
-  const entry = resolved.fill.price;
-
-  // Re-checked against the price the desk resolved, not the one the proposal
-  // carried. For a market order those are different numbers, and the schema
-  // check at the edge could only ever test the proposal against itself.
-  if (long && proposal.stopLoss >= entry) return refuse("stop-on-wrong-side");
-  if (!long && proposal.stopLoss <= entry) return refuse("stop-on-wrong-side");
-
-  const meta = symbolMeta(proposal.symbol);
   const targets = targetsFromProposal(proposal, entry, meta.pipSize, sym.symbolRules);
   if ("rejection" in targets) return refuse(targets.rejection);
 

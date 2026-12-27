@@ -1365,3 +1365,73 @@ describe("a check-in arriving around a proposal", () => {
     expect(engineState(result.data).lastSeenAt).toBe(seenBefore);
   });
 });
+
+/* ------------------------------------------- size follows the stop */
+
+/**
+ * Master 26, D1. Size came from the account's configured stop distance while
+ * the position carried the proposal's, so a $50 stop on a $5 setting risked
+ * ten times the limit.
+ */
+describe("a proposal is sized from its own stop", () => {
+  // Buys at 4000.10 + 0.05 slippage = 4000.15, sells at 3999.90 - 0.05 = 3999.85.
+  const sized = (rules: Partial<RiskRuleSet> = {}, account: Partial<BrokerAccount> = {}) =>
+    bound({
+      accounts: [{ ...ACCOUNT, ...account }],
+      defaults: { ...RULES, sizingMode: "percent-risk", riskPerTrade: 1, stopLossPips: 50, ...rules },
+      feed: {
+        ...seedDeskData().feed, status: "live", problems: {},
+        quotes: {
+          XAUUSD: {
+            symbol: "XAUUSD", instrument: "XAU_USD", bid: 3999.9, ask: 4000.1, mid: 4000,
+            spread: 0.2, quotedAt: NOW, tradeable: true,
+          },
+        },
+      },
+    });
+  const at = (data: DeskData, stopLoss: number, direction: "long" | "short" = "long") =>
+    send(data, proposal({ stopLoss, direction, takeProfits: [direction === "long" ? 4200 : 3800] }));
+
+  // 1% of 10,000 is $100. One lot is 100 oz, so lots = 100 / (distance x 100).
+  it.each([
+    ["long", 3999.15, 1], ["long", 3995.15, 0.2], ["long", 3950.15, 0.02],
+    ["short", 4000.85, 1], ["short", 4004.85, 0.2], ["short", 4049.85, 0.02],
+  ] as const)("%s with its stop at %s opens %s lots and risks 100 dollars", (direction, stop, lots) => {
+    const [p] = at(sized(), stop, direction).result.data.positions;
+    expect(p!.lots).toBe(lots);
+    expect(Math.abs(p!.entryPrice - p!.stopLoss!) * 100 * p!.lots).toBeCloseTo(100, 6);
+  });
+
+  it("ignores the configured stop distance", () => {
+    for (const stopLossPips of [5, 50, 5000])
+      expect(at(sized({ stopLossPips }), 3995.15).result.data.positions[0]!.lots).toBe(0.2);
+  });
+
+  it("does the same for a fixed cash risk, and leaves a fixed lot alone", () => {
+    expect(at(sized({ sizingMode: "fixed-cash", riskPerTrade: 50 }), 3990.15).result.data.positions[0]!.lots).toBe(0.05);
+    expect(at(sized({ sizingMode: "fixed-lot", baseLotSize: 0.3 }), 3950.15).result.data.positions[0]!.lots).toBe(0.3);
+  });
+
+  it("rounds down, so rounding never adds risk", () => {
+    // 100 / 600 = 0.1667: 0.16 risks $96, where 0.17 would risk $102.
+    expect(at(sized(), 3994.15).result.data.positions[0]!.lots).toBe(0.16);
+  });
+
+  it("refuses when the smallest order would risk more than the setting", () => {
+    // 1% of 400 is $4. A $5 stop risks $5 on 0.01 lots.
+    const { result, record } = at(sized({}, { balance: 400, equity: 400 }), 3995.15);
+    expect(record.outcome).toMatchObject({ kind: "rejected", reason: "risk-blocked", control: "size-below-minimum" });
+    expect(result.data.positions).toHaveLength(0);
+  });
+
+  it("holds a tight stop's larger size to the exposure limit", () => {
+    // 1 lot at 4000 on 1:500 needs $800 of margin, 8% of equity. 0.2 lots needs 1.6%.
+    expect(at(sized({ maxAccountExposurePct: 5 }), 3995.15).record.outcome.kind).toBe("accepted");
+    expect(at(sized({ maxAccountExposurePct: 5 }), 3999.15).record.outcome).toMatchObject({ control: "exposure-cap" });
+  });
+
+  it("refuses a stop inside the spread, which is already hit", () => {
+    for (const [stop, direction] of [[4000, "long"], [3999.9, "long"], [4000, "short"], [4000.1, "short"]] as const)
+      expect(at(sized(), stop, direction).record.outcome).toMatchObject({ reason: "stop-on-wrong-side", control: "stop-already-reached" });
+  });
+});

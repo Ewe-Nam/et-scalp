@@ -355,7 +355,7 @@ describe("engine proposals are held to the account's own configuration", () => {
 
   const proposal: Proposal = {
     proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long",
-    entryType: "market", entryPrice: null, stopLoss: 3700, takeProfits: [3800],
+    entryType: "market", entryPrice: null, stopLoss: 3705, takeProfits: [3800],
     strategyId: "engine-strat", regime: "trend", setupScore: 0.8,
     createdAt: NOW, expiresAt: NOW + 60_000,
   };

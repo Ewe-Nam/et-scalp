@@ -469,7 +469,7 @@ function proposal(over: Partial<Proposal> = {}): Proposal {
     direction: "long",
     entryType: "market",
     entryPrice: null,
-    stopLoss: 3700,
+    stopLoss: 3705,
     takeProfits: [3800],
     strategyId: "engine-strat",
     regime: "trend",

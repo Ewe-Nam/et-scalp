@@ -84,7 +84,7 @@ const reason = (d: DeskData) => loopFor(d, "acc-1")?.decisions?.["*"]?.reason;
 
 const PROPOSAL: Proposal = {
   proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long", entryType: "market",
-  entryPrice: null, stopLoss: 3700, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
+  entryPrice: null, stopLoss: 3705, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
   setupScore: 0.8, createdAt: T0, expiresAt: T0 + 600_000,
 };
 const bound = (d: DeskData): DeskData =>

@@ -43,10 +43,25 @@ import { sideOf, type ExecutableQuote, type Fill } from "./execution";
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
-/** Lot size for one entry, from whichever sizing mode the account uses. */
-export function sizeFor(rules: RiskRuleSet, account: BrokerAccount, symbol: string): number {
+/**
+ * Lot size for one entry, from whichever sizing mode the account uses.
+ *
+ * `stopPips` is the distance to the stop the position will really carry. An
+ * engine proposal brings its own, and sizing it from the configured distance
+ * instead risked ten times the setting on a stop ten times as wide. The
+ * built-in strategies place the configured stop, so they leave it out.
+ *
+ * With `stopPips`, a calculated size rounds down so it cannot exceed the risk
+ * setting, and is 0 when even the smallest order would.
+ */
+export function sizeFor(
+  rules: RiskRuleSet,
+  account: BrokerAccount,
+  symbol: string,
+  stopPips?: number,
+): number {
   const pipValue = pipValueFor(symbol);
-  const riskPips = Math.max(1, rules.stopLossPips);
+  const riskPips = stopPips ?? Math.max(1, rules.stopLossPips);
 
   const raw =
     rules.sizingMode === "fixed-lot"
@@ -56,6 +71,12 @@ export function sizeFor(rules: RiskRuleSet, account: BrokerAccount, symbol: stri
         : // percent-risk: a share of equity, not of balance, so a drawdown
           // shrinks the next position rather than compounding into it.
           (account.equity * (rules.riskPerTrade / 100)) / (riskPips * pipValue);
+
+  if (stopPips !== undefined && rules.sizingMode !== "fixed-lot") {
+    // The nudge keeps an exact 0.29 from being read as 0.28999... and cut.
+    const lots = Math.floor(raw * 100 + 1e-6) / 100;
+    return Number.isFinite(lots) ? Math.max(0, lots) : 0;
+  }
 
   // Two decimals is the smallest increment any of the modelled brokers accept.
   return Math.max(0.01, Number(raw.toFixed(2)));
@@ -174,6 +195,8 @@ export type AdmissionBlock =
   | "symbol-not-priced"
   | "spread-too-wide"
   | "exposure-cap"
+  /** Even the smallest order would risk more than the account's setting. */
+  | "size-below-minimum"
   /* ------------------------------------------- added by Master 04D (A2) */
   /**
    * The provider's terms, the account's eligibility record, or its restriction
@@ -438,7 +461,13 @@ export type SymbolGate =
  * distance, target ladder or spread cap is shown in the Effective rule panel,
  * stored, and then ignored by the only code that opens positions.
  */
-export function symbolGate(ctx: AdmissionContext, gate: Extract<AccountGate, { kind: "ok" }>, symbol: string): SymbolGate {
+export function symbolGate(
+  ctx: AdmissionContext,
+  gate: Extract<AccountGate, { kind: "ok" }>,
+  symbol: string,
+  /** Distance to the entry's own stop, when it brings one. See `sizeFor`. */
+  stopPips?: number,
+): SymbolGate {
   // The one limit that looks past this account. `ctx.positions` is the whole
   // book, with whatever earlier accounts opened in this same step.
   if (overDeskLimit(ctx.positions, symbol, ordersPerSetup(gate.rules))) {
@@ -480,7 +509,9 @@ export function symbolGate(ctx: AdmissionContext, gate: Extract<AccountGate, { k
   // Written this way round so a spread that is not a number is refused.
   if (!(spread <= spreadCap)) return { kind: "blocked", reason: "spread-too-wide" };
 
-  const lots = sizeFor(symbolRules, gate.account, symbol);
+  const lots = sizeFor(symbolRules, gate.account, symbol, stopPips);
+  // Written this way round so a size that is not a number is refused.
+  if (!(lots > 0)) return { kind: "blocked", reason: "size-below-minimum" };
   const projected =
     gate.metrics.openExposure +
     ((lots * meta.contractSize * price) / Math.max(1, gate.account.leverage)) *

@@ -145,7 +145,7 @@ it("asks for no candles when the feed is not live", async () => {
 describe("the manual pause", () => {
   const proposal = {
     proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long",
-    entryType: "market", entryPrice: null, stopLoss: 3700, takeProfits: [3800],
+    entryType: "market", entryPrice: null, stopLoss: 3705, takeProfits: [3800],
     strategyId: "engine-strat", regime: "trend", setupScore: 0.8, createdAt: NOW, expiresAt: NOW + 60_000,
   };
   const live: DeskData["feed"] = { ...quotes.snapshot, status: "live", failure: null };

@@ -73,6 +73,7 @@ const TEXT: Record<EntryRefusal, string> = {
   "symbol-not-priced": "the desk has no price for the symbol",
   "spread-too-wide": "the spread is wider than the limit",
   "exposure-cap": "the exposure limit would be exceeded",
+  "size-below-minimum": "even the smallest order would risk more than the account's setting",
   "automation-not-permitted": "the account is not permitted to be automated",
   "unsafe-risk-config": "the risk configuration could not be resolved safely",
   "account-valuation-frozen":

@@ -71,7 +71,7 @@ const tick = (d: DeskData, now: number, quotes: Quote[]) =>
 
 const PROPOSAL: Proposal = {
   proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long", entryType: "market",
-  entryPrice: null, stopLoss: 3700, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
+  entryPrice: null, stopLoss: 3705, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
   setupScore: 0.8, createdAt: T0, expiresAt: T0 + 600_000,
 };
 const bind = (d: DeskData): DeskData => ({ ...d, engine: { ...(d.engine ?? INITIAL_ENGINE_STATE), bound: true, lastSeenAt: Date.now() } });
