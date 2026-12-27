@@ -98,7 +98,7 @@ None of these can make a **historical research** result look unprofitable.
 
 ### D1. Position size ignores the proposal's stop: HIGH
 
-> **Fixed after this audit, 27 December 2026.** Proposals are now sized from their own stop. The text below describes the code as audited, at `cb8c050`. The other findings are unchanged.
+> **Fixed after this audit, 27 December 2026.** Proposals are now sized from their own stop. D2 to D5 were fixed in [Master 27](MASTER-27-PAPER-DESK-CORRECTIONS-REPORT.md). The text below describes the code as audited, at `cb8c050`.
 
 | | |
 |---|---|

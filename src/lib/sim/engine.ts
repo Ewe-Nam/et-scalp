@@ -146,6 +146,8 @@ function closedTrade(
   return {
     id,
     ticket: p.ticket,
+    positionId: p.id,
+    initialRisk: stopDistance > 0 ? Number((stopDistance * p.pipValue * openingLots(p)).toFixed(2)) : null,
     accountId: p.accountId,
     symbol: p.symbol,
     direction: p.direction,

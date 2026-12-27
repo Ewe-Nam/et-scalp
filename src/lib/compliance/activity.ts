@@ -10,7 +10,7 @@
  * reaches a broker, so these counts describe the simulation only.
  */
 
-import { positionExposure } from "../metrics";
+import { openingTimes, positionExposure } from "../metrics";
 import type { BrokerAccount, ClosedTrade, SimulatedPosition } from "../types";
 
 export interface ActivityStats {
@@ -62,10 +62,7 @@ export function computeActivity(
 
   // An "entry" is one simulated order that opened a position, whether it is
   // still open or has since closed.
-  const entryTimes = [
-    ...myClosed.map((t) => ms(t.openedAt)),
-    ...mine.map((p) => ms(p.openedAt)),
-  ];
+  const entryTimes = openingTimes(mine, myClosed);
 
   const tradesLastHour = entryTimes.filter((t) => t > now - HOUR_MS && t <= now).length;
   const ordersLastMinute = entryTimes.filter((t) => t > now - MINUTE_MS && t <= now).length;

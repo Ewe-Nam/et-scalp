@@ -53,6 +53,7 @@ import {
 } from "../sim/engine";
 import { bookFor, fillDetails, fromFeed, mid, quoteProblem, sideOf, spreadPoints } from "../sim/execution";
 import { frozenDetails, frozenValuation, UNMANAGED_NOTICE_MS } from "../valuation";
+import { ordersPerSetup, riskPerOrder } from "../sim/admit";
 import { describeEntryBlock, generateSignals } from "../sim/signals";
 import {
   decisionDetails,
@@ -287,6 +288,66 @@ function refuseInvalidSize(
       ),
     ],
   };
+}
+
+/** What a position loses at its stop, before slippage. Zero once the stop is past its entry. */
+function moneyAtRisk(p: SimulatedPosition, stopLoss: number | null, lots: number): number {
+  if (stopLoss === null) return Infinity;
+  const pips = ((p.entryPrice - stopLoss) / p.pipSize) * (p.direction === "long" ? 1 : -1);
+  return Math.max(0, pips) * p.pipValue * lots;
+}
+
+/**
+ * Drops from an edit whatever would raise the position's risk past what one
+ * order may risk now, and says so. A smaller size or a tighter stop always
+ * stands. A fixed lot has no risk setting to hold it to.
+ */
+function withinRisk(
+  data: DeskData,
+  p: SimulatedPosition,
+  patch: { stopLoss?: number | null; lots?: number },
+): { patch: typeof patch; events: JournalEvent[] } {
+  const account = data.accounts.find((a) => a.id === p.accountId);
+  if (!account) return { patch, events: [] };
+  const scope = {
+    accountId: p.accountId,
+    strategyId: p.strategyId,
+    accounts: data.accounts,
+    strategies: data.strategies,
+  };
+  const { rules } = resolveRules(data.defaults, data.overrides, { ...scope, symbol: p.symbol });
+  const orders = ordersPerSetup(resolveRules(data.defaults, data.overrides, scope).rules);
+  const allowed = riskPerOrder(rules, account, orders);
+  const { stopLoss = p.stopLoss, lots = p.lots } = patch;
+  const now = moneyAtRisk(p, p.stopLoss, p.lots);
+  const after = moneyAtRisk(p, stopLoss, lots);
+  // Written this way round so an amount that is not a number is refused.
+  if (allowed === null || after <= now || after <= allowed + 0.005) return { patch, events: [] };
+
+  const kept = { ...patch };
+  const events: JournalEvent[] = [];
+  const drop = (field: "lots" | "stopLoss", type: JournalEventType, what: string) => {
+    delete kept[field];
+    events.push(
+      makeEvent(
+        type,
+        "warning",
+        `The ${what} of simulated ticket ${p.ticket} on ${p.symbol} was not changed. It would risk ${after.toFixed(2)} ${account.currency}, and this account allows ${allowed.toFixed(2)} an order.`,
+        {
+          ticket: p.ticket,
+          reason: "risk-above-setting",
+          "condition.risk": Number(after.toFixed(2)),
+          "condition.allowed": Number(allowed.toFixed(2)),
+          simulated: true,
+        },
+        p.accountId,
+        p.symbol,
+      ),
+    );
+  };
+  if (lots > p.lots) drop("lots", "position.size-rejected", "size");
+  if (moneyAtRisk(p, stopLoss, p.lots) > now) drop("stopLoss", "position.stop-rejected", "stop");
+  return { patch: kept, events };
 }
 
 /** Refuses a stop that would leave the position unprotected, or null. */
@@ -950,7 +1011,12 @@ export function applyCommand(
       }
       const { trade: closed, fill } = out;
       return {
-        data: { ...data, positions, closedTrades: [closed, ...data.closedTrades] },
+        data: {
+          ...data,
+          positions,
+          closedTrades: [closed, ...data.closedTrades],
+          accounts: markAccounts(data.accounts, positions, now, [closed]),
+        },
         events: [
           makeEvent(
             "order.filled",
@@ -994,11 +1060,13 @@ export function applyCommand(
         gone.add(p);
       }
       const left = target.length - gone.size;
+      const positions = data.positions.filter((p) => !gone.has(p));
       return {
         data: {
           ...data,
-          positions: data.positions.filter((p) => !gone.has(p)),
+          positions,
           closedTrades: [...closed, ...data.closedTrades],
+          accounts: markAccounts(data.accounts, positions, now, closed),
         },
         events: [
           makeEvent(
@@ -1033,11 +1101,11 @@ export function applyCommand(
       // stop, and a refused stop does not hold up a reduction.
       const restop = stopLoss !== undefined && !Object.is(stopLoss, p.stopLoss);
       const badStop = restop ? refuseInvalidStop(p, stopLoss) : null;
-      const refusals = [...(refused?.events ?? []), ...(badStop ? [badStop] : [])];
-      const patch = {
+      const { patch, events: overRisk } = withinRisk(data, p, {
         ...(restop && !badStop ? { stopLoss } : {}),
         ...(resize && !refused ? { lots } : {}),
-      };
+      });
+      const refusals = [...(refused?.events ?? []), ...(badStop ? [badStop] : []), ...overRisk];
       // The existing stop stays exactly as it is unless a valid one replaces it.
       if (Object.keys(patch).length === 0) return { data: refused?.data ?? data, events: refusals };
       return {
@@ -1271,18 +1339,18 @@ export function applyCommand(
   }
 }
 
-/** Re-marks balances and equity from the open book. */
+/** Re-marks balances and equity from the open book, adding what `closed` just realised. */
 function markAccounts(
   accounts: BrokerAccount[],
   positions: SimulatedPosition[],
   now: number,
-  realizedFor?: (accountId: string) => number,
+  closed: readonly ClosedTrade[] = [],
 ): BrokerAccount[] {
   return accounts.map((a) => {
-    if (a.status === "Disconnected" || !a.enabled) return a;
-    const balance = realizedFor
-      ? Number((a.balance + realizedFor(a.id)).toFixed(2))
-      : a.balance;
+    const realized = closed.filter((t) => t.accountId === a.id).reduce((sum, t) => sum + t.pnl, 0);
+    // An account that is off is not re-marked, but what it realised is still its own.
+    if ((a.status === "Disconnected" || !a.enabled) && realized === 0) return a;
+    const balance = Number((a.balance + realized).toFixed(2));
     const openPnl = positions
       .filter((p) => p.accountId === a.id && p.status !== "Pending")
       .reduce((sum, p) => {
@@ -1329,6 +1397,20 @@ export function applyQuoteSnapshot(data: DeskData, snapshot: QuoteSnapshot, now:
       ...p,
       entryPrice: move(p.entryPrice),
       stopLoss: p.stopLoss === null ? null : move(p.stopLoss),
+      // What the result is measured against moves too, or R is measured from a
+      // stop left behind at the old price level.
+      ...(p.initialStop == null ? {} : { initialStop: move(p.initialStop) }),
+      ...(p.entryFill
+        ? {
+            entryFill: {
+              ...p.entryFill,
+              bid: move(p.entryFill.bid),
+              ask: move(p.entryFill.ask),
+              level: p.entryFill.level === null ? null : move(p.entryFill.level),
+              price: move(p.entryFill.price),
+            },
+          }
+        : {}),
       takeProfits: p.takeProfits.map((t) => ({ ...t, price: move(t.price) })),
       currentPrice: mark,
       markedAt: quote.quotedAt,
@@ -1809,9 +1891,6 @@ export function advance(
   }
 
   /* --- 4. balances and equity ------------------------------------ */
-  const realizedFor = (accountId: string) =>
-    closed.filter((t) => t.accountId === accountId).reduce((sum, t) => sum + t.pnl, 0);
-
   /**
    * Each running account's own heartbeat, stamped with the tick it got.
    *
@@ -1830,7 +1909,7 @@ export function advance(
       ...stamped,
       positions,
       closedTrades: closed.length ? [...closed, ...data.closedTrades] : data.closedTrades,
-      accounts: markAccounts(data.accounts, positions, now, realizedFor),
+      accounts: markAccounts(data.accounts, positions, now, closed),
       botState,
       simPrices,
       lastHeartbeat: now,

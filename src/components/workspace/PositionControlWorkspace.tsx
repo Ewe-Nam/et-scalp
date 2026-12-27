@@ -46,7 +46,7 @@ const SUMMARY_FIELDS: Array<{ field: RiskField; label: string; render: (r: RiskR
   {
     field: "riskPerTrade",
     label: "Risk per trade",
-    render: (r) => (r.sizingMode === "percent-risk" ? `${r.riskPerTrade}% of equity` : `${r.riskPerTrade} per trade`),
+    render: (r) => (r.sizingMode === "percent-risk" ? `${r.riskPerTrade}% of equity a setup` : `${r.riskPerTrade} a setup`),
   },
   { field: "baseLotSize", label: "Base lot size", render: (r) => `${r.baseLotSize} lots` },
   { field: "positionsPerSetup", label: "Positions per setup", render: (r) => `${r.positionsPerSetup}` },
@@ -318,7 +318,7 @@ export function PositionControlWorkspace() {
                   suffix={rules.sizingMode === "percent-risk" ? "%" : "cash"}
                   badge={fieldBadge("riskPerTrade")}
                   error={issueFor("riskPerTrade")}
-                  hint={warningFor("riskPerTrade")}
+                  hint={warningFor("riskPerTrade") ?? "For the whole setup, shared by its positions."}
                 />
                 <NumberField
                   label="Base lot size"

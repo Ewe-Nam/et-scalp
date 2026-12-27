@@ -163,7 +163,7 @@ function call(route: typeof pollRoute, body: unknown, headers: Headers = {}) {
 }
 const PROPOSAL = {
   proposalId: "prop-000001", deskId: DESK, symbol: "XAUUSD", direction: "long", entryType: "market",
-  entryPrice: null, stopLoss: 3705, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
+  entryPrice: null, stopLoss: 3730, takeProfits: [3800], strategyId: "engine-strat", regime: "trend",
   setupScore: 0.8, createdAt: NOW, expiresAt: NOW + 60_000,
 };
 const propose = (over: Record<string, unknown> = {}, headers?: Headers) =>
@@ -250,7 +250,7 @@ describe("a valid proposal", () => {
     expect([code, json.status]).toEqual([201, "accepted"]);
     const { positions, assignments } = await state();
     expect(positions.length).toBe(json.positions);
-    expect(positions.every((p) => p.accountId === "acc-1" && p.stopLoss === 3705)).toBe(true);
+    expect(positions.every((p) => p.accountId === "acc-1" && p.stopLoss === 3730)).toBe(true);
     expect(JSON.stringify(json)).not.toContain(positions[0].id);
     const row = db.prepare("SELECT details FROM desk_journal WHERE type = 'order.filled'").get() as { details: string };
     expect(JSON.parse(row.details)).toMatchObject({

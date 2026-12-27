@@ -50,7 +50,7 @@ export function RightPanel({ onClose }: { onClose?: () => void }) {
         <RiskLine
           label="Daily loss remaining"
           value={money(metrics.dailyLossRemaining, account?.currency ?? "USD", 0)}
-          sub={`of ${money(rules.dailyLossLimit, account?.currency ?? "USD", 0)} limit`}
+          sub={`of ${money(rules.dailyLossLimit, account?.currency ?? "USD", 0)} limit, resets 00:00 UTC`}
           meter={{ value: metrics.dailyLossUsed, max: rules.dailyLossLimit }}
           tone={metrics.dailyLossRemaining <= 0 ? "short" : metrics.dailyLossRemaining < rules.dailyLossLimit * 0.3 ? "warn" : "long"}
         />

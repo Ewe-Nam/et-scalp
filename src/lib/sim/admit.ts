@@ -1,5 +1,5 @@
 import { frozenValuation, type FrozenValuation } from "../valuation";
-import { computeMetrics } from "../metrics";
+import { computeMetrics, openingTimes } from "../metrics";
 import { symbolMeta } from "../mock/symbols";
 import { overDeskLimit } from "../risk/desk-limit";
 import { isSafe, resolveRules } from "../risk/resolve";
@@ -43,43 +43,46 @@ import { sideOf, type ExecutableQuote, type Fill } from "./execution";
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
+/** How many orders one setup opens. The limits, the sizing and the builder must agree. */
+export const ordersPerSetup = (rules: RiskRuleSet): number =>
+  Math.max(1, Math.ceil(rules.positionsPerSetup));
+
 /**
- * Lot size for one entry, from whichever sizing mode the account uses.
+ * What one order may risk, in account currency. Null for a fixed lot, which
+ * names a size and not an amount.
  *
- * `stopPips` is the distance to the stop the position will really carry. An
- * engine proposal brings its own, and sizing it from the configured distance
- * instead risked ten times the setting on a stop ten times as wide. The
- * built-in strategies place the configured stop, so they leave it out.
+ * The risk setting covers the whole setup and is shared equally by its orders.
+ * Decided by the account owner, 27 December 2026: docs/RISK-POLICY-DECISIONS.md, D2.
+ */
+export function riskPerOrder(rules: RiskRuleSet, account: BrokerAccount, orders: number): number | null {
+  if (rules.sizingMode === "fixed-lot") return null;
+  // Percent-risk: size falls as the stop widens, and tracks equity so a losing
+  // run shrinks the next position rather than compounding into it.
+  const setup =
+    rules.sizingMode === "fixed-cash" ? rules.riskPerTrade : account.equity * (rules.riskPerTrade / 100);
+  return setup / orders;
+}
+
+/**
+ * Lot size for one order.
  *
- * With `stopPips`, a calculated size rounds down so it cannot exceed the risk
- * setting, and is 0 when even the smallest order would.
+ * `stopPips` is the distance to the stop the position will really carry. A
+ * calculated size rounds down, so a setup's orders together cannot exceed its
+ * allowance, and is 0 when even the smallest order would.
  */
 export function sizeFor(
   rules: RiskRuleSet,
   account: BrokerAccount,
   symbol: string,
-  stopPips?: number,
+  stopPips: number,
+  orders: number,
 ): number {
-  const pipValue = pipValueFor(symbol);
-  const riskPips = stopPips ?? Math.max(1, rules.stopLossPips);
-
-  const raw =
-    rules.sizingMode === "fixed-lot"
-      ? rules.baseLotSize
-      : rules.sizingMode === "fixed-cash"
-        ? rules.riskPerTrade / (riskPips * pipValue)
-        : // percent-risk: a share of equity, not of balance, so a drawdown
-          // shrinks the next position rather than compounding into it.
-          (account.equity * (rules.riskPerTrade / 100)) / (riskPips * pipValue);
-
-  if (stopPips !== undefined && rules.sizingMode !== "fixed-lot") {
-    // The nudge keeps an exact 0.29 from being read as 0.28999... and cut.
-    const lots = Math.floor(raw * 100 + 1e-6) / 100;
-    return Number.isFinite(lots) ? Math.max(0, lots) : 0;
-  }
-
+  const allowed = riskPerOrder(rules, account, orders);
   // Two decimals is the smallest increment any of the modelled brokers accept.
-  return Math.max(0.01, Number(raw.toFixed(2)));
+  if (allowed === null) return Math.max(0.01, Number(rules.baseLotSize.toFixed(2)));
+  // The nudge keeps an exact 0.29 from being read as 0.28999... and cut.
+  const lots = Math.floor((allowed / (stopPips * pipValueFor(symbol))) * 100 + 1e-6) / 100;
+  return Number.isFinite(lots) ? Math.max(0, lots) : 0;
 }
 
 /**
@@ -410,9 +413,9 @@ export function accountGate(
   const setups = new Set(mine.map((p) => `${p.symbol}@${p.openedAt}`)).size;
   if (setups >= rules.maxOpenSetups) return { kind: "blocked", reason: "max-open-setups" };
 
-  const openedRecently = (sinceMs: number) =>
-    mine.filter((p) => now - new Date(p.openedAt).getTime() <= sinceMs).length +
-    theirs.filter((t) => now - new Date(t.openedAt).getTime() <= sinceMs).length;
+  // Once per position, however many parts it has closed in.
+  const opened = openingTimes(mine, theirs);
+  const openedRecently = (sinceMs: number) => opened.filter((t) => now - t <= sinceMs).length;
 
   if (rules.maxTradesPerHour > 0 && openedRecently(HOUR_MS) >= rules.maxTradesPerHour) {
     return { kind: "blocked", reason: "max-trades-per-hour" };
@@ -465,7 +468,7 @@ export function symbolGate(
   ctx: AdmissionContext,
   gate: Extract<AccountGate, { kind: "ok" }>,
   symbol: string,
-  /** Distance to the entry's own stop, when it brings one. See `sizeFor`. */
+  /** Distance to the entry's own stop. Without one, the configured stop is what it gets. */
   stopPips?: number,
 ): SymbolGate {
   // The one limit that looks past this account. `ctx.positions` is the whole
@@ -509,7 +512,14 @@ export function symbolGate(
   // Written this way round so a spread that is not a number is refused.
   if (!(spread <= spreadCap)) return { kind: "blocked", reason: "spread-too-wide" };
 
-  const lots = sizeFor(symbolRules, gate.account, symbol, stopPips);
+  const lots = sizeFor(
+    symbolRules,
+    gate.account,
+    symbol,
+    stopPips ?? symbolRules.stopLossPips,
+    // The account's own count, which is what `buildPositions` opens.
+    ordersPerSetup(gate.rules),
+  );
   // Written this way round so a size that is not a number is refused.
   if (!(lots > 0)) return { kind: "blocked", reason: "size-below-minimum" };
   const projected =
@@ -553,9 +563,6 @@ export interface BuildInput {
    */
   setupKey: string;
 }
-
-/** How many orders one setup opens. The limit and the builder must agree. */
-const ordersPerSetup = (rules: RiskRuleSet): number => Math.max(1, rules.positionsPerSetup);
 
 /**
  * Builds the simulated orders for one setup.

@@ -1,8 +1,8 @@
 # Risk policy decisions
 
 Operator decisions on the risk-control questions Master 03.4 §8.3 raised and
-deliberately did not answer. The code has **not** been changed to match this
-file yet; §"Implementation status" below says why, and what must happen first.
+deliberately did not answer, and since then on Master 27's. Both decisions below
+were implemented in Master 27; §"Implementation status" has the details.
 
 Paper trading only. Nothing here authorises live execution.
 
@@ -13,7 +13,7 @@ Paper trading only. Nothing here authorises live execution.
 **Decided 2026-12-15 by the account owner.** Supersedes Master 03.4 §8.3
 recommendation 4, which proposed leaving the rolling window alone.
 
-### What the build does today
+### What the build did before Master 27
 
 `computeMetrics` (src/lib/metrics.ts:67) selects the trades the daily loss is
 summed over with a **trailing 24-hour window**:
@@ -83,10 +83,38 @@ What this commits the implementation to:
 
 ---
 
+## D2 — The risk setting covers the whole setup
+
+**Decided 2026-12-27 by the account owner**, when Master 27 found the documents
+disagreed. The setting is named "risk per trade", and the removed replay defined
+a trade as the whole setup. But the desk gave every order the full setting, and
+Master 05's baseline was measured that way (about 99 USD on 0.5% of 10,000).
+
+- A setup's orders share the setting equally. 0.5% of 10,000 over two orders is
+  25 USD each.
+- Each order rounds down to 0.01 lots, so together they never exceed it. If a
+  share cannot buy 0.01 lots, the setup is refused.
+- A fixed lot names a size, not a risk, so it is not shared.
+- The percentages themselves were not changed. Every desk with more than one
+  order per setup now risks less than before.
+- An operator's edit may not take one order past its current share. Smaller sizes
+  and tighter stops are always accepted.
+
+There is still no limit on total open risk across setups, accounts or the desk.
+None is documented, and none was added.
+
+---
+
 ## Implementation status
 
-**Not implemented.** Both the decision and its timezone are settled, and
-the change is still deferred until the Master 03.4.2 deployed G3 acceptance
+**D1 and D2 implemented 2026-12-27, Master 27.** The losing streak still uses the
+last 24 hours, because question 5 above is open. An open loss counts in full on
+every day it is open, and a closed one on the day it closes. A halt already in
+force stays until the operator presses Run, as before.
+
+### Before that
+
+D1 was settled on 2026-12-15 and deferred until the Master 03.4.2 deployed G3 acceptance
 run has finished.
 
 The reason is not caution about the edit. It is that the test desk is halted

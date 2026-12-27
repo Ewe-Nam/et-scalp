@@ -36,7 +36,9 @@ const goldPosition = (over: Partial<SimulatedPosition> = {}) =>
 
 function desk(positions: SimulatedPosition[]): DeskData {
   const base: DeskData = {
-    ...seedDeskData(), providers: [PROVIDER], accounts: ["acc-1", "acc-2"].map((id) => accountFixture(id)),
+    ...seedDeskData(), providers: [PROVIDER],
+    // A fixed lot has no risk setting, so only what is under test can refuse an edit.
+    defaults: { ...seedDeskData().defaults, sizingMode: "fixed-lot" }, accounts: ["acc-1", "acc-2"].map((id) => accountFixture(id)),
     strategies: [], assignments: [], overrides: {}, accountLoops: {}, positions,
   };
   return setAllLoops(syncLoops(base, T0), "Running", T0);

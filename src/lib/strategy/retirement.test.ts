@@ -239,10 +239,10 @@ describe("what a caller claims", () => {
     const d = tick(desk({}, { positions: [resting({ rules: stamp("breakout") })] })).data;
     const r = send(d, {
       type: "modifyPosition", id: "r1",
-      patch: { stopLoss: 3690, status: "Open", rules: stamp("other"), entryBlocked: undefined, strategyId: "x" },
+      patch: { stopLoss: 3710, status: "Open", rules: stamp("other"), entryBlocked: undefined, strategyId: "x" },
     });
     expect(r.data.positions[0]).toMatchObject({
-      status: "Pending", stopLoss: 3690, strategyId: "str-1", rules: stamp("breakout"), entryBlocked: { reason: "strategy-retired" },
+      status: "Pending", stopLoss: 3710, strategyId: "str-1", rules: stamp("breakout"), entryBlocked: { reason: "strategy-retired" },
     });
     expect(tick(r.data).data.positions[0].status).toBe("Pending");
   });

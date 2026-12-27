@@ -221,7 +221,7 @@ const proposal = (deskId: string): Proposal => ({
   direction: "long",
   entryType: "market",
   entryPrice: null,
-  stopLoss: 3705,
+  stopLoss: 3730,
   takeProfits: [3800],
   strategyId: "engine-strat",
   regime: "trend",

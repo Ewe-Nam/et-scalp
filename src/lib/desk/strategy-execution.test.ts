@@ -35,7 +35,7 @@ const RULES: RiskRuleSet = {
   ...seedDeskData().defaults,
   positionsPerSetup: 1,
   partials: [],
-  stopLossPips: 500,
+  stopLossPips: 400,
   takeProfitPips: 900,
   breakEven: { enabled: false, triggerPips: 0, offsetPips: 0 },
   trailing: { enabled: false, startPips: 0, distancePips: 0 },

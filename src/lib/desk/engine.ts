@@ -572,22 +572,28 @@ function admitOnRoute(
   const entry = resolved.fill.price;
   const meta = symbolMeta(proposal.symbol);
 
+  // Refused, not rounded: rounding would open a stop nobody proposed or sized.
+  const { stopLoss } = proposal;
+  if (Math.abs(stopLoss - Number(stopLoss.toFixed(meta.digits))) > 1e-9) {
+    return refuse("risk-blocked", "stop-precision");
+  }
+
   // Re-checked against the price the desk resolved, not the one the proposal
   // carried. For a market order those are different numbers, and the schema
   // check at the edge could only ever test the proposal against itself.
   // Asked before sizing, which divides by this distance.
-  if (long ? !(proposal.stopLoss < entry) : !(proposal.stopLoss > entry)) {
+  if (long ? !(stopLoss < entry) : !(stopLoss > entry)) {
     return refuse("stop-on-wrong-side");
   }
   // Inside the spread, the stop is already hit. It would close at once and lose
   // the whole spread, several times what a size taken from that distance allows.
   const closes = resolved.quote[sideOf(long, false)];
-  if (long ? !(proposal.stopLoss < closes) : !(proposal.stopLoss > closes)) {
+  if (long ? !(stopLoss < closes) : !(stopLoss > closes)) {
     return refuse("stop-on-wrong-side", "stop-already-reached");
   }
 
   // Sized from the stop this position will carry, not the configured distance.
-  const stopPips = Math.abs(entry - proposal.stopLoss) / meta.pipSize;
+  const stopPips = Math.abs(entry - stopLoss) / meta.pipSize;
   const sym = symbolGate(ctx, gate, proposal.symbol, stopPips);
   if (sym.kind === "blocked") {
     if (sym.reason === "symbol-not-priced") return refuse("no-quote", sym.reason);
@@ -616,7 +622,7 @@ function admitOnRoute(
     long,
     fill: resolved.fill,
     quote: resolved.quote,
-    stop: Number(proposal.stopLoss.toFixed(6)),
+    stop: stopLoss,
     takeProfits: targets,
     lots: sym.lots,
     spread: sym.spread,

@@ -36,7 +36,9 @@ const held = (id: string, accountId: string, over: Partial<SimulatedPosition> = 
 /** acc-1 holds a gold and a euro, acc-2 a gold. Without a euro quote acc-1 is frozen. */
 function desk(quotes: Quote[]): DeskData {
   const base: DeskData = {
-    ...seedDeskData(), providers: [PROVIDER], accounts: ["acc-1", "acc-2"].map((id) => accountFixture(id)),
+    ...seedDeskData(), providers: [PROVIDER],
+    // A fixed lot has no risk setting, so only what is under test can refuse an edit.
+    defaults: { ...seedDeskData().defaults, sizingMode: "fixed-lot" }, accounts: ["acc-1", "acc-2"].map((id) => accountFixture(id)),
     strategies: [], assignments: [], overrides: {}, accountLoops: {},
     positions: [
       held("g1", "acc-1"),

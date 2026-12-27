@@ -409,12 +409,16 @@ the edge check can only ever test a proposal against itself. A stop inside the
 spread is refused too, because it is already hit.
 
 **Size comes from the proposal's stop.** In the percent and fixed-cash modes the
-desk divides the account's risk setting by the distance from the resolved entry
-to `stopLoss`, and rounds down to 0.01 lots. If 0.01 lots would already risk more
-than the setting, the answer is `risk-blocked` (`size-below-minimum` on the
-desk's record). The account's configured stop distance plays no part. The setting
-applies to each order, so an account that opens two per setup risks it twice.
-Slippage and gaps can still take a loss past it.
+account's risk setting covers the whole setup and is shared equally by the orders
+it opens (`docs/RISK-POLICY-DECISIONS.md`, D2). The desk divides each order's
+share by the distance from the resolved entry to `stopLoss`, and rounds down to
+0.01 lots. If 0.01 lots would already risk more than the share, the answer is
+`risk-blocked` (`size-below-minimum` on the desk's record). The account's
+configured stop distance plays no part. Slippage and gaps can still take a loss
+past the setting.
+
+**The stop is used as sent.** One with more decimals than the symbol's price is
+refused (`risk-blocked`, `stop-precision`), not rounded.
 
 ### Rejections
 

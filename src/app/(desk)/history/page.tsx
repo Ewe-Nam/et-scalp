@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import { useDesk } from "@/lib/store/useDesk";
-import { dailySummaries, equityCurve } from "@/lib/metrics";
+import { completedTrades, dailySummaries, equityCurve } from "@/lib/metrics";
 import { toCsv, downloadCsv } from "@/lib/csv";
 import { dateOnly, dateTime, money, num, pct, price, signedMoney } from "@/lib/format";
 import { symbolMeta } from "@/lib/mock/symbols";
@@ -22,6 +22,7 @@ const PAGE_SIZE = 25;
 export default function HistoryPage() {
   const accounts = useDesk((s) => s.accounts);
   const closedTrades = useDesk((s) => s.closedTrades);
+  const positions = useDesk((s) => s.positions);
   const strategies = useDesk((s) => s.strategies);
   const selectedAccountId = useDesk((s) => s.selectedAccountId);
 
@@ -46,8 +47,11 @@ export default function HistoryPage() {
     return [...set];
   }, [accounts]);
 
-  const rows = useMemo(() => {
-    return closedTrades.filter((t) => {
+  // `rows` are executions, one for each time a position closed or partly closed.
+  // `trades` are whole positions, which is what every count and rate is of.
+  const { rows, trades } = useMemo(() => {
+    const all = completedTrades(closedTrades, positions);
+    const matches = (t: { accountId: string; symbol: string; strategyId: string; closedAt: string }) => {
       const day = t.closedAt.slice(0, 10);
       const account = accountById.get(t.accountId);
       return (
@@ -56,15 +60,23 @@ export default function HistoryPage() {
         (phaseFilter === "all" || account?.compliance?.phase === phaseFilter) &&
         (symbolFilter === "all" || t.symbol === symbolFilter) &&
         (strategyFilter === "all" || t.strategyId === strategyFilter) &&
-        (resultFilter === "all" ||
-          (resultFilter === "win" && t.pnl > 0) ||
-          (resultFilter === "loss" && t.pnl <= 0)) &&
         (!from || day >= from) &&
         (!to || day <= to)
       );
-    });
+    };
+    if (resultFilter === "all") {
+      return { rows: closedTrades.filter(matches), trades: all.filter(matches) };
+    }
+    // A win or a loss is the whole position's, so all of its parts go with it.
+    const chosen = all.filter((t) => (resultFilter === "win" ? t.pnl > 0 : t.pnl <= 0));
+    const parts = new Set(chosen.flatMap((t) => t.parts));
+    return {
+      rows: closedTrades.filter((t) => parts.has(t) && matches(t)),
+      trades: chosen.filter(matches),
+    };
   }, [
     closedTrades,
+    positions,
     accountFilter,
     symbolFilter,
     strategyFilter,
@@ -77,23 +89,24 @@ export default function HistoryPage() {
   ]);
 
   const summary = useMemo(() => {
-    const wins = rows.filter((t) => t.pnl > 0);
-    const losses = rows.filter((t) => t.pnl <= 0);
+    const wins = trades.filter((t) => t.pnl > 0);
+    const losses = trades.filter((t) => t.pnl <= 0);
+    const measured = trades.flatMap((t) => (t.r === null ? [] : [t.r]));
     const grossWin = wins.reduce((s, t) => s + t.pnl, 0);
     const grossLoss = Math.abs(losses.reduce((s, t) => s + t.pnl, 0));
     return {
       net: rows.reduce((s, t) => s + t.pnl, 0),
-      trades: rows.length,
+      trades: trades.length,
       wins: wins.length,
       losses: losses.length,
-      winRate: rows.length ? (wins.length / rows.length) * 100 : 0,
+      winRate: trades.length ? (wins.length / trades.length) * 100 : 0,
       profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
-      avgR: rows.length ? rows.reduce((s, t) => s + t.rMultiple, 0) / rows.length : 0,
+      avgR: measured.length ? measured.reduce((s, r) => s + r, 0) / measured.length : 0,
     };
-  }, [rows]);
+  }, [rows, trades]);
 
   const curve = useMemo(() => equityCurve(rows), [rows]);
-  const days = useMemo(() => dailySummaries(rows, accountFilter), [rows, accountFilter]);
+  const days = useMemo(() => dailySummaries(rows, trades, accountFilter), [rows, trades, accountFilter]);
   const maxDd = curve.length ? Math.min(...curve.map((p) => p.drawdown)) : 0;
 
   const pageRows = rows.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
@@ -106,6 +119,8 @@ export default function HistoryPage() {
       const profile = account?.compliance;
       return {
         ticket: t.ticket,
+        // The same on every row that closed part of one position.
+        position: t.positionId ?? "",
         account: accountLabel(t.accountId),
         account_kind: account?.kind ?? "",
         symbol: t.symbol,
@@ -156,7 +171,7 @@ export default function HistoryPage() {
         meta={
           <>
             <Badge tone="paper">Simulated results</Badge>
-            <Badge tone="neutral">{rows.length} closed trades</Badge>
+            <Badge tone="neutral">{trades.length} closed trades</Badge>
           </>
         }
         actions={
@@ -328,8 +343,8 @@ export default function HistoryPage() {
 
           <Card>
             <CardHeader
-              title="Closed trades"
-              subtitle={`Showing ${page * PAGE_SIZE + 1}–${Math.min(rows.length, (page + 1) * PAGE_SIZE)} of ${rows.length}.`}
+              title="Executions"
+              subtitle={`One row each time a position closed, in whole or in part. Showing ${page * PAGE_SIZE + 1}–${Math.min(rows.length, (page + 1) * PAGE_SIZE)} of ${rows.length}.`}
               actions={
                 <div className="flex items-center gap-1.5">
                   <Button size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>

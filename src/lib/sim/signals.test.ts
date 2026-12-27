@@ -227,6 +227,18 @@ describe("the baseline", () => {
   });
 });
 
+it("shares the risk setting between the orders of a built-in setup", () => {
+  // 1% of the account to the configured stop, halved over two orders. Gold is $10 a pip per lot.
+  const equity = 10_000;
+  const r = signal({
+    accounts: [{ ...ELIGIBLE, equity }],
+    defaults: { ...RULES, sizingMode: "percent-risk", riskPerTrade: 1, positionsPerSetup: 2, maxOpenPositions: 6, stopLossPips: 50 },
+  });
+  // $50 an order / (50 x $10) = 0.10.
+  expect(r.opened.map((p) => p.lots)).toEqual([0.1, 0.1]);
+  expect(Math.abs(r.opened[0].entryPrice - r.opened[0].stopLoss!)).toBeCloseTo(5, 6);
+});
+
 describe("limits that stop the day", () => {
   it("halts on the daily loss limit", () => {
     const r = signal({
@@ -242,7 +254,7 @@ describe("limits that stop the day", () => {
   it("halts on consecutive losses", () => {
     const r = signal({
       defaults: { ...RULES, maxConsecutiveLosses: 3 },
-      closedTrades: [closed({ pnl: -1 }), closed({ pnl: -1 }), closed({ pnl: -1 })],
+      closedTrades: ["1", "2", "3"].map((ticket) => closed({ ticket, pnl: -1 })),
     });
 
     expect(r.halt?.reason).toBe("consecutive-losses");
@@ -253,7 +265,7 @@ describe("limits that stop the day", () => {
     // edge that looks like a bug from the outside.
     const r = signal({
       defaults: { ...RULES, maxConsecutiveLosses: 2 },
-      closedTrades: [closed({ pnl: 0 }), closed({ pnl: 0 })],
+      closedTrades: ["1", "2"].map((ticket) => closed({ ticket, pnl: 0 })),
     });
 
     expect(r.halt?.reason).toBe("consecutive-losses");

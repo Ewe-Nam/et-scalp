@@ -103,7 +103,7 @@ export function LiveOverviewWorkspace() {
             value={signedMoney(metrics.netPnl, currency)}
             tone={metrics.netPnl >= 0 ? "long" : "short"}
             emphasis="hero"
-            sub="24h"
+            sub="today, UTC"
             footnote="Realized plus unrealized, simulated"
           />
           <Stat
@@ -118,7 +118,7 @@ export function LiveOverviewWorkspace() {
             }
             emphasis="strong"
             meter={{ value: metrics.dailyLossUsed, max: rules.dailyLossLimit }}
-            footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)}, halts new entries`}
+            footnote={`Limit ${money(rules.dailyLossLimit, currency, 0)}, resets 00:00 UTC`}
           />
           <Stat
             label={marked("Open exposure")}
@@ -136,7 +136,7 @@ export function LiveOverviewWorkspace() {
             label="Realized P&L"
             value={signedMoney(metrics.realizedPnl, currency)}
             tone={metrics.realizedPnl >= 0 ? "long" : "short"}
-            sub={`${metrics.trades} trades`}
+            sub={`${metrics.trades} trades today, UTC`}
           />
           <Stat
             label={marked("Unrealized P&L")}
@@ -149,7 +149,7 @@ export function LiveOverviewWorkspace() {
             value={pct(metrics.maxDrawdownPct)}
             tone={metrics.maxDrawdownPct >= rules.maxDrawdownPct ? "short" : "warn"}
             meter={{ value: metrics.maxDrawdownPct, max: rules.maxDrawdownPct }}
-            footnote={`Limit ${pct(rules.maxDrawdownPct, 0)}, ${money(metrics.maxDrawdown, currency, 0)} peak-to-trough`}
+            footnote={`Limit ${pct(rules.maxDrawdownPct, 0)}, ${money(metrics.maxDrawdown, currency, 0)} below the peak, closed trades`}
           />
           <Stat
             label="Open positions"
@@ -168,7 +168,7 @@ export function LiveOverviewWorkspace() {
               value={pct(metrics.winRate, 0)}
               sub={`${metrics.wins}W / ${metrics.losses}L`}
               tone="neutral"
-              footnote={`Over ${metrics.trades} simulated trades — read with drawdown and profit factor`}
+              footnote={`Over ${metrics.trades} simulated trades closed today, UTC — read with drawdown and profit factor`}
             />
             <Stat
               label="Profit factor"
@@ -180,7 +180,7 @@ export function LiveOverviewWorkspace() {
               label="Average win / loss"
               value={`${signedMoney(metrics.avgWin, currency, 0)} / ${signedMoney(metrics.avgLoss, currency, 0)}`}
               tone="neutral"
-              footnote={`Expectancy ${signedMoney(metrics.trades ? metrics.realizedPnl / metrics.trades : 0, currency, 2)} per trade`}
+              footnote={`Expectancy ${signedMoney(metrics.expectancy, currency, 2)} per trade`}
             />
             <Stat
               label="Current spread"

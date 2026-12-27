@@ -732,9 +732,20 @@ export interface SimulatedPosition {
   unmanaged?: { reason: QuoteProblem | "market-data-unavailable"; since: number; told?: boolean };
 }
 
+/**
+ * One closing of a position, in whole or in part. A position closed in parts
+ * has several; `completedTrades` in metrics.ts puts them back together.
+ */
 export interface ClosedTrade {
   id: string;
   ticket: string;
+  /** The position this closed, or closed part of. Absent before Master 27. */
+  positionId?: string;
+  /**
+   * What the whole position risked when it opened, in account currency: its
+   * opening size to its opening stop. Null without a stop. Absent before Master 27.
+   */
+  initialRisk?: number | null;
   accountId: string;
   symbol: string;
   direction: "long" | "short";
@@ -744,6 +755,7 @@ export interface ClosedTrade {
   openedAt: string;
   closedAt: string;
   pnl: number;
+  /** This part's result over what this part risked. For the position's, see `completedTrades`. */
   rMultiple: number;
   strategyId: string;
   exitReason:

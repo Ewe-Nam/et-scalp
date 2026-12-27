@@ -87,7 +87,7 @@ const PATHS = {
   "engine proposal": (now: number, setup?: Setup) => {
     const proposal: Proposal = {
       proposalId: "prop-000001", deskId: TEST_OPERATOR, symbol: "XAUUSD", direction: "long",
-      entryType: "market", entryPrice: null, stopLoss: 3705, takeProfits: [3800],
+      entryType: "market", entryPrice: null, stopLoss: 3730, takeProfits: [3800],
       strategyId: "engine-strat", regime: "trend", setupScore: 0.8, createdAt: now, expiresAt: now + 60_000,
     };
     const bound = { ...desk(now, setup), engine: { ...INITIAL_ENGINE_STATE, bound: true, lastSeenAt: now } };
