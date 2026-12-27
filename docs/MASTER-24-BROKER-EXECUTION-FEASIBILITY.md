@@ -190,6 +190,8 @@ Dollars an ounce. Multiply by 100 for dollars a lot.
 
 **Three of Exness's account types cost about the same, near $0.11,** once commission is included. The advertised "0.0 pip" spread is not a cheaper trade.
 
+The tables file shows higher Raw ($0.182) and Zero ($0.222) figures at zero slippage. Those add each commission to the `XAUUSD` archive spread of $0.112, so they are a cautious upper case. The rows above use each account's own October 2024 spread.
+
 ### Supported holding times
 
 | Hold | Exness ticks | XM and FundedNext | Can the desk act on it? |
